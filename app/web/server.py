@@ -520,7 +520,9 @@ async def original_file(document_id: str):
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    if config.WEB_HOST not in ("127.0.0.1", "localhost", "::1"):
+    # Trong Docker phải nghe 0.0.0.0; docker-compose.yml chỉ mở cổng ra 127.0.0.1 của máy chủ
+    in_docker = Path("/.dockerenv").exists()
+    if config.WEB_HOST not in ("127.0.0.1", "localhost", "::1") and not in_docker:
         log.warning("WEB_HOST=%s: cookie đăng nhập có cờ Secure nên chỉ đăng nhập được qua HTTPS (tailscale serve) "
                     "hoặc http://127.0.0.1 — đặt WEB_HOST=127.0.0.1 trong .env", config.WEB_HOST)
     server = uvicorn.Server(uvicorn.Config(app, host=config.WEB_HOST, port=config.WEB_PORT, log_level="info"))

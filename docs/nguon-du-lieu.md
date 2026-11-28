@@ -38,7 +38,7 @@ Vì vậy project chọn: **chỉ lấy dữ liệu công khai và không vi ph�
 
 **Bộ lọc link có bỏ sót không** (đo 08/10/2026): sitemap trung ương có 46.898 văn bản, 3.168 qua bộ lọc link. Lấy ngẫu nhiên 150 văn bản bị loại, tải JSON kiểm: 3 văn bản (2%) có lĩnh vực "Quản lý thuế, phí và lệ phí" nhưng nội dung đều là phí/lệ phí — loại đã quyết định chưa lấy. Không văn bản nào có chữ "thuế" trong tiêu đề bị sót. Link vbpl.vn chứa nguyên tiêu đề, không bị cắt ngắn (dài nhất 1.177 ký tự), nên lọc theo link không làm rơi văn bản có "thuế" trong tên.
 
-**Mở rộng phạm vi: lệ phí môn bài, lệ phí trước bạ, phí và lệ phí, tiền sử dụng đất / thuê đất** (chốt 23/10/2026 — người dùng: "nhìn rộng ra về data có thiếu các nghị quyết liên quan thuế môn bài nhà đất"; thay quyết định "phí/lệ phí chưa lấy" ở đoạn trên). Mẹ hỏi "2026 còn phải nộp thuế môn bài không" — kho không có Nghị quyết 198/2025/QH15 (theo hiểu biết, **chưa kiểm** trên cổng: bãi bỏ lệ phí môn bài từ 01/01/2026) vì tên nó không nhắc thuế. Khảo sát sitemap trung ương (23/10/2026, 57.788 link):
+**Mở rộng phạm vi: lệ phí môn bài, lệ phí trước bạ, phí và lệ phí, tiền sử dụng đất / thuê đất**. Mẹ hỏi "2026 còn phải nộp thuế môn bài không" — kho không có Nghị quyết 198/2025/QH15 (theo hiểu biết, **chưa kiểm** trên cổng: bãi bỏ lệ phí môn bài từ 01/01/2026) vì tên nó không nhắc thuế. Khảo sát sitemap trung ương (23/10/2026, 57.788 link):
 
 | Nhóm (mẫu trong link) | Link | Bộ lọc cũ bỏ sót |
 |---|---|---|

@@ -1,0 +1,5 @@
+# Image chỉ cần mã nguồn: model, dữ liệu, .env, .venv được gắn từ máy chủ hoặc không dùng (docker-compose.yml).
+*
+!pyproject.toml
+!app/
+**/__pycache__

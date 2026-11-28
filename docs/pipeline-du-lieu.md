@@ -66,7 +66,7 @@ moj_document_list ──► moj_documents ──┬─────────�
 
 Các ngưỡng trên là tạm, sẽ chỉnh sau vài lần chạy thật.
 
-**Nhiều nguồn, tự chuyển khi hỏng** (chốt 22/10/2026):
+**Nhiều nguồn, tự chuyển khi hỏng:**
 
 | Việc | Thứ tự nguồn |
 |---|---|
@@ -109,6 +109,7 @@ bash scripts/run_pipeline.sh ui       # mở giao diện http://127.0.0.1:3000 v
 ```
 
 - **Lịch hằng tuần chỉ chạy khi `ui` đang mở.** Đóng cửa sổ hoặc tắt máy thì không có gì chạy.
+- **Trên máy chủ (Docker)** không mở `ui`: cron trong WSL chạy `docker compose --profile pipeline run --rm pipeline` sáng thứ Hai, log theo ngày ở `logs/pipeline-<ngày>.log` (`dung-may-chu.md`, phần E).
 - Tới giờ mà máy đang tắt thì lần mở `ui` sau sẽ chạy bù **một** lần, không chạy bù nhiều tuần. Với lịch không chia partition như lịch này, Dagster chỉ xét lần hẹn gần nhất bị lỡ. Điều này đọc trong mã nguồn Dagster 1.13; **chưa thử bằng cách tắt máy thật**.
 - Một lần chạy đầy đủ mất khoảng 70 phút (đo 15/10/2026), chủ yếu vì phải tải lại khoảng 1.600 văn bản còn hiệu lực với nhịp 2 giây. Phải để cửa sổ mở tới khi xong.
 - Tắt giao diện: bấm Ctrl+C. Trong Git Bash, Ctrl+C có tắt sạch mọi tiến trình con không thì **chưa kiểm**. Nếu cổng 3000 vẫn bị chiếm, mở Task Manager và tắt các tiến trình `dagster.exe` và `python.exe` của dự án.

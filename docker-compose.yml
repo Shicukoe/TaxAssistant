@@ -1,0 +1,136 @@
+# Chạy TaxAssistant bằng Docker trên laptop hay máy khác (docs/architecture.md, Chạy ở đâu). Mặc định chạy model
+# bằng CPU — chạy được trên máy không có GPU NVIDIA đủ mạnh.
+#
+#   docker compose up -d                                                    CPU
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d    GPU NVIDIA (≥ 6 GB VRAM)
+#   docker compose run --rm web python -m app.db.setup_database             dựng / nâng schema
+#   docker compose --profile pipeline run --rm pipeline                     cập nhật dữ liệu một lần
+#
+# Cần trong .env (cạnh file này): PGPASSWORD, POSTGRES_ADMIN_PASSWORD, MODELS_DIR, AUTH_SECRET, SMTP_*,
+# WEB_PUBLIC_ORIGIN; chạy pipeline thì thêm TIKA_DIR. MODELS_DIR chứa qwen3.5-4b/, bge-m3/, nli-onnx/ — chép từ máy
+# đang chạy, không nằm trong git.
+# Chỉ web mở cổng ra máy chủ, và chỉ trên 127.0.0.1; máy khác vào qua `tailscale serve --bg 8000` trên máy chủ.
+name: taxassistant
+
+# Địa chỉ trong mạng riêng của Compose thay cho 127.0.0.1 của laptop; các biến khác đọc từ .env.
+x-app-environment: &app-environment
+  PGHOST: db
+  PGPORT: "5432"
+  LLM_BASE_URL: http://llm:9931/v1
+  EMBEDDING_BASE_URL: http://embed:9932/v1
+  NLI_ONNX_DIR: /models/nli-onnx/mdeberta-fp32
+  RAW_DATA_DIR: data/raw
+  CONVERTED_DATA_DIR: data/converted
+  # CPU chậm hơn GPU nhiều lần — giới hạn mỗi lời gọi model; docker-compose.gpu.yml đặt lại 120
+  LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-600}
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg18-trixie
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Đặt POSTGRES_ADMIN_PASSWORD trong .env}
+      # docker/initdb tạo user taxassistant với mật khẩu này (lần đầu dựng volume)
+      APP_DB_PASSWORD: ${PGPASSWORD:?Đặt PGPASSWORD trong .env}
+    volumes:
+      - pgdata:/var/lib/postgresql  # image Postgres 18 giữ dữ liệu ở /var/lib/postgresql/18/docker
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "taxassistant", "-d", "taxassistant"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  # Cờ giống scripts/run_model_server.sh; số lớp đưa lên GPU đặt bằng biến môi trường để file GPU ghi đè.
+  # Đổi model (Qwen3.5-4B / 2B) bằng LLM_MODEL_FILE (đường dẫn trong MODELS_DIR) + LLM_MODEL (tên trong API, app cũng đọc).
+  llm:
+    image: ghcr.io/ggml-org/llama.cpp:server-b11804
+    command: [
+      "-m", "/models/${LLM_MODEL_FILE:-qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf}",
+      "-c", "16384", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-np", "1",
+      "--host", "0.0.0.0", "--port", "9931",
+      "--cors-origins", "localhost", "--no-cors-credentials",
+      "--temp", "0.4", "--top-p", "0.8", "--top-k", "20", "--min-p", "0", "--seed", "42",
+      "--repeat-penalty", "1.0", "--presence-penalty", "0",
+      "-a", "${LLM_MODEL:-qwen3.5-4b}", "--metrics", "-rea", "off",
+    ]
+    environment:
+      LLAMA_ARG_N_GPU_LAYERS: "0"
+    volumes:
+      - ${MODELS_DIR:?Đặt MODELS_DIR trong .env}:/models:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:9931/health"]
+      interval: 10s
+      retries: 30
+    restart: unless-stopped
+
+  # Cờ giống scripts/run_embedding_server.sh
+  embed:
+    image: ghcr.io/ggml-org/llama.cpp:server-b11804
+    command: [
+      "-m", "/models/bge-m3/bge-m3-f16.gguf",
+      "--embedding", "--pooling", "cls",
+      "-c", "8192", "-b", "8192", "-ub", "8192", "-np", "1",
+      "--host", "0.0.0.0", "--port", "9932",
+      "-a", "bge-m3",
+    ]
+    environment:
+      LLAMA_ARG_N_GPU_LAYERS: "0"
+    volumes:
+      - ${MODELS_DIR:?Đặt MODELS_DIR trong .env}/bge-m3:/models/bge-m3:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:9932/health"]
+      interval: 10s
+      retries: 30
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      target: web
+    image: taxassistant-web
+    env_file: .env
+    environment:
+      <<: *app-environment
+      WEB_HOST: 0.0.0.0  # trong container; ra máy chủ chỉ mở 127.0.0.1 (ports bên dưới)
+      WEB_PORT: "8000"
+    ports:
+      - "127.0.0.1:${WEB_HOST_PORT:-8000}:8000"
+    volumes:
+      - ${MODELS_DIR:?Đặt MODELS_DIR trong .env}/nli-onnx:/models/nli-onnx:ro
+      - ./data:/app/data:ro  # trang Tra cứu tải bản gốc
+    depends_on:
+      db:
+        condition: service_healthy
+      llm:
+        condition: service_started
+      embed:
+        condition: service_started
+    restart: unless-stopped
+
+  # Pipeline dữ liệu (Dagster) — chỉ chạy khi gọi: docker compose --profile pipeline run --rm pipeline
+  pipeline:
+    build:
+      context: .
+      target: pipeline
+    image: taxassistant-pipeline
+    profiles: ["pipeline"]
+    env_file: .env
+    environment:
+      <<: *app-environment
+      JAVA_EXE: /usr/bin/java
+      TIKA_APP_JAR: /opt/tika/tika-app-4.1.0.jar
+      DAGSTER_HOME: /app/dagster_home
+    volumes:
+      - ./data:/app/data
+      - ./dagster_home:/app/dagster_home
+      # thư mục giải nén tika-app-4.1.0.zip (jar + lib/ + plugins/); Tika ghi vào plugins/ lần chạy đầu
+      - ${TIKA_DIR:-tika-not-set}:/opt/tika  # chưa đặt TIKA_DIR → thư mục rỗng, pipeline báo thiếu Tika
+    depends_on:
+      db:
+        condition: service_healthy
+      embed:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  tika-not-set:

@@ -23,9 +23,9 @@
 - Dữ liệu có cấu trúc dùng `@dataclass`, không dùng dict tự do giữa các hàm.
 - Đường dẫn dùng `pathlib.Path`, không ghép chuỗi.
 - Mọi cấu hình lấy từ `app/config.py`. Không gọi `os.getenv` ở chỗ khác. Biến bắt buộc dùng `config.require_env(...)` để báo lỗi kèm cách sửa.
-- Dòng tối đa 100 ký tự (`[tool.ruff]` trong `pyproject.toml`).
+- Dòng tối đa 120 ký tự (code hiện viết theo mức này; `[tool.ruff]` trong `pyproject.toml` còn ghi 100 — câu hỏi mở).
 - Chú thích và docstring viết **tiếng Việt**, giải thích *vì sao*, không lặp lại code. Module mở đầu bằng docstring nói nó làm gì và cách chạy.
-- Chú thích mô tả **cách hoạt động và lý do kỹ thuật**, khách quan — không ghi nhật ký: không ngày tháng, không "người dùng chốt", không "gặp lỗi khi…", không "tạm, chưa đo" (việc còn mở ghi ở `progress-tracker.md`). Số đo làm căn cứ cho một lựa chọn thì ghi ngắn kèm nơi có chi tiết (`docs/danh-gia.md`). Lịch sử thay đổi nằm ở `progress-tracker.md` và git.
+- Chú thích mô tả **cách hoạt động và lý do kỹ thuật**, khách quan — không ghi nhật ký: không ngày tháng, không "người dùng chốt", không "gặp lỗi khi…", không "tạm, chưa đo" (việc còn mở ghi ở `progress-tracker.md`). Số đo làm căn cứ cho một lựa chọn thì ghi ngắn kèm nơi có chi tiết (`docs/danh-gia.md`). Lịch sử thay đổi nằm trong git.
 - Chạy trên Windows console: đặt `PYTHONIOENCODING=utf-8` khi in tiếng Việt.
 
 ## Database
@@ -77,8 +77,8 @@
 
 - Tiếng Việt đơn giản, câu ngắn, đọc một lần hiểu ngay.
 - Không dùng mã kiểu M1, DEC-049, ADR-0003. Gọi tên sự vật: "bước Tìm kiếm", "quy tắc trích dẫn".
-- Quyết định ghi kèm ngày chốt: "(chốt 02/10/2026)".
-- Điều chưa kiểm chứng ghi rõ **chưa kiểm**. Số liệu đo được ghi kèm ngày đo.
+- **Tả hiện trạng**, không kể quá trình thay đổi; không rải ngày "chốt …" trong bài. Ngày quyết định chỉ ở bảng Quyết định của `progress-tracker.md`; số đo mới nhất ở `danh-gia.md` (Số đo hiện tại).
+- Điều chưa kiểm chứng ghi rõ **chưa kiểm**. Đề xuất chưa duyệt chỉ nằm ở `progress-tracker.md`.
 
 ## Tổ chức file
 
@@ -88,6 +88,6 @@
 - `app/pipeline/definitions.py` — nối công đoạn thành pipeline Dagster; không chứa logic
 - `scripts/chat_demo.sh` — demo chat trong terminal, in state sau từng bước; lệnh `/moi`, `/lichsu`, `/thoat`
 - `scripts/run_model_server.sh` — chạy `llama-server`; mỗi cờ có chú thích lý do, lấy từ README của đúng bản llama.cpp đang dùng
-- `scripts/run_pipeline.sh` — chạy pipeline / mở giao diện Dagster. Script viết bằng bash (chạy trên Git Bash và Linux), không viết PowerShell
+- `scripts/run_pipeline.sh` — chạy pipeline / mở giao diện Dagster. Script viết bằng bash (chạy trên Git Bash và Linux); PowerShell chỉ cho việc phải chạy trên Windows của máy host (`scripts/measure_model_speed.ps1`)
 - `data/raw/` — bản gốc tải về, không commit
 - `docs/` — tài liệu; `CLAUDE.md` ở gốc là điểm vào

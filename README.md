@@ -19,7 +19,8 @@ Everything runs on one laptop (RTX 3060, 6 GB): the answer model, embeddings and
 - [Data](#data) — sources, pipeline, quality layers, data model
 - [AI](#ai) — answer graph, retrieval, models, guardrails, evaluation
 - [Software](#software) — runtime, web app, tech stack
-- [Getting started](#getting-started)
+- [Deploy with Docker](#deploy-with-docker)
+- [Getting started](#getting-started) — running directly on the laptop
 - [Accounts and remote access](#accounts-and-remote-access)
 - [Known limitations](#known-limitations)
 - [Repository layout](#repository-layout)
@@ -311,6 +312,53 @@ Versions are the ones installed and running.
 | HTTP client | httpx 0.28 (model servers) |
 | Document conversion | Apache Tika 4.1 on Java 21, outside Python |
 | Accounts | argon2-cffi 25.1, standard-library `smtplib` (Gmail SMTP), Tailscale `serve` for HTTPS |
+| Packaging | Docker Compose: `pgvector/pgvector:0.8.7-pg18-trixie`, `ghcr.io/ggml-org/llama.cpp:server-b11804` (CPU) or `server-cuda-b11804` (GPU), `python:3.12-slim-trixie` |
+
+---
+
+## Deploy with Docker
+
+One command starts the database, both model servers and the web app on any machine. **CPU is the default**, so a machine without a suitable NVIDIA GPU still runs it; a GPU is added with one extra file.
+
+| | CPU (default) | GPU (NVIDIA ≥ 6 GB VRAM) |
+|---|---|---|
+| Start | `docker compose up -d` | `docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d` |
+| Answer time (measured) | 2–3.5 min per question (8 threads) | 5–10 s |
+| Needs | Docker | Docker, NVIDIA driver, NVIDIA Container Toolkit (Linux) or Docker Desktop with WSL2 (Windows) |
+
+> **CPU answers are not yet equivalent to GPU answers.** On the same request, the CPU concluded "no legal basis" where the GPU found the clause: the answer schema makes the model decide before it quotes, and that close decision flips with CPU arithmetic. See [Known limitations](#known-limitations).
+
+**What the new machine needs besides the code** (none of it is in git or in the images):
+
+| Item | From | Size |
+|---|---|---|
+| `MODELS_DIR` with `qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf`, `bge-m3/bge-m3-f16.gguf`, `nli-onnx/mdeberta-fp32/` | copy from the running machine | ~4.8 GB |
+| `data/raw`, `data/converted` (original documents) | copy; needed when the pipeline re-parses | ~1.1 GB |
+| Database (documents, vectors, accounts, history) | `pg_dump` / `pg_restore`, below | ~120 MB dump |
+| `TIKA_DIR`: unzipped `tika-app-4.1.0.zip` (jar + `lib/` + `plugins/`) | copy; only for the pipeline | ~60 MB |
+| `.env` | write on the machine from `.env.example`; set `POSTGRES_ADMIN_PASSWORD`, `MODELS_DIR`, `WEB_PUBLIC_ORIGIN` | — |
+
+**First start, moving the database from the old machine:**
+
+```bash
+# old machine
+pg_dump -Fc -h 127.0.0.1 -U taxassistant -f taxassistant.dump taxassistant
+
+# new machine — restore before the web app starts (it creates its own tables on start)
+docker compose up -d --wait db
+docker compose cp taxassistant.dump db:/tmp/taxassistant.dump
+docker compose exec db pg_restore -U taxassistant -d taxassistant --no-owner --no-comments /tmp/taxassistant.dump
+docker compose exec db rm /tmp/taxassistant.dump
+docker compose run --rm web python -m app.db.setup_database   # applies migrations newer than the dump
+docker compose up -d
+tailscale serve --bg 8000                                       # on the host, as on the laptop
+```
+
+On Git Bash, prefix the `docker compose exec` lines with `MSYS_NO_PATHCONV=1` so `/tmp/...` is not rewritten to a Windows path. The vectors in the dump were computed by llama.cpp b11796; the image is b11804 (the nearest build published as an image), and the two give cosine similarity ≥ 0.99998 on the same passages, so they are reused as they are.
+
+Fresh start instead of a dump: `docker compose up -d`, then `docker compose run --rm web python -m app.db.setup_database`, then load data with `docker compose --profile pipeline run --rm pipeline` (needs `TIKA_DIR`; the first full download takes hours).
+
+Only the web app publishes a port, and only on `127.0.0.1`. The database and model servers talk over the Compose network. Accounts and mom's device sharing in Tailscale are per machine: share the new machine again, and everyone signs in once more because the address changes.
 
 ---
 
@@ -423,6 +471,7 @@ Every server listens on `127.0.0.1`. Other devices reach the web app through **T
 These are cases found by testing on the real laptop, not hypothetical ones:
 
 - **Retrieval depends on phrasing.** The user's wording *"Ngày 2-11 là hạn cuối…"* is answered correctly. The rephrased *"Ngày 2/11/2026 có phải hạn cuối…"* does not retrieve Decree 252/2026, Art. 21, so the answer quotes a filing deadline instead of the payment deadline and concludes wrongly. The citations are genuine; the conclusion is not. This is the main open problem.
+- **Verdict before evidence.** The answer schema asks the model for *has legal basis: yes/no* before its quotes. On a close case that first token flips between GPU and CPU: the same request gave "basis found" on the GPU and "no basis" on the CPU, both with llama.cpp b11796 and in Docker with b11804. With the quotes first, all three found the clause. The fix (quotes first) changes every answer, so it waits for a measurement on the evaluation set.
 - **Answers can go beyond their quotes.** The guardrails flag unsupported numbers, but they do not remove the sentence.
 - **Lunar holidays** (Tết, Hùng Kings' day) and substitute days off are not in the deadline calendar yet. Only weekends and the four fixed solar holidays are.
 - **The entailment guardrail runs in shadow mode.** Scores are logged, but the threshold has not been calibrated, so no warning is shown.
@@ -472,6 +521,10 @@ app/
     read_library.py               Library pages, validity labels, per-owner history
     read_performance.py           Performance page
 scripts/                        run model servers, web app, pipeline; ONNX export
+docker/initdb/                  creates the app user and extensions when the db volume is new
+Dockerfile                      images: web, pipeline (+ Java 21)
+docker-compose.yml              db, llm, embed, web (CPU); pipeline on demand
+docker-compose.gpu.yml          switch llm and embed to CUDA
 docs/                           design documents (Vietnamese)
 ```
 
@@ -509,8 +562,8 @@ The design documents are in [`docs/`](docs/), in Vietnamese:
 | [ui-context.md](docs/ui-context.md) | UI layout, colours, components |
 | [code-standards.md](docs/code-standards.md) | Coding conventions |
 | [ai-workflow-rules.md](docs/ai-workflow-rules.md) | How AI assistants work on this repository |
-| [ke-hoach.md](docs/ke-hoach.md) | Plan, with a "done when" for each step |
-| [progress-tracker.md](docs/progress-tracker.md) | Status, decisions, open questions |
+| [dung-may-chu.md](docs/dung-may-chu.md) | Setting up the always-on host: Windows 10 + WSL2 + Docker, model choice, backups, schedule |
+| [progress-tracker.md](docs/progress-tracker.md) | Current state, proposals awaiting approval, next steps, open questions, decisions |
 
 ---
 

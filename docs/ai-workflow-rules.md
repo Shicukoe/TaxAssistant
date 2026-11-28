@@ -4,8 +4,9 @@ Viết cho AI lập trình (Claude Code hoặc tương tự). Đây là quy tắ
 
 ## Cách làm
 
-- Xây theo `ke-hoach.md`, từng bước một. Mỗi bước có "Xong khi" — chưa đạt thì không sang bước sau.
-- **Người dùng quyết định, AI đề xuất.** Mọi lựa chọn chưa được người dùng chốt phải ghi là **ĐỀ XUẤT**, kèm ưu nhược điểm và một khuyến nghị. Chỉ khi người dùng đồng ý mới ghi vào tài liệu như quyết định, kèm ngày chốt.
+- Làm theo mục "Tiếp theo" của `progress-tracker.md`, từng việc một; việc nào có điều kiện "xong khi" thì chưa đạt chưa sang việc sau.
+- **Người dùng quyết định, AI đề xuất.** Lựa chọn chưa được chốt nằm ở mục "Đề xuất chờ duyệt" của `progress-tracker.md`, kèm ưu nhược điểm và một khuyến nghị. Người dùng đồng ý thì ghi vào tài liệu tương ứng như hiện trạng, thêm một dòng vào bảng Quyết định.
+- **Tài liệu tả hiện trạng**, không kể lại quá trình thay đổi (lịch sử nằm trong git). Chỉ ghi lý do khi thiếu nó người đọc sẽ làm sai.
 - Làm đúng thứ tài liệu mô tả. Không tự nghĩ ra hành vi sản phẩm.
 
 ## Giới hạn phạm vi
