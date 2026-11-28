@@ -1,0 +1,143 @@
+# Luồng trả lời (`app/answer/`)
+
+Nhận một câu hỏi tiếng Việt, trả một câu trả lời có căn cứ trích nguyên văn, gắn với một mốc thời gian. Tổng quan và quy tắc bất biến: `../architecture.md`. Guardrail và bài đo: `../danh-gia.md`.
+
+## Nguyên tắc
+
+1. **Đồ thị cố định, không phải agent** (LangGraph `StateGraph`): thời gian dự đoán được, bước kiểm luôn chạy, lỗi truy được về đúng bước.
+2. **Model hiểu và chọn; code tính và chép; guardrail quyết định.** Model chọn khối luật làm căn cứ và viết câu trả lời. So khoảng, tính ngày, chép chữ luật, chọn cách xử lý khi kiểm không đạt là việc của code.
+3. **Mỗi việc một chỗ:** đọc biểu thức trong chữ ở `read_legal_expressions.py`; đọc chữ luật từ database ở `load_articles.py`; gọi model ở `call_local_model.py`; dựng câu trả lời để hiện ở `present_answer.py`.
+4. **Sửa bằng quy tắc chung**, đúng với mọi văn bản (cấu trúc luật, giá trị, đơn vị) — không viết quy tắc chỉ khớp một câu hỏi.
+
+## Sơ đồ
+
+```
+câu hỏi
+  │
+  ▼
+understand_question ──┬─ chào hỏi ─► reply_small_talk ──────────────────────────────┐
+(frame_question)      ├─ khái niệm ─► look_up_definition ─(thấy)─► check_citations ─┤
+                      │                      └─(không thấy)─► search_articles       │
+                      └─ còn lại ─► split_question ─► search_articles                │
+                                                        │                            │
+                          add_referenced_articles ◄─────┘                            │
+                                    │                                                │
+                          add_deadline_rule (compute_facts)                          │
+                                    │                                                │
+                          write_answer ──► check_citations (check_answer)            │
+                                                 │                                   │
+                                           check_claim_support ──► save_answer ◄─────┘
+```
+
+## Các bước
+
+| Bước (node) | File | Đọc trong state | Ghi vào state | Gọi model |
+|---|---|---|---|---|
+| `understand_question` | `frame_question.py` | câu hỏi, ô của lượt trước | mốc thời gian (+ nguồn), loại thuế, loại câu hỏi, thuật ngữ khái niệm, câu tìm kiếm | Chỉ khi từ khoá không ra loại thuế / loại câu hỏi (T=0, JSON schema) |
+| `reply_small_talk` | `answer_simple_questions.py` | — | câu mẫu | Không |
+| `look_up_definition` | `answer_simple_questions.py` | thuật ngữ, mốc | Điều định nghĩa, bản nháp = câu định nghĩa nguyên văn | Không |
+| `split_question` | `frame_question.py` | câu hỏi | 2–5 câu tìm kiếm (câu dài hoặc nhiều dấu hỏi) | Chỉ khi cần tách |
+| `search_articles` | `search_articles.py` | câu tìm kiếm, mốc | ≤ 5 Điều (câu nhiều ý ≤ 8), chỗ tuyên bố chấm dứt khoản thu, cảnh báo tìm theo nghĩa | Embedding |
+| `add_referenced_articles` | `add_referenced_articles.py` | Điều tìm được | thêm ≤ 2 Điều được dẫn chiếu trong cùng văn bản, khoản chấm dứt khoản thu | Không |
+| `add_deadline_rule` | `compute_facts.py` | câu hỏi, Điều, mốc | Điều quy tắc ngày nghỉ, lịch đã tính | Không |
+| `write_answer` | `write_answer.py` | Điều, câu hỏi, câu tìm kiếm, lịch | bản nháp, bảng mã khối, dữ kiện khoảng, ý định | Có |
+| `check_citations` | `check_answer.py` | bản nháp, Điều, bảng mã, dữ kiện | căn cứ đã kiểm, con số chưa có căn cứ, có căn cứ hay không, kết quả guardrail, bản chữ | Không |
+| `check_claim_support` | `check_claim_support.py` | câu trả lời, căn cứ | điểm ủng hộ từng câu, kết quả guardrail g | NLI (ONNX, CPU) |
+| `save_answer` | `answer_graph.py` | toàn bộ | `questions`, `answers`, `usage_log`, `model_calls` | Không |
+
+State là `AnswerState` (TypedDict) trong `answer_graph.py`. State chỉ giữ thứ các bước sau cần (ô hiểu câu hỏi, id các Điều, bản nháp, kết quả kiểm) — không nhét chữ luật vào state; bước nào cần chữ thì đọc lại bằng `load_articles`.
+
+## Hiểu câu hỏi
+
+- **Mốc thời gian** (quy tắc): "năm YYYY" đã qua → 31/12/YYYY; năm hiện tại → hôm nay; ngày đủ năm → ngày đó; "hiện nay" hoặc không nhắc → hôm nay.
+- **Loại thuế, loại câu hỏi:** từ khoá trước, model khi từ khoá không ra. Loại thuế chỉ để ưu tiên, không lọc cứng.
+- **Hỏi nối tiếp:** mỗi cuộc hội thoại là một `thread_id`; lượt sau không có từ khoá loại thuế thì mang các ô của lượt trước (loại thuế, mốc, câu tìm kiếm) — không đưa cả lịch sử vào model.
+- **Ý định** (`answer_policies.py`, quy tắc theo dạng câu): `xac_nhan`, `muc_phat`, `thoi_han`, `ho_so_dieu_kien`, `dinh_muc`, `khac`. Mỗi ý định có một dòng hướng dẫn câu đầu trong prompt và một phép kiểm câu đầu.
+
+## Tìm Điều
+
+- Hai đường: từ khoá (full-text trên chữ đã bỏ dấu, AND rồi nới ra OR) và theo nghĩa (BGE-M3, pgvector, tìm chính xác). Gộp bằng reciprocal rank fusion (k = 60), nhân trọng số thứ bậc văn bản (luật, nghị quyết, văn bản hợp nhất > nghị định > thông tư > công văn) và hạ trọng số chữ OCR.
+- Lọc theo hiệu lực tại mốc (câu SQL chung trong `load_articles.py`, trang Tra cứu dùng cùng câu):
+  - văn bản gốc đã có bản hợp nhất có chữ → dùng bản hợp nhất mới nhất ban hành không sau mốc;
+  - văn bản bị tuyên bố hết hiệu lực / thay thế / bãi bỏ, hoặc khoản thu bị chấm dứt → vẫn tìm được nhưng xếp sau mọi văn bản khác, luôn mang nhãn ghi văn bản và khoản tuyên bố;
+  - văn bản "… trong năm YYYY" mà nguồn không ghi ngày hết hiệu lực → hết hiệu lực từ 01/01 năm sau;
+  - văn bản cũ hơn mốc 10 năm mà nguồn vẫn ghi còn hiệu lực → nhãn "cần kiểm hiệu lực", xếp sau;
+  - văn bản mà JSON chứa nhầm văn bản khác không bao giờ làm căn cứ.
+- Câu nhiều ý: mỗi ý tìm riêng, lần lượt lấy Điều chưa có của từng ý.
+- Kéo Điều được dẫn chiếu ("khoản 2 Điều 9 Luật này") trong cùng văn bản; bỏ dẫn chiếu sang văn bản khác và dẫn chiếu trong văn bản sửa đổi.
+
+## Đưa căn cứ cho model
+
+- **Khối có mã** (`load_articles.split_into_units`): phần đầu Điều `N`, khoản `N.k`, câu dẫn của khoản có điểm `N.k`, điểm `N.k.d` (điểm nằm thẳng trong Điều: `N.d`). `N` là số đoạn trong ngữ cảnh.
+- **Chữ sạch:** bỏ số chú thích của văn bản hợp nhất ("b)[85]"), gộp khoảng trắng — chỉ để model đọc. Trích dẫn hiện ra là chữ gốc.
+- **Ngân sách:** tổng ≤ 10.000 ký tự (câu nhiều ý ≤ 16.000). Điều dài: phần đầu Điều + khối có nhiều từ chung với câu hỏi + khối khớp dữ kiện khoảng; điểm được chọn kéo theo câu dẫn của khoản chứa nó.
+- **Dữ kiện code tính** (`compute_facts.py`, khối `<du_kien>`): con số trong câu hỏi thuộc khoảng của khối nào (so theo giá trị và đơn vị, `read_legal_expressions.find_ranges`); khi khớp, các khối khác cùng Điều có khoảng cùng đơn vị mà không chứa con số bị rút khỏi ngữ cảnh. Thời hạn rơi vào ngày nghỉ: lịch đã lùi sang ngày làm việc.
+
+```
+<doan so="1">
+<nguon>Văn bản hợp nhất 27/2026/VBHN-NĐ-BTC — Điều 13. Xử phạt hành vi vi phạm về thời hạn nộp hồ sơ khai thuế</nguon>
+<khoan ma="1.4">4. Phạt tiền từ 8.000.000 đồng đến 15.000.000 đồng đối với một trong các hành vi sau:</khoan>
+<khoan ma="1.4.a">a) Nộp hồ sơ khai thuế quá thời hạn từ 61 ngày đến 90 ngày;</khoan>
+</doan>
+
+<du_kien>
+- 75 ngày trong câu hỏi thuộc khối 1.4.a: từ 61 đến 90 ngày
+</du_kien>
+```
+
+## Viết
+
+- JSON schema, căn cứ trước — thứ tự khoá là thứ tự grammar của llama.cpp ép model viết:
+  ```json
+  {"can_cu": [{"ma": "1.4.a", "y": "chậm 61–90 ngày"}],
+   "tra_loi": "Bị phạt từ 8 đến 15 triệu đồng.",
+   "giai_thich": "Mức này áp dụng khi nộp chậm từ 61 đến 90 ngày [1].",
+   "co_can_cu": true}
+  ```
+- `ma` là `enum` các mã đã đưa: model không ghi được chỗ trích không có. `y` không hiện cho người đọc.
+- Câu nhiều ý: `tung_y` (một câu trả lời cho mỗi ý) thay cho `tra_loi` + `giai_thich`.
+- Prompt hệ thống chung + một dòng hướng dẫn theo ý định. Thông số lấy mẫu theo model (`config.SAMPLING_BY_MODEL`).
+- Câu trả lời chạy ra từng chữ qua `get_stream_writer` của LangGraph, luôn mang nhãn "Đang viết — chưa kiểm căn cứ"; bản đã kiểm thay thế khi xong.
+
+## Kiểm
+
+Chi tiết từng guardrail: `../danh-gia.md`, mục 5. Thứ tự trong `check_answer.py`:
+
+1. Mã khối model ghi vào chữ → dấu `[n]` (b5).
+2. Mỗi căn cứ: mã → chữ gốc của khối (code cắt từ Điều đã lưu) → kiểm lại khớp từng chữ (a); mã không có (b); chữ OCR, văn bản cách ly → chỉ số hiệu + link (e).
+3. Đánh lại dấu `[n]` theo thứ tự căn cứ hiện ra, bỏ dấu trỏ tới căn cứ không có (b2).
+4. Sửa thứ trong tuần ghi sai cạnh một ngày đủ năm.
+5. Con số và ngày có căn cứ — căn cứ của một điểm gồm câu dẫn của khoản chứa nó (c).
+6. Câu đầu trả lời thẳng theo ý định (b3), dẫn khối khớp khoảng (b4).
+
+`check_claim_support.py` (g): mỗi câu có dấu `[n]` chấm NLI với đúng khoản của căn cứ n; câu không dấu chấm với mọi khoản.
+
+Mỗi phép kiểm ghi một dòng cùng dạng vào `guardrail_checks`: `{tang, ten, dat, hanh_dong, chi_tiet}`. Tầng 1 hành vi theo ý định, tầng 2 ngữ nghĩa, tầng 3 trường hợp biên.
+
+## Hiện ra
+
+`present_answer.py` dựng cả bản chữ lưu vào `answers.text` lẫn dữ liệu gửi trình duyệt — cho câu vừa trả lời (`answer_view`) và lượt đã lưu (`turn_view`) cùng một dạng. Link căn cứ: `/van-ban/<mã văn bản>?so_hieu=<số hiệu>#<địa chỉ khoản>` — địa chỉ dựng từ nhãn vị trí (`load_articles.provision_anchor`), không đổi khi văn bản được nạp lại.
+
+## Lưu
+
+Chỉ bước cuối (`save_answer`) ghi database, trong một transaction: `questions`, `answers` (bản chính thức, đã kiểm), `usage_log`, `model_calls` (đúng request gửi model và chữ model trả). Lý do: thử lại và `interrupt` chạy lại node từ đầu — ghi giữa chừng sẽ bị lặp.
+
+Quy tắc dùng LangGraph: `answers` là bản ghi chính thức, checkpoint chỉ là trạng thái lúc chạy; `questions.thread_id` nối hai nơi; `durability="async"`; `LANGGRAPH_STRICT_MSGPACK=true`; ghim phiên bản LangGraph; xoá lịch sử phải xoá cả hai nơi. `RetryPolicy` chỉ cho lỗi kết nối, không thử lại khi model trả lời kém.
+
+## Thêm hoặc đổi
+
+| Muốn | Sửa ở |
+|---|---|
+| Thêm một ý định | một dòng trong `POLICIES` (`answer_policies.py`) + một ca trong bài tự kiểm |
+| Đọc thêm một dạng biểu thức (ngày, tiền, dẫn chiếu) | `read_legal_expressions.py` + bài tự kiểm (cả cặp diễn đạt) |
+| Thêm một dữ kiện code tính | `compute_facts.py`, đưa vào `<du_kien>` trong `write_answer.facts_block` |
+| Thêm một guardrail | `check_answer.py` (hoặc node riêng), ghi bằng `guardrail_result`; thêm dòng vào `../danh-gia.md` |
+| Đổi cách hiện câu trả lời | `present_answer.py` + `app/web/static/hoi.js` |
+| Đổi model | `LLM_MODEL_FILE`, `LLM_MODEL`; model mới thì thêm vào `config.SAMPLING_BY_MODEL` |
+
+Sau mỗi thay đổi: bài tự kiểm của file đã sửa (`python -m app.answer.<file> --check`), rồi `python -m app.answer.measure_search` và `python -m app.answer.measure_answers` — chỉ số chính không được xấu đi.
+
+## Chạy thử
+
+- `bash scripts/chat_demo.sh` — chat trong terminal, in state sau từng bước (`/moi`, `/lichsu`, `/thoat`).
+- Web: khung debug sau mỗi bước, chỉ cho tài khoản quản trị (`ung-dung-web.md`).

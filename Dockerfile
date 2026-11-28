@@ -22,4 +22,5 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && pip install ".[ingest,pipeline]"
 USER app
-CMD ["dagster", "job", "execute", "-m", "app.pipeline.definitions", "-j", "cap_nhat_du_lieu"]
+# chạy job, ghi data/pipeline_status.json, email cho quản trị khi lỗi (app/pipeline/run_weekly_update.py)
+CMD ["python", "-m", "app.pipeline.run_weekly_update"]

@@ -1,5 +1,5 @@
 """Ghi dữ liệu hội thoại theo người: nhận chủ cuộc hội thoại, ẩn khỏi danh sách, đánh giá câu trả lời
-(docs/architecture.md, Truy cập và phân quyền — mọi câu SQL có điều kiện chủ sở hữu).
+(docs/thanh-phan/ung-dung-web.md, Bảo mật — mọi câu SQL có điều kiện chủ sở hữu).
 """
 
 import psycopg

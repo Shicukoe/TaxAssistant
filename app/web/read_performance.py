@@ -3,10 +3,12 @@
 Thời gian trả lời là answers.duration_ms (migration 010) — từ lúc nhận câu hỏi tới lúc lưu, gồm cả tìm kiếm và các
 bước kiểm; câu trả lời cũ để trống. Bộ nhớ GPU đọc bằng nvidia-smi, tốc độ đọc/sinh đọc từ /metrics của llama-server
 (bật bằng --metrics trong scripts/run_model_server.sh). Thiếu nguồn nào thì trang ghi "không đọc được", không lỗi.
+Lần cập nhật dữ liệu gần nhất đọc từ data/pipeline_status.json.
 Số đếm và thời gian tính trên mọi tài khoản (không có chữ câu hỏi); danh sách câu gần đây chỉ có câu của người xem.
 """
 
 import asyncio
+import json
 import subprocess
 
 import httpx
@@ -79,4 +81,13 @@ async def load_performance(user_id: int) -> dict:
         durations = await (await conn.execute(DURATION_SQL)).fetchall()
         recent = await (await conn.execute(RECENT_SQL, (user_id,))).fetchall()
     gpu, speed = await asyncio.gather(asyncio.to_thread(read_gpu_memory), read_model_speed())
-    return {"so_cau": counts, "thoi_gian": durations, "gan_day": recent, "gpu": gpu, "toc_do": speed}
+    return {"so_cau": counts, "thoi_gian": durations, "gan_day": recent, "gpu": gpu, "toc_do": speed,
+            "cap_nhat": read_update_status()}
+
+
+def read_update_status() -> dict | None:
+    """Lần cập nhật dữ liệu gần nhất (app/pipeline/run_weekly_update.py ghi). Chưa chạy lần nào → None."""
+    try:
+        return json.loads(config.PIPELINE_STATUS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None

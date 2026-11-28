@@ -1,7 +1,7 @@
 """Web app: Hỏi (luồng trả lời LangGraph) + Tra cứu (đọc thẳng văn bản), có đăng nhập. docs/ui-context.md
 
 Chạy:  bash scripts/run_web_demo.sh      (cần bash scripts/run_model_server.sh đang chạy)
-Nghe 127.0.0.1; máy khác vào qua `tailscale serve` (HTTPS) — docs/architecture.md, Truy cập và phân quyền.
+Nghe 127.0.0.1; máy khác vào qua `tailscale serve` (HTTPS) — docs/thanh-phan/ung-dung-web.md, Bảo mật.
 
 Middleware chặn mặc định: mọi đường dẫn cần phiên đăng nhập trừ PUBLIC_PATHS và /static/; mọi POST qua kiểm CSRF.
 Route chỉ kiểm đầu vào và gọi xuống app/answer, app/web — không gọi model, không viết SQL ở đây.
@@ -28,9 +28,9 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from app import config
 from app.answer.answer_graph import build_answer_graph
-from app.answer.check_citations import saved_unverified_numbers
 from app.answer.check_claim_support import load_nli_model
-from app.answer.search_articles import provision_label
+from app.answer.load_articles import provision_label
+from app.answer.present_answer import answer_view, turn_view
 from app.web import authenticate_users, manage_conversations, read_library, read_performance, send_email_codes
 
 log = logging.getLogger(__name__)
@@ -79,9 +79,9 @@ DEBUG_FIELDS = {
     "search_articles": ["articles", "search_warning"],
     "add_referenced_articles": ["articles"],
     "add_deadline_rule": ["calendar_notes", "articles"],
-    "write_answer": ["draft", "write_usage"],
-    "check_citations": ["citations", "unverified_numbers", "has_cause"],
-    "check_claim_support": ["claim_support", "support_score", "claim_unscored"],
+    "write_answer": ["answer_intent", "range_facts", "draft", "write_usage"],
+    "check_citations": ["citations", "unverified_numbers", "has_cause", "guardrail_checks"],
+    "check_claim_support": ["claim_support", "support_score", "claim_unscored", "guardrail_checks"],
     "save_answer": ["question_id"],
 }
 
@@ -246,12 +246,6 @@ async def home():
     return RedirectResponse("/hoi")
 
 
-def vn_date(value) -> str:
-    """'2026-12-31' hoặc date → '31/12/2026'."""
-    text = str(value or "")[:10]
-    return f"{text[8:10]}/{text[5:7]}/{text[:4]}" if len(text) == 10 else text
-
-
 def thread_id_of(request: Request) -> str | None:
     value = request.cookies.get(THREAD_COOKIE, "")
     try:
@@ -270,35 +264,6 @@ async def shell_context(request: Request, page: str) -> dict:
     user = current_user(request)
     return {"trang": page, "user": user, "csrf": request.state.session.csrf_token,
             "threads": await read_library.list_threads(user.id), "current_thread": thread_id_of(request)}
-
-
-def legacy_conclusion(text: str) -> str:
-    """Câu trả lời lưu trước migration 008 chỉ có answers.text (bản terminal: mốc, kết luận, căn cứ) → lấy phần kết luận."""
-    skipped = ("Áp dụng tại mốc", "KHÔNG CÓ CĂN CỨ", "- ", "⚠", "(")
-    kept, inside_quote = [], False
-    for line in text.splitlines():
-        if line.startswith("- "):  # dòng căn cứ — đoạn trích có thể kéo sang các dòng sau tới dấu " đóng
-            inside_quote = not line.rstrip().endswith('"')
-        elif inside_quote:
-            inside_quote = not line.rstrip().endswith('"')
-        elif not line.startswith(skipped):
-            kept.append(line)
-    return "\n".join(kept).strip()
-
-
-def turn_view(row: dict) -> dict:
-    """Một lượt đã lưu → cùng dạng với kết quả trực tiếp, để trình duyệt dựng bằng một hàm."""
-    citations = [citation_view(c) for c in row["citations"] or []]
-    return {"cau_hoi": row["cau_hoi"], "giay": None, "ket_qua": {
-        "chao_hoi": row["kind"] == "chao_hoi", "answer_id": row["answer_id"],
-        "danh_gia": {"nhan": row["verdict"], "ghi_chu": row["note"]} if row["verdict"] else None,
-        "moc": vn_date(row["as_of_date"]), "ngu_canh": None, "co_can_cu": row["has_cause"],
-        "ket_luan": row["ket_luan"] or legacy_conclusion(row["tra_loi"]),
-        "con_so_chua_can_cu": saved_unverified_numbers(row["tra_loi"] or ""),
-        "can_cu": [c for c in citations if c["trang_thai"] in ("dat", "bo_chu_ocr", "bo_cach_ly")],
-        "so_trich_dan_bi_bo": sum(c["trang_thai"].startswith("bo_khong") or c["trang_thai"] == "bo_doan_khong_ton_tai"
-                                  for c in citations),
-    }}
 
 
 @app.get("/hoi")
@@ -331,7 +296,7 @@ async def new_conversation():
 
 @app.post("/hoi/an")
 async def hide_conversation(request: Request):
-    """Nút xoá ở thanh bên: chỉ ẩn khỏi danh sách (docs/architecture.md, Lịch sử theo người)."""
+    """Nút xoá ở thanh bên: chỉ ẩn khỏi danh sách (docs/thanh-phan/ung-dung-web.md, Bảo mật)."""
     try:
         thread_id = str(uuid.UUID((await form_fields(request)).get("hoi_thoai", "")))
     except ValueError:
@@ -341,37 +306,6 @@ async def hide_conversation(request: Request):
     if thread_id == thread_id_of(request):
         set_thread_cookie(response, str(uuid.uuid4()))
     return response
-
-
-def citation_view(citation: dict) -> dict:
-    """Một căn cứ để hiện: trích dẫn đã kiểm (có link tới đúng Điều) hoặc căn cứ chỉ có số hiệu + link."""
-    # Căn cứ lưu theo định dạng cũ (không có document_id) thì không có link tới trang văn bản
-    document_id, chunk_id = citation.get("document_id"), citation.get("chunk_id")
-    link = (f"/van-ban/{document_id}#d-{chunk_id}" if chunk_id else f"/van-ban/{document_id}") if document_id else None
-    return {"trang_thai": citation["trang_thai"], "vi_tri": citation.get("vi_tri"), "loai": citation.get("loai"),
-            "so_hieu": citation.get("so_hieu"), "tieu_de": citation.get("tieu_de"), "trich_dan": citation.get("trich_dan"),
-            "link": link,
-            "can_kiem_hieu_luc": citation.get("can_kiem_hieu_luc", False),
-            "het_hieu_luc": citation.get("het_hieu_luc")}
-
-
-def answer_view(state: dict) -> dict:
-    """Dữ liệu câu trả lời cho trình duyệt — trình duyệt dựng bằng textContent, không chèn HTML."""
-    citations = [citation_view(c) for c in state.get("citations", [])]
-    carried = state.get("label_source") == "luot_truoc"
-    return {
-        "chao_hoi": state.get("question_kind") == "chao_hoi",
-        "answer_id": state.get("answer_id"),
-        "danh_gia": None,
-        "moc": vn_date(state.get("as_of_date")),
-        "ngu_canh": (" · ".join(state.get("tax_types") or []) + f" · mốc {vn_date(state.get('as_of_date'))}") if carried else None,
-        "co_can_cu": state.get("has_cause", False),
-        "ket_luan": (state.get("draft") or {}).get("ket_luan", ""),
-        "con_so_chua_can_cu": state.get("unverified_numbers", []),
-        "can_cu": [c for c in citations if c["trang_thai"] in ("dat", "bo_chu_ocr", "bo_cach_ly")],
-        "so_trich_dan_bi_bo": sum(c["trang_thai"].startswith("bo_khong") or c["trang_thai"] == "bo_doan_khong_ton_tai"
-                                  for c in citations),
-    }
 
 
 def debug_view(node: str, update: dict) -> dict:
@@ -490,14 +424,17 @@ async def performance_page(request: Request):
 
 
 @app.get("/van-ban/{document_id}")
-async def document_page(request: Request, document_id: str):
+async def document_page(request: Request, document_id: str, so_hieu: str = ""):
     try:
         document_id = str(uuid.UUID(document_id))
     except ValueError:
         return RedirectResponse("/tra-cuu")
     document = await read_library.load_document(document_id)
     if document is None:
-        return RedirectResponse("/tra-cuu")
+        # Link căn cứ cũ: văn bản đã được nạp lại với mã mới (save_to_database) → sang văn bản cùng số hiệu.
+        # Trình duyệt giữ phần #địa chỉ khi chuyển trang, nên vẫn tới đúng Điều / khoản.
+        current_id = await read_library.find_document_by_number(so_hieu) if so_hieu else None
+        return RedirectResponse(f"/van-ban/{current_id}" if current_id else "/tra-cuu")
     return templates.TemplateResponse(request, "van_ban.html", {**await shell_context(request, "tra_cuu"), "d": document})
 
 

@@ -1,7 +1,7 @@
 """Chữ của file đính kèm — cho văn bản mà JSON cổng Bộ Tư pháp không có chữ.
 
 Apache Tika (chạy hàng loạt, Tika Pipes) đọc .doc Word 97, RTF, PDF → XHTML ở data/converted/, mỗi file một lần
-(docs/architecture.md, Đọc file đính kèm; số đo ở docs/danh-gia.md mục 2). Đọc XHTML bằng bộ tách dòng HTML có sẵn,
+(docs/thanh-phan/du-lieu-luat.md; số đo ở docs/danh-gia.md mục 2). Đọc XHTML bằng bộ tách dòng HTML có sẵn,
 bỏ header/footer trang (div class="header|footer"). Tika không chuyển chữ phông TCVN3 ở header RTF và ở một số
 đoạn → sửa theo từng dòng (fix_tcvn3_line), đếm trong báo cáo. Mọi chữ từ PDF coi là OCR — chỉ để tìm, không trích.
 Đổi cách đọc ở đây → tăng PARSER_VERSION (split_articles) để database nạp lại.

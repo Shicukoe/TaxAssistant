@@ -1,4 +1,4 @@
-"""Kiểm chất lượng từng văn bản bằng bất biến chung (docs/architecture.md, Bốn lớp giữ dữ liệu sạch — lớp 2).
+"""Kiểm chất lượng từng văn bản bằng bất biến chung (docs/thanh-phan/du-lieu-luat.md — lớp 2).
 
 Không nhận dạng từng kiểu lỗi: kiểm điều mà mọi văn bản đúng đều phải thoả, nên lỗi kiểu mới cũng bị chặn.
   ma_chu         chữ không còn mã TCVN3 / ký tự hỏng                     trượt → cách ly

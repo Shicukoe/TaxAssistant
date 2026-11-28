@@ -1,13 +1,15 @@
-"""Thời hạn rơi vào ngày nghỉ (docs/architecture.md, Model AI — Thời hạn rơi vào ngày nghỉ).
+"""Dữ kiện code tính thay model (quy tắc bất biến số 12, docs/architecture.md — Luồng trả lời):
+  - match_ranges: con số trong câu hỏi thuộc khoảng của khối luật nào ("75 ngày thuộc khối 2.4.a: từ 61 đến 90 ngày");
+  - thời hạn rơi vào ngày nghỉ (dưới đây); fix_weekdays sửa thứ trong tuần model ghi sai.
 
 Văn bản ghi "chậm nhất là ngày 31 tháng 10"; năm 2026 ngày đó là thứ Bảy, nên theo quy tắc ngày nghỉ (Điều 3 Nghị định
 252/2026/NĐ-CP) hạn là thứ Hai 02/11/2026. Model 4B không tự tính thứ trong tuần → code tính (quy tắc bất biến số 12):
   - add_deadline_rule (node, trước khi viết): câu hỏi về thời hạn → thêm Điều quy tắc ngày nghỉ còn hiệu lực tại mốc vào
     ngữ cảnh, tính sẵn lịch cho ngày "D tháng M" trong các đoạn tìm được (và ngày trong câu hỏi) ở năm của mốc;
-  - with_calendar_notes (gọi trong check_citations): kết luận nhắc một ngày nghỉ mà chưa nêu ngày lùi → thêm dòng lịch.
+  - with_calendar_notes (gọi trong check_answer): kết luận nhắc một ngày nghỉ mà chưa nêu ngày lùi → thêm dòng lịch.
 Chỉ tính thứ Bảy, Chủ nhật và ngày lễ dương lịch cố định; Tết âm lịch, Giỗ Tổ, ngày nghỉ bù chưa tính.
 
-Chạy bài tự kiểm: python -m app.answer.add_deadline_rule --check
+Chạy bài tự kiểm: python -m app.answer.compute_facts --check
 """
 
 import re
@@ -18,8 +20,10 @@ import psycopg
 from psycopg.rows import dict_row
 
 from app import config
-from app.answer.search_articles import FILTER_SQL, FROM_SQL, SELECT_COLUMNS, load_chunk_texts
-from app.answer.understand_question import remove_diacritics
+from app.answer.load_articles import FILTER_SQL, FROM_SQL, SELECT_COLUMNS, load_chunk_texts
+from app.answer.read_legal_expressions import (
+    DATED, LONG_DATE, SHORT_DATE, find_quantities, find_ranges, readable_number, remove_diacritics,
+)
 
 # Câu hỏi về thời hạn (đã bỏ dấu): "thời hạn", "hạn cuối", "hạn nộp", "là hạn", "chậm nhất", "đến hạn", "quá hạn"
 # "gia hạn nộp" không phải câu hỏi về ngày cuối cùng của thời hạn
@@ -28,13 +32,6 @@ DEADLINE_WORDS = re.compile(
 # Ngày lễ dương lịch cố định (Bộ luật Lao động 2019, Điều 112): Tết Dương lịch, 30/4, 1/5, Quốc khánh 2/9
 FIXED_HOLIDAYS = {(1, 1), (30, 4), (1, 5), (2, 9)}
 WEEKDAYS = ["thứ Hai", "thứ Ba", "thứ Tư", "thứ Năm", "thứ Sáu", "thứ Bảy", "Chủ nhật"]
-LONG_DATE = re.compile(r"ngày (\d{1,2}) tháng (\d{1,2})(?!\d)(?: năm (\d{4}))?")
-SHORT_DATE = re.compile(r"(?<![\d/])(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?(?![\d/])")  # "2-11", "31/10", "02/11/2026"
-# Ngày ghi đủ năm trong kết luận, kèm thứ nếu có: "31/10/2026 là thứ Bảy", "ngày 31 tháng 10 năm 2026 (Chủ nhật)"
-DATED = re.compile(
-    r"(?:(?<![\d/])(?P<day>\d{1,2})/(?P<month>\d{1,2})/(?P<year>\d{4})"
-    r"|ngày (?P<day2>\d{1,2}) tháng (?P<month2>\d{1,2}) năm (?P<year2>\d{4}))"
-    r"(?:\s*(?:là|,|\()?\s*(?P<weekday>thứ (?:Hai|Ba|Tư|Năm|Sáu|Bảy)|Chủ nhật))?", re.IGNORECASE)
 MAX_NOTES = 5
 HOLIDAY_RULE_SQL = f"""
     select {SELECT_COLUMNS}
@@ -144,7 +141,60 @@ def with_calendar_notes(conclusion: str, question: str, notes: list[dict], year:
     return conclusion + "".join(f"\n\nLịch: {line}." for line in lines)
 
 
+def match_ranges(question: str, unit_texts: dict[str, str]) -> tuple[list[dict], set[str]]:
+    """Con số trong câu hỏi thuộc khoảng của khối nào (cùng đơn vị). Trả (dữ kiện, mã khối bị rút).
+
+    Model nhỏ tự so khoảng thì sai ("75 ngày nằm trong 61–90" rồi vẫn ghi mức của 31–60) → code so. Trong một Điều,
+    khi đã có khối chứa con số, các khối khác có khoảng cùng đơn vị mà không chứa con số bị rút khỏi ngữ cảnh. Khối có
+    khoảng khác đơn vị (mức tiền phạt của khoản) giữ nguyên. unit_texts: mã khối → chữ của khối."""
+    facts, dropped = [], set()
+    ranges = {code: find_ranges(text) for code, text in unit_texts.items()}
+    for quantity in dict.fromkeys(find_quantities(question)):
+        for article in dict.fromkeys(code.split(".")[0] for code in unit_texts):
+            same_unit = {code: [r for r in found if r.unit == quantity.unit] for code, found in ranges.items()
+                         if code.split(".")[0] == article and any(r.unit == quantity.unit for r in found)}
+            matched = [code for code, found in same_unit.items() if any(r.contains(quantity) for r in found)]
+            if not matched:
+                continue
+            for code in matched:
+                where = next(r for r in same_unit[code] if r.contains(quantity))
+                facts.append({"ma": code, "chu": f"{readable_number(quantity.value, quantity.unit)} "
+                              f"{where.describe().rsplit(' ', 1)[-1]} trong câu hỏi thuộc khối {code}: {where.describe()}"})
+            dropped |= set(same_unit) - set(matched)
+    return facts, dropped
+
+
+def fix_weekdays(text: str) -> tuple[str, list[str]]:
+    """Sửa tất định thứ trong tuần ghi sai cạnh một ngày đủ năm ('02/11/2026 là thứ Bảy' → 'thứ Hai'). Trả (chữ đã
+    sửa, các chỗ đã sửa). Ngày sai thì không sửa — guardrail c gắn cờ (dates_without_basis)."""
+    fixes, pieces, last = [], [], 0
+    for match in DATED.finditer(text):
+        day = dated_value(match)
+        if day is None or not match["weekday"]:
+            continue
+        right = WEEKDAYS[day.weekday()]
+        if match["weekday"].lower() != right.lower():
+            start, end = match.span("weekday")
+            pieces += [text[last:start], right]
+            last = end
+            fixes.append(f"{day:%d/%m/%Y}: {match['weekday']} → {right}")
+    return "".join(pieces) + text[last:], fixes
+
+
 def self_check() -> None:
+    units = {"2.3": "Phạt tiền từ 5.000.000 đồng đến 8.000.000 đồng đối với hành vi quá thời hạn từ 31 ngày đến 60 ngày",
+             "2.4": "Phạt tiền từ 8.000.000 đồng đến 15.000.000 đồng đối với một trong các hành vi sau:",
+             "2.4.a": "Nộp hồ sơ khai thuế quá thời hạn từ 61 ngày đến 90 ngày;",
+             "2.4.b": "Nộp hồ sơ khai thuế quá thời hạn từ 91 ngày trở lên nhưng không phát sinh số thuế phải nộp;",
+             "3.1": "Thời hạn nộp hồ sơ chậm nhất là ngày thứ 30 kể từ ngày phát sinh"}
+    facts, dropped = match_ranges("Nộp hồ sơ khai thuế chậm 75 ngày thì bị phạt bao nhiêu?", units)
+    assert [f["ma"] for f in facts] == ["2.4.a"] and "từ 61 đến 90 ngày" in facts[0]["chu"], facts
+    assert dropped == {"2.3", "2.4.b"}, dropped  # câu dẫn 2.4 (mức tiền) giữ; Điều khác không đụng
+    assert match_ranges("Thuế suất là bao nhiêu?", units) == ([], set()), "không có con số → không dữ kiện"
+    assert match_ranges("chậm 200 tháng", units) == ([], set()), "khác đơn vị → không so"
+    fixed, fixes = fix_weekdays("Hạn là 02/11/2026 (thứ Bảy), không phải 31/10/2026 là thứ Bảy.")
+    assert fixed == "Hạn là 02/11/2026 (thứ Hai), không phải 31/10/2026 là thứ Bảy.", fixed
+    assert fixes == ["02/11/2026: thứ Bảy → thứ Hai"]
     assert not is_working_day(date(2026, 10, 31)) and next_working_day(date(2026, 10, 31)) == date(2026, 11, 2)
     assert next_working_day(date(2026, 4, 30)) == date(2026, 5, 4), "30/4 thứ Năm, 1/5 thứ Sáu → thứ Hai 4/5"
     assert find_dates("Ngày 2-11 là hạn cuối", 2026, (LONG_DATE, SHORT_DATE)) == [date(2026, 11, 2)]

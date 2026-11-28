@@ -13,6 +13,7 @@ Bố cục kiểu ChatGPT cho dễ dùng.
 - **Thanh bên trái** (260px; điện thoại: ẩn, mở bằng nút ☰; máy tính: thu gọn được), cùng tông với nền: tên **Tax Assistant** + nút thu gọn; **Cuộc hội thoại mới**; **Gần đây** (câu hỏi đầu làm tên, mỗi mục có nút xoá — chỉ ẩn); dưới cùng: **Hiệu năng**, nút **sáng / tối**, tên người đăng nhập + **Đăng xuất**.
 - **Thanh trên cùng** mọi trang: nút thanh bên, hai tab **Hỏi đáp · Tra cứu**.
 - **Hỏi đáp:** cột giữa rộng tối đa 768px. Màn hình trống: lời chào + ô nhập giữa màn hình + câu hỏi mẫu; hỏi câu đầu thì ô nhập xuống dính đáy. Câu hỏi: bong bóng bo tròn bên phải, nền xanh nhạt. Câu trả lời: chữ chạy hết cột, không avatar. Đang chờ: ba chấm + tên bước đang chạy; khi model viết, kết luận chạy ra từng chữ kèm nhãn "Đang viết — chưa kiểm căn cứ", rồi được thay bằng bản đã kiểm. Các bước thu gọn trong một khối ("Đã kiểm qua 9 bước · X giây"); khung debug trong đó chỉ hiện cho tài khoản quản trị.
+- **Câu trả lời đọc nhanh** (mẹ tra trong lúc làm việc): dòng mốc thời gian chữ nhỏ ở trên; câu đầu trả lời thẳng, rồi giải thích ngắn, chữ to, dòng thoáng — dấu `[n]` trong câu là link nhỏ (chỉ số trên) tới thẻ căn cứ n, thẻ đó sáng viền khi tới; dưới là **Căn cứ (n)**, mỗi căn cứ một thẻ gọn đánh số [1], [2]: dòng đầu là vị trí (điểm/khoản/Điều) + văn bản, link tới **đúng khoản/điểm** trong trang văn bản; tên văn bản chữ nhỏ; nhãn; trích dẫn một điểm thì câu dẫn của khoản chứa nó hiện chữ nhỏ ngay trên (mức phạt thường nằm ở câu dẫn); đoạn trích nguyên văn hiện 4 dòng đầu, nút **Xem đủ** mở cả đoạn (chỉ hiện khi đoạn dài hơn). Nút **Sao chép** giữ dấu `[n]` và đánh cùng số cho danh sách căn cứ.
 - **Dưới mỗi câu trả lời:** nút **Sao chép** (kết luận + căn cứ); **Đúng · Sai · Chưa đủ** — bấm Sai / Chưa đủ mở ô ghi chú, **Lưu ghi chú** thì ô đóng và ghi chú hiện thành một dòng nhỏ dưới các nút; đã chấm thì nút đó sáng.
 - **Ô nhập:** khung bo tròn lớn, nút gửi tròn màu nhấn bên phải; Enter gửi, Shift+Enter xuống dòng. Dòng nhắc dưới ô: "Không nêu tên khách hàng · luôn đối chiếu căn cứ".
 - **Tra cứu, Hiệu năng, trang văn bản:** cùng thanh trên, cột giữa, thẻ và màu.
@@ -43,8 +44,9 @@ Mọi màu khai báo một lần bằng biến CSS (`app/web/static/app.css`): s
 | Nhãn công văn | `--label-guidance` | `#8a5300` | `#ffc46b` |
 | Nhãn OCR | `--label-ocr` | `#5a4fb3` | `#c0b2ff` |
 | Nhãn cần kiểm | `--label-check` | `#9a5b00` | `#ffb35c` |
+| Vùng bôi đen: nền / chữ | `--selection-bg`, `--selection-text` | `#1f5fd1` / `#ffffff` | `#36e2ff` / `#0e0b24` |
 
-Lỗi đã biết: vùng bôi đen chỉ đổi màu nền (`::selection`), không đặt màu chữ — ở một số khối chữ chìm vào nền.
+Vùng bôi đen đặt **cả nền lẫn chữ**, màu đậm khác hẳn mọi nền khối (bong bóng, trích dẫn, thẻ) — bôi đen ở đâu cũng thấy rõ chữ đang chọn.
 
 ## Chữ và bo góc
 
@@ -63,8 +65,8 @@ Không dùng. HTML/CSS/JS thuần, Jinja2 render từ server, không bước bui
 1. **Hỏi đáp** — các lượt hỏi–đáp của cuộc hội thoại đang mở; câu hỏi nối tiếp mang ngữ cảnh lượt trước thì hiện rõ ngữ cảnh đã dùng.
 2. **Tra cứu** — đọc thẳng, không qua model:
    - **Danh sách:** xếp theo thứ bậc văn bản (`thu-bac-van-ban.md`), văn bản hợp nhất trước văn bản gốc; tìm theo số hiệu / tên; lọc còn hiệu lực.
-   - **Trang văn bản:** HTML dựng từ database, một khuôn cho mọi văn bản: mục lục, mỗi Điều/khoản có địa chỉ riêng (link trích dẫn trỏ vào đây), nhãn hiệu lực và chất lượng, văn bản liên quan (hợp nhất, sửa đổi, thay thế, bãi bỏ, chấm dứt), tải bản gốc và link trang nguồn. Văn bản scan: chỉ file gốc + nhãn OCR.
-3. **Hiệu năng** — số câu (tổng, hôm nay, 7 ngày); thời gian trả lời trung vị và chậm nhất 10% theo nhánh; tốc độ đọc / viết của model; bộ nhớ GPU khi có; 20 câu gần nhất của người đang xem.
+   - **Trang văn bản:** HTML dựng từ database, một khuôn cho mọi văn bản: mục lục, mỗi Điều/khoản/điểm có địa chỉ riêng theo vị trí trong văn bản (`#dieu-13`, `#khoan-4-dieu-13`, `#diem-a-khoan-4-dieu-13` — không theo mã đoạn, nên không đổi khi pipeline nạp lại văn bản; link trích dẫn trỏ vào đây và khoản được trích sáng viền), nhãn hiệu lực và chất lượng, văn bản liên quan (hợp nhất, sửa đổi, thay thế, bãi bỏ, chấm dứt), tải bản gốc và link trang nguồn. Văn bản scan: chỉ file gốc + nhãn OCR.
+3. **Hiệu năng** — lần cập nhật dữ liệu gần nhất (ngày giờ, đạt / lỗi, công đoạn hỏng, bài kiểm không qua); số câu (tổng, hôm nay, 7 ngày); thời gian trả lời trung vị và chậm nhất 10% theo nhánh; tốc độ đọc / viết của model; bộ nhớ GPU khi có; 20 câu gần nhất của người đang xem.
 4. **Tài khoản** — trang đơn, không thanh bên: đăng nhập (email, mật khẩu, link Đăng ký, Quên mật khẩu); đăng ký / quên mật khẩu hai bước (nhập email → nhập mã 6 số + mật khẩu mới).
 
 Chưa có: nút báo sai trên trang văn bản, lọc theo loại thuế.

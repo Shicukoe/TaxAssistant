@@ -1,0 +1,251 @@
+"""Chỗ duy nhất đọc biểu thức trong chữ: bỏ dấu, mốc thời gian, ngày, con số, khoảng, dẫn chiếu, nhãn khoản
+(docs/architecture.md, Thư mục). Câu hỏi, chữ luật và câu trả lời đọc bằng cùng các biểu thức này — mỗi bước tự viết
+biểu thức riêng thì cùng một chữ ("2-11", "khoản 2 Điều 9") được hiểu khác nhau ở từng bước.
+
+Con số và khoảng đọc ra **giá trị** (find_quantities, find_ranges) để so theo giá trị, không so chuỗi: "15 triệu" =
+"15.000.000 đồng"; "từ trên 20 triệu đồng đến 50 triệu đồng" là khoảng (20.000.000, 50.000.000] đồng.
+
+Chạy bài tự kiểm: python -m app.answer.read_legal_expressions --check
+"""
+
+import re
+import unicodedata
+from dataclasses import dataclass
+from datetime import date
+
+# --- Thời gian ---
+# Cụm chỉ thời gian (đã bỏ dấu): "ngày 5/3/2025", "tháng 7 năm 2026", "năm 2026", "2026", "hiện nay", "hiện hành".
+TIME_EXPRESSION = re.compile(
+    r"\b(?:ngay\s+)?\d{1,2}[/-]\d{1,2}[/-]\d{4}\b|\b(?:ngay|thang|nam|quy|ky)\s+\d{1,4}\b|\b(?:19|20)\d{2}\b"
+    r"|\bhien (?:nay|hanh|tai)\b"
+)
+LONG_DATE = re.compile(r"ngày (\d{1,2}) tháng (\d{1,2})(?!\d)(?: năm (\d{4}))?")
+SHORT_DATE = re.compile(r"(?<![\d/])(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?(?![\d/])")  # "2-11", "31/10", "02/11/2026"
+# Ngày ghi đủ năm trong kết luận, kèm thứ nếu có: "31/10/2026 là thứ Bảy", "ngày 31 tháng 10 năm 2026 (Chủ nhật)"
+DATED = re.compile(
+    r"(?:(?<![\d/])(?P<day>\d{1,2})/(?P<month>\d{1,2})/(?P<year>\d{4})"
+    r"|ngày (?P<day2>\d{1,2}) tháng (?P<month2>\d{1,2}) năm (?P<year2>\d{4}))"
+    r"(?:\s*(?:là|,|\()?\s*(?P<weekday>thứ (?:Hai|Ba|Tư|Năm|Sáu|Bảy)|Chủ nhật))?", re.IGNORECASE)
+
+# --- Con số ---
+NUMBER_PATTERN = re.compile(r"\d+(?:[.,]\d+)*\s*%?")
+# Khoảng "từ 61 ngày đến 90 ngày", "từ trên 20 triệu đồng đến 50 triệu đồng" (đã bỏ dấu)
+NUMBER_RANGE = re.compile(r"tu\s+(?:tren\s+)?(\d[\d.]*)\D{0,20}?\s+(?:den|toi)\s+(?:duoi\s+)?(\d[\d.]*)")
+
+# --- Dẫn chiếu và nhãn khoản ---
+# Số của chỗ dẫn, không phải dữ kiện: "khoản 1 Điều 9", "điểm a", "19/VBHN-BTC", "252/2026/NĐ-CP", "1. " đầu dòng.
+# Số hiệu phải có chữ in hoa sau dấu "/" — ngày "1/7/2026" vẫn phải có căn cứ.
+REFERENCE_NUMBERS = re.compile(
+    r"\b(?:[Đđ]iều|[Kk]hoản|[Đđ]iểm|[Cc]hương|[Mm]ục|[Pp]hụ lục)\s+[0-9IVXL]+[a-zđ]?\b"
+    r"|\b\d+(?:/\d{4})?/[0-9]*[A-ZĐ][A-ZĐa-zđ0-9-]*|^\s*\d+\.\s", re.MULTILINE)
+# Dẫn chiếu trong chữ luật: "Điều 9", "khoản 2 Điều 9", "khoản 2 của Điều 9"; bỏ "Điều 9.1", "Điều 9/2020"
+REFERENCE = re.compile(r"(?:\bkhoản\s+(\d+)\s+(?:của\s+)?)?\bĐiều\s+(\d+[a-zđ]?)\b(?![./]\d)")
+# Chỗ tuyên bố trong document_relations.source_label: 'khoản 7 Điều 10', 'Điều 52'
+SOURCE_LABEL = re.compile(r"(?:khoản (?P<khoan>\S+) )?Điều (?P<dieu>\S+)")
+# Nhãn khoản / điểm ở đầu chữ: "1. ", "2a. ", "a) ", "đ) ".
+CLAUSE_LABEL = re.compile(r"^(?:\d+[a-zđ]?\.|[a-zđ]\))\s+")
+# Nhãn đầu khoản / điểm rộng hơn, kể cả "1.2.", "a/", "a.": bỏ khi lấy chữ định nghĩa
+NUMBER_PREFIX = re.compile(r"^\s*(?:\d+(?:\.\d+)*[.)]|[a-zđ][)/.])\s*")
+
+
+# Số chú thích của văn bản hợp nhất dính vào chữ: "b)[85]", "01 tỷ đồng[3]" — bỏ trong chữ đưa model (chữ sạch)
+FOOTNOTE_MARK = re.compile(r"\[\d{1,3}\]")
+
+# --- Giá trị: con số có đơn vị, khoảng ---
+# Đơn vị (đã bỏ dấu) → (đơn vị chuẩn, hệ số). Tiền quy về đồng; thời gian giữ nguyên đơn vị — "2 tháng" không tự
+# đổi thành 60 ngày (luật tính theo ngày hay tháng là khác nhau).
+UNITS = {"ngay": ("ngay", 1), "thang": ("thang", 1), "nam": ("nam", 1), "dong": ("dong", 1), "d": ("dong", 1),
+         "nghin": ("dong", 1_000), "ngan": ("dong", 1_000), "k": ("dong", 1_000), "trieu": ("dong", 1_000_000),
+         "tr": ("dong", 1_000_000), "ty": ("dong", 1_000_000_000), "%": ("phan_tram", 1)}
+NUMBER = r"\d+(?:[.,]\d+)*"
+UNIT_WORD = r"(?:ngay|thang|nam|dong|nghin|ngan|trieu|ty|tr|k|d|%)"
+# "75 ngày", "500tr", "1,5 tỷ", "15.000.000 đồng", "0,03%" — đơn vị bắt buộc (con số trần không biết là gì)
+# Số + đơn vị mà ngay sau là một số khác là ngày tháng ("ngày 31 tháng 10", "tháng 7 năm 2026"), không phải thời lượng.
+NOT_A_DATE = r"(?![a-z])(?!\s*\d)"
+QUANTITY = re.compile(rf"(?<![\w.,])({NUMBER})\s*({UNIT_WORD}){NOT_A_DATE}")
+# Khoảng trong chữ luật (đã bỏ dấu). Đơn vị của đầu dưới có thể bỏ ("từ 5 đến 8 triệu đồng").
+RANGE_BETWEEN = re.compile(
+    rf"\btu\s+(tren\s+)?({NUMBER})\s*({UNIT_WORD})?(?:[^\d]{{0,25}}?)\s+(?:den|toi)\s+(duoi\s+)?({NUMBER})\s*({UNIT_WORD}){NOT_A_DATE}")
+RANGE_ONE_SIDE = re.compile(
+    rf"\b(tren|qua|duoi|khong qua|toi da|it nhat|toi thieu|chua den)\s+({NUMBER})\s*({UNIT_WORD}){NOT_A_DATE}"
+    rf"|\btu\s+({NUMBER})\s*({UNIT_WORD})(?:\s+dong)?\s+tro\s+(len|xuong)\b")
+
+
+@dataclass(frozen=True)
+class Quantity:
+    value: float
+    unit: str  # 'ngay' | 'thang' | 'nam' | 'dong' | 'phan_tram'
+
+
+@dataclass(frozen=True)
+class Range:
+    low: float | None  # None = không có đầu dưới
+    high: float | None
+    unit: str
+    low_open: bool = False  # True: không gồm đầu dưới ("từ trên 20 triệu")
+    high_open: bool = False
+
+    def contains(self, quantity: Quantity) -> bool:
+        if quantity.unit != self.unit:
+            return False
+        value = quantity.value
+        if self.low is not None and (value < self.low or (self.low_open and value == self.low)):
+            return False
+        if self.high is not None and (value > self.high or (self.high_open and value == self.high)):
+            return False
+        return True
+
+    def describe(self) -> str:
+        """'từ 61 đến 90 ngày' — viết lại để hiện trong dữ kiện code tính."""
+        unit = {"ngay": "ngày", "thang": "tháng", "nam": "năm", "dong": "đồng", "phan_tram": "%"}[self.unit]
+        low, high = (readable_number(v, self.unit) if v is not None else None for v in (self.low, self.high))
+        if low and high:
+            return f"từ {'trên ' if self.low_open else ''}{low} đến {'dưới ' if self.high_open else ''}{high} {unit}"
+        if low:
+            return f"{'trên' if self.low_open else 'từ'} {low} {unit}{'' if self.low_open else ' trở lên'}"
+        return f"{'dưới' if self.high_open else 'không quá'} {high} {unit}"
+
+
+def parse_number(text: str) -> float | None:
+    """'15.000.000' → 15000000; '1,5' → 1.5; '1.5' → 1.5; '0,03' → 0.03. ',' là thập phân; '.' theo sau đúng 3 chữ
+    số là phân cách nghìn. Không phân định được ('1.5.3') → None."""
+    if "," in text:
+        whole, _, fraction = text.rpartition(",")
+        if not re.fullmatch(r"\d{1,3}(?:\.\d{3})*|\d+", whole) or not fraction.isdigit():
+            return None
+        return float(whole.replace(".", "") + "." + fraction)
+    if re.fullmatch(r"\d{1,3}(?:\.\d{3})+", text):
+        return float(text.replace(".", ""))
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        return float(text)
+    return None
+
+
+def readable_number(value: float, unit: str) -> str:
+    """15000000 đồng → '15 triệu'; 1.5e9 → '1,5 tỷ'; 75 → '75'."""
+    for size, word in ((1_000_000_000, "tỷ"), (1_000_000, "triệu")):
+        if unit == "dong" and value >= size:
+            return f"{value / size:g} {word}".replace(".", ",")
+    return f"{value:g}".replace(".", ",")
+
+
+def to_quantity(number: str, unit_word: str) -> Quantity | None:
+    value = parse_number(number)
+    if value is None:
+        return None
+    unit, factor = UNITS[unit_word]
+    return Quantity(value * factor, unit)
+
+
+def find_quantities(text: str) -> list[Quantity]:
+    """Mọi con số có đơn vị trong chữ (câu hỏi hoặc câu trả lời)."""
+    found = (to_quantity(number, unit) for number, unit in QUANTITY.findall(remove_diacritics(text)))
+    return [quantity for quantity in found if quantity is not None]
+
+
+def find_ranges(text: str) -> list[Range]:
+    """Các khoảng trong chữ luật: 'từ A đến B', 'từ trên A đến dưới B', 'trên A', 'quá A', 'dưới A', 'không quá A',
+    'tối đa A', 'ít nhất A', 'từ A trở lên / trở xuống'. Đầu dưới không ghi đơn vị thì lấy đơn vị của đầu trên."""
+    plain = remove_diacritics(text)
+    ranges = []
+    covered = []
+    for match in RANGE_BETWEEN.finditer(plain):
+        above, low_number, low_unit, below, high_number, high_unit = match.groups()
+        high = to_quantity(high_number, high_unit)
+        low = to_quantity(low_number, low_unit or high_unit)
+        if low and high and low.unit == high.unit:
+            ranges.append(Range(low.value, high.value, high.unit, low_open=bool(above), high_open=bool(below)))
+            covered.append(match.span())
+    for match in RANGE_ONE_SIDE.finditer(plain):
+        if any(start <= match.start() < end for start, end in covered):  # "trên" của "từ trên A đến B" đã đọc
+            continue
+        word, number, unit_word, from_number, from_unit, direction = match.groups()
+        quantity = to_quantity(number or from_number, unit_word or from_unit)
+        if quantity is None:
+            continue
+        if direction:
+            ranges.append(Range(quantity.value, None, quantity.unit) if direction == "len"
+                          else Range(None, quantity.value, quantity.unit))
+        elif word in ("tren", "qua"):
+            ranges.append(Range(quantity.value, None, quantity.unit, low_open=True))
+        elif word in ("duoi", "chua den"):
+            ranges.append(Range(None, quantity.value, quantity.unit, high_open=True))
+        elif word in ("khong qua", "toi da"):
+            ranges.append(Range(None, quantity.value, quantity.unit))
+        else:  # ít nhất, tối thiểu
+            ranges.append(Range(quantity.value, None, quantity.unit))
+    return ranges
+
+
+def remove_diacritics(text: str) -> str:
+    """Bỏ dấu tiếng Việt để khớp từ khoá ('Hóa đơn' → 'hoa don'). 'đ' không phải dấu kết hợp nên đổi riêng."""
+    decomposed = unicodedata.normalize("NFD", text.lower().replace("đ", "d"))
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
+def find_as_of_date(question: str, today: date) -> tuple[date | None, str]:
+    """Mốc thời gian theo quy tắc. Trả (ngày, nguồn); không đọc được → (None, '').
+
+    'năm 2025' / '2025' → 31/12/2025; năm hiện tại → hôm nay (31/12 của năm hiện tại có thể đã sau ngày hết hiệu lực
+    của văn bản đang áp dụng — docs/thanh-phan/luong-tra-loi.md). Có nhiều mốc → lấy mốc sau cùng.
+    """
+    plain = remove_diacritics(question)
+    full_dates = re.findall(r"\b(\d{1,2})[/-](\d{1,2})[/-]((?:19|20)\d{2})\b", plain)
+    if full_dates:
+        day, month, year = full_dates[-1]
+        return date(int(year), int(month), int(day)), "ngay_trong_cau_hoi"
+    years = re.findall(r"\b((?:19|20)\d{2})\b", plain)
+    if years:
+        if int(years[-1]) == today.year:
+            return today, "nam_hien_tai"
+        return date(int(years[-1]), 12, 31), "nam_trong_cau_hoi"
+    if re.search(r"hien nay|hien hanh|bay gio|hien tai", plain):
+        return today, "hien_hanh"
+    return None, ""
+
+
+def self_check() -> None:
+    assert remove_diacritics("Hóa đơn ĐIỆN TỬ") == "hoa don dien tu"
+    today = date(2026, 10, 23)
+    assert find_as_of_date("năm 2026 có được gia hạn nộp thuế GTGT", today) == (today, "nam_hien_tai")
+    assert find_as_of_date("thuế suất năm 2025", today) == (date(2025, 12, 31), "nam_trong_cau_hoi")
+    assert find_as_of_date("hạn nộp ngày 5/3/2025", today) == (date(2025, 3, 5), "ngay_trong_cau_hoi")
+    assert find_as_of_date("thuế suất hiện nay", today) == (today, "hien_hanh")
+    assert find_as_of_date("thuế suất là bao nhiêu", today) == (None, "")
+    assert TIME_EXPRESSION.sub(" ", "phat nam 2026 ngay 5/3/2025").split() == ["phat"]
+    assert NUMBER_RANGE.findall("tu 61 ngay den 90 ngay") == [("61", "90")]
+    assert REFERENCE.findall("theo khoản 2 Điều 9 Luật này; Điều 9.1") == [("2", "9")]
+    assert SHORT_DATE.findall("hạn 2-11 và 02/11/2026") == [("2", "11", ""), ("02", "11", "2026")]
+    # con số: dấu chấm / phẩy kiểu Việt Nam
+    for text, value in (("15.000.000", 15e6), ("1,5", 1.5), ("1.5", 1.5), ("0,03", 0.03), ("500", 500), ("1.234,5", 1234.5)):
+        assert parse_number(text) == value, text
+    assert parse_number("1.5.3") is None, "không phân định được → không đoán"
+    # cặp diễn đạt: nhiều cách viết cùng một giá trị
+    million = Quantity(500e6, "dong")
+    for text in ("doanh thu 500 triệu", "500tr", "500.000.000 đồng", "0,5 tỷ đồng"):
+        assert find_quantities(text) == [million], text
+    assert find_quantities("chậm 75 ngày") == [Quantity(75, "ngay")]
+    assert find_quantities("Điều 13 khoản 4") == [], "con số không đơn vị không phải dữ kiện"
+    assert find_quantities("chậm nhất là ngày 31 tháng 10 năm 2026") == [], "ngày tháng không phải thời lượng"
+    assert find_quantities("chậm nhất 30 ngày kể từ ngày 15 tháng 3") == [Quantity(30, "ngay")]
+    # khoảng trong chữ luật — Điều 13 Văn bản hợp nhất 27/2026/VBHN-NĐ-BTC
+    clause_3 = "Phạt tiền từ 5.000.000 đồng đến 8.000.000 đồng đối với hành vi nộp hồ sơ khai thuế quá thời hạn từ 31 ngày đến 60 ngày"
+    assert Range(31, 60, "ngay") in find_ranges(clause_3) and Range(5e6, 8e6, "dong") in find_ranges(clause_3)
+    point_a = "Nộp hồ sơ khai thuế quá thời hạn từ 61 ngày đến 90 ngày;"
+    assert find_ranges(point_a) == [Range(61, 90, "ngay")]
+    assert Range(61, 90, "ngay").contains(Quantity(75, "ngay")) and not Range(31, 60, "ngay").contains(Quantity(75, "ngay"))
+    assert not Range(61, 90, "ngay").contains(Quantity(75, "thang")), "khác đơn vị không so"
+    above = find_ranges("doanh thu từ trên 20 triệu đồng đến 50 triệu đồng")
+    assert above == [Range(20e6, 50e6, "dong", low_open=True)], above
+    assert not above[0].contains(Quantity(20e6, "dong")) and above[0].contains(Quantity(50e6, "dong"))
+    assert find_ranges("quá thời hạn trên 90 ngày") == [Range(90, None, "ngay", low_open=True)]
+    assert find_ranges("doanh thu từ 1 tỷ đồng trở xuống") == [Range(None, 1e9, "dong")]
+    assert find_ranges("phạt từ 5 đến 8 triệu đồng") == [Range(5e6, 8e6, "dong")], "đầu dưới không ghi đơn vị"
+    assert Range(61, 90, "ngay").describe() == "từ 61 đến 90 ngày"
+    assert Range(5e6, 8e6, "dong").describe() == "từ 5 triệu đến 8 triệu đồng"
+    assert FOOTNOTE_MARK.sub("", "b)[85] Mức 01 tỷ đồng[3]") == "b) Mức 01 tỷ đồng"
+    print("PASS")
+
+
+if __name__ == "__main__":
+    self_check()

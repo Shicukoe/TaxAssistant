@@ -1,4 +1,4 @@
-"""Tài khoản, mật khẩu, phiên đăng nhập, mã CSRF (docs/architecture.md, Truy cập và phân quyền — theo OWASP
+"""Tài khoản, mật khẩu, phiên đăng nhập, mã CSRF (docs/thanh-phan/ung-dung-web.md, Bảo mật — theo OWASP
 Password Storage, Session Management cheat sheet).
 
 Mật khẩu băm Argon2id bằng argon2-cffi với thông số mặc định của thư viện (profile RFC 9106 low-memory). Phiên là

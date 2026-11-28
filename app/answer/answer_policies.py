@@ -1,0 +1,103 @@
+"""Bảng chính sách theo ý định của câu hỏi (docs/thanh-phan/luong-tra-loi.md — Ý định của câu hỏi).
+
+Ý định nhận bằng quy tắc theo dạng câu (quy tắc bất biến số 12), không gọi model. Mỗi ý định có: một dòng hướng dẫn
+cho câu đầu `tra_loi` trong prompt, và một phép kiểm câu đầu có trả lời thẳng không (guardrail b3, docs/danh-gia.md —
+chế độ đo, chưa chặn). Thêm ý định = thêm một dòng vào POLICIES, không viết if/else ở chỗ khác.
+
+Chạy bài tự kiểm: python -m app.answer.answer_policies --check
+"""
+
+import re
+from dataclasses import dataclass
+from typing import Callable
+
+from app.answer.read_legal_expressions import SHORT_DATE, LONG_DATE, find_quantities, remove_diacritics
+
+QUESTION_WORDS = re.compile(
+    r"\?|\b(?:bao nhieu|the nao|nhu the nao|ra sao|khi nao|luc nao|bao gio|o dau|nhung gi|cai gi|gi|nao|co phai|"
+    r"phai khong|dung khong|co .{1,40} khong|duoc khong|hay khong|chua)\b")
+CONFIRMATION = re.compile(r"\b(?:co phai|phai khong|dung khong|dung hay sai|co dung)\b")
+CONFIRMATION_OPENINGS = ("Đúng", "Chưa đúng", "Sai", "Có", "Không", "Chưa đủ căn cứ")
+DURATION = re.compile(r"\b\d+\s*(?:ngay|thang|nam|quy)\b|\bngay \d|\bcham nhat|\bhang (?:thang|quy|nam)\b")
+
+
+def has_number(text: str) -> bool:
+    return bool(find_quantities(text)) or bool(re.search(r"\d", text))
+
+
+def has_date_or_period(text: str) -> bool:
+    plain = remove_diacritics(text)
+    return bool(SHORT_DATE.search(text) or LONG_DATE.search(text) or DURATION.search(plain))
+
+
+@dataclass(frozen=True)
+class Policy:
+    intent: str
+    matches: Callable[[str], bool]  # câu hỏi đã bỏ dấu
+    first_sentence_hint: str  # dòng hướng dẫn trong prompt
+    answers_directly: Callable[[str], bool]  # câu đầu tra_loi có trả lời thẳng không
+
+
+# Thứ tự là thứ tự ưu tiên: dòng đầu khớp thì dùng dòng đó.
+POLICIES = [
+    Policy("xac_nhan",
+           lambda q: bool(CONFIRMATION.search(q)) or not QUESTION_WORDS.search(q),
+           "Câu hỏi cần trả lời có / không, hoặc là một khẳng định cần kiểm: tra_loi mở đầu bằng \"Có.\" / \"Không.\" "
+           "(câu hỏi có / không) hoặc \"Đúng.\" / \"Chưa đúng.\" (khẳng định), hay \"Chưa đủ căn cứ để khẳng định.\", "
+           "rồi nói ngắn vì sao.",
+           lambda answer: answer.strip().startswith(CONFIRMATION_OPENINGS)),
+    Policy("muc_phat",
+           lambda q: bool(re.search(r"\bphat\b", q)) and bool(re.search(r"bao nhieu|muc|the nao|nhu the nao|ra sao", q)),
+           "Câu hỏi về mức phạt: tra_loi nêu thẳng mức tiền phạt của trường hợp trong câu hỏi.",
+           has_number),
+    Policy("thoi_han",
+           # "gia hạn nộp" không phải hỏi ngày cuối của thời hạn
+           lambda q: bool(re.search(r"\b(?:thoi han|(?<!gia )han (?:cuoi|chot|nop|khai)|khi nao|ngay nao|luc nao|"
+                                    r"bao gio|thoi diem|cham nhat)\b", q)),
+           "Câu hỏi về thời hạn / thời điểm: tra_loi nêu thẳng ngày hoặc thời hạn.",
+           has_date_or_period),
+    Policy("ho_so_dieu_kien",
+           lambda q: bool(re.search(r"\b(?:ho so|giay to|dieu kien|gom nhung|bao gom|truong hop nao|nhung truong hop|"
+                                    r"nhung khoan)\b", q)),
+           "Câu hỏi hỏi danh sách (hồ sơ, điều kiện, trường hợp): tra_loi mở đầu bằng \"Gồm\" và nêu ngắn các mục chính.",
+           lambda answer: len(answer.strip()) > 0),
+    Policy("dinh_muc",
+           lambda q: bool(re.search(r"\b(?:bao nhieu|muc|ty le|thue suat|nguong)\b", q)),
+           "Câu hỏi về con số (thuế suất, mức, ngưỡng): tra_loi nêu thẳng con số.",
+           has_number),
+    Policy("khac", lambda q: True, "tra_loi trả lời thẳng câu hỏi trong một câu.", lambda answer: len(answer.strip()) > 0),
+]
+BY_INTENT = {policy.intent: policy for policy in POLICIES}
+
+
+def detect_intent(question: str) -> str:
+    plain = " ".join(remove_diacritics(question).split())
+    return next(policy.intent for policy in POLICIES if policy.matches(plain))
+
+
+def self_check() -> None:
+    cases = {
+        "Ngày 2-11 là hạn cuối nộp thuế sử dụng đất phi nông nghiệp": "xac_nhan",
+        "Có phải hộ kinh doanh doanh thu 500 triệu không phải nộp thuế?": "xac_nhan",
+        "Tiền lương, tiền công có phải chịu thuế thu nhập cá nhân không?": "xac_nhan",
+        "Nộp hồ sơ khai thuế chậm 75 ngày thì bị phạt bao nhiêu?": "muc_phat",
+        "Sử dụng hóa đơn không hợp pháp bị phạt thế nào?": "muc_phat",
+        "Hạn chót nộp tờ khai thuế theo quý là ngày nào?": "thoi_han",
+        "Khi bán hàng hóa thì phải lập hóa đơn vào thời điểm nào?": "thoi_han",
+        "Hồ sơ hoàn thuế giá trị gia tăng gồm những giấy tờ gì?": "ho_so_dieu_kien",
+        "Doanh nghiệp được gia hạn nộp thuế trong những trường hợp nào?": "ho_so_dieu_kien",
+        "Thuế suất thuế thu nhập doanh nghiệp phổ thông hiện nay là bao nhiêu?": "dinh_muc",
+        "Tiền chậm nộp thuế được tính bao nhiêu phần trăm mỗi ngày?": "dinh_muc",
+    }
+    for question, intent in cases.items():
+        assert detect_intent(question) == intent, (question, detect_intent(question))
+    assert BY_INTENT["xac_nhan"].answers_directly("Đúng. Hạn cuối là thứ Hai, 02/11/2026.")
+    assert not BY_INTENT["xac_nhan"].answers_directly("Theo Điều 21, hạn nộp là ngày 31/10.")
+    assert BY_INTENT["muc_phat"].answers_directly("Bị phạt từ 8 đến 15 triệu đồng.")
+    assert not BY_INTENT["muc_phat"].answers_directly("Bị phạt tiền theo quy định.")
+    assert BY_INTENT["thoi_han"].answers_directly("Chậm nhất là ngày cuối cùng của tháng đầu quý sau.")
+    print("PASS")
+
+
+if __name__ == "__main__":
+    self_check()

@@ -16,7 +16,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from app import config
 from app.answer.answer_graph import build_answer_graph
 from app.answer.check_claim_support import load_nli_model
-from app.answer.search_articles import provision_label
+from app.answer.load_articles import provision_label
 
 # Ô nào in ra sau mỗi bước — đủ để thấy lỗi nằm ở bước nào (lấy sai thông tin / tìm sai / viết sai).
 DEBUG_FIELDS = {
@@ -25,8 +25,8 @@ DEBUG_FIELDS = {
     "search_articles": ["articles"],
     "add_referenced_articles": ["articles"],
     "add_deadline_rule": ["calendar_notes", "articles"],
-    "write_answer": ["draft"],
-    "check_citations": ["citations", "unverified_numbers", "has_cause"],
+    "write_answer": ["answer_intent", "range_facts", "draft"],
+    "check_citations": ["citations", "unverified_numbers", "has_cause", "guardrail_checks"],
     "check_claim_support": ["claim_support", "support_score", "claim_unscored"],
     "save_answer": ["question_id"],
 }

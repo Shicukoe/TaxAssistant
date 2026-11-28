@@ -1,12 +1,8 @@
 """Tìm Điều luật: kết hợp từ khoá (full-text) + theo nghĩa (BGE-M3, pgvector), gộp bằng reciprocal rank fusion
-(docs/architecture.md, Tìm kiếm). Chưa có reranker.
-
-Không lọc cứng "còn hiệu lực": 90/107 văn bản hợp nhất để trống trạng thái, luật gốc đang dùng thường là HHL1P
-(docs/nguon-du-lieu.md). Lọc theo ngày hiệu lực tại mốc, và bỏ văn bản HHL không rõ ngày hết hiệu lực.
+(docs/thanh-phan/luong-tra-loi.md). Chưa có reranker. Câu SQL chung và bộ lọc hiệu lực tại mốc: load_articles.
 """
 
 import re
-from datetime import date
 
 import httpx
 import psycopg
@@ -14,98 +10,18 @@ from psycopg.rows import dict_row
 
 from app import config
 from app.answer.call_local_model import embed_texts
-from app.answer.understand_question import remove_diacritics
+from app.answer.load_articles import FILTER_SQL, FROM_SQL, SELECT_COLUMNS
+from app.answer.read_legal_expressions import TIME_EXPRESSION, remove_diacritics
 
 RESULT_LIMIT = 5  # khớp chỉ số đo recall@5 (measure_search) — đưa model đúng số Điều đã đo
 # Câu hỏi nhiều ý (split_question): mỗi ý lấy tối đa PER_PART Điều, lần lượt từng ý, tổng tối đa MAX_SPLIT_RESULTS
 PER_PART = 2
 MAX_SPLIT_RESULTS = 8
-LEVEL_NAMES = {"diem": "điểm", "khoan": "khoản", "dieu": "Điều", "muc": "mục", "doan": "đoạn"}
-PART_AND_SECTION = re.compile(r"([A-ZĐ])\.([IVXL]+)")  # 'B.II' = mục II phần B (split_articles)
 # Từ chức năng (đã bỏ dấu) — không giúp tìm, chỉ làm truy vấn OR nhiễu.
 STOP_WORDS = set(
     "la bao nhieu thi the nao cua va co duoc cho cac nhung mot toi can hoi ve ra sao gi khong voi nay do khi neu bi "
     "phai theo hay hoac thuoc tai trong tren duoi nhu vay con nua a oi a nhe a".split()
 )
-# Cụm chỉ thời gian (đã bỏ dấu): "ngày 5/3/2025", "tháng 7 năm 2026", "năm 2026", "2026", "hiện nay", "hiện hành".
-TIME_EXPRESSION = re.compile(
-    r"\b(?:ngay\s+)?\d{1,2}[/-]\d{1,2}[/-]\d{4}\b|\b(?:ngay|thang|nam|quy|ky)\s+\d{1,4}\b|\b(?:19|20)\d{2}\b"
-    r"|\bhien (?:nay|hanh|tai)\b"
-)
-# Xếp văn bản luật trước văn bản hướng dẫn, công văn sau cùng (docs/architecture.md, Model AI).
-AUTHORITY_WEIGHT_SQL = """
-    case when d.doc_group = 'VBHN' then 1.4
-         when d.loai in ('Luật', 'Bộ luật', 'Nghị quyết') then 1.4
-         when d.loai = 'Nghị định' then 1.2
-         when d.loai = 'Công văn' then 0.7
-         else 1.0 end"""
-# Chữ OCR (PDF) không được trích, chỉ hiện số hiệu + link. Đoạn PDF dài, ngắt dòng giữa câu, khớp truy vấn OR rất
-# nhiều lần nên điểm từ khoá cao bất thường → hạ trọng số để không lấn các đoạn chữ gốc.
-OCR_WEIGHT_SQL = "case when d.text_origin = 'ocr' then 0.3 else 1.0 end"
-# "Cần kiểm hiệu lực" (docs/architecture.md, Dữ liệu): cổng ghi còn hiệu lực, không có ngày hết hiệu lực, ban hành
-# trước mốc hỏi hơn 10 năm — hiệu lực ghi trên cổng không đáng tin ở văn bản cũ (NĐ 24/2007 về TNDN vẫn ghi "còn").
-# Văn bản hợp nhất không áp (mang ngày ban hành mới). Văn bản mang nhãn xếp SAU mọi văn bản không mang nhãn — chỉ
-# hạ trọng số thì văn bản cũ nhiều từ trùng vẫn đứng trước luật hiện hành.
-NEEDS_VALIDITY_CHECK_SQL = """(d.doc_group <> 'VBHN' and d.eff_to is null
-         and coalesce(d.eff_status_code, '') in ('CHL', 'HHL1P', '')
-         and d.ngay_ban_hanh < %(as_of)s::date - interval '10 years')"""
-# Văn bản bị văn bản mới tuyên bố hết hiệu lực tại mốc hỏi (view document_replacements, migration 009): vẫn tìm được
-# — còn ngoại lệ "trừ …", quy định chuyển tiếp — nhưng xếp sau mọi văn bản khác và luôn mang nhãn ghi rõ văn bản nào
-# tuyên bố, ở khoản nào. NULL = không bị thay tại mốc hỏi.
-REPLACED_BY_SQL = """(
-    select jsonb_build_object('tu_ngay', x.effective_from, 'theo_loai', n.loai, 'theo_so_hieu', n.so_hieu,
-                              'vi_tri', x.source_label, 'con_ngoai_le', x.has_exceptions,
-                              'van_ban_bi_thay', case when o.id <> d.id then o.so_hieu end,
-                              'loai_quan_he', x.relation_type, 'nguyen_van', x.quote, 'theo_id', n.id::text)
-    from document_replacements x
-    join documents n on n.id = x.replaced_by
-    join documents o on o.id = x.replaced_document
-    where x.document_id = d.id and x.effective_from <= %(as_of)s
-    order by x.effective_from desc limit 1)"""
-# Văn bản chỉ áp dụng trong một năm: tiêu đề "… trong năm 2024" (nghị định gia hạn nộp thuế hằng năm) mà cổng không ghi
-# ngày hết hiệu lực → hết hiệu lực từ 01/01 năm sau. Cổng có ghi thì dùng ngày của cổng (docs/architecture.md, Model AI).
-YEAR_ONLY_END_SQL = r"""(case when d.eff_to is null and d.tieu_de ~ 'trong năm \d{4}'
-         then make_date(substring(d.tieu_de from 'trong năm (\d{4})')::int + 1, 1, 1) end)"""
-# Cột chung của hai đường tìm. uu_tien = thứ bậc × hệ số OCR, nhân vào điểm sau khi gộp (RRF chỉ dùng thứ hạng).
-SELECT_COLUMNS = f"""
-    ch.id as chunk_id, d.id::text as document_id, d.so_hieu, d.tieu_de, d.loai, d.text_origin, d.source_url,
-    p.level as dieu_level, p.so as dieu_so, p.ten as dieu_ten,
-    {NEEDS_VALIDITY_CHECK_SQL} as can_kiem_hieu_luc,
-    {REPLACED_BY_SQL} as het_hieu_luc,
-    qd.reasons as ly_do_cach_ly,
-    ({AUTHORITY_WEIGHT_SQL}) * ({OCR_WEIGHT_SQL}) as uu_tien"""
-FROM_SQL = """
-    from chunks ch
-    join documents d on d.id = ch.document_id
-    join provisions p on p.id = ch.dieu_provision_id
-    -- văn bản bị cách ly (docs/architecture.md, lớp 2) vẫn tìm được, nhưng check_citations không trích
-    left join quarantined_documents qd on qd.document_id = d.id"""
-# Bộ lọc chung: dùng được tại mốc hỏi. Giống nhau cho từ khoá và theo nghĩa — hai đường không được lệch nhau.
-FILTER_SQL = f"""
-          (d.eff_from is null or d.eff_from <= %(as_of)s)
-      and (d.eff_to is null or d.eff_to > %(as_of)s)
-      and ({YEAR_ONLY_END_SQL} is null or {YEAR_ONLY_END_SQL} > %(as_of)s)
-      -- coalesce: trạng thái trống (NULL) làm cả điều kiện thành NULL → dòng bị loại; phần lớn văn bản hợp nhất
-      -- không ghi trạng thái.
-      and not (coalesce(d.eff_status_code, '') = 'HHL' and d.eff_to is null)
-      -- JSON chứa văn bản khác (vd NĐ 125/2020 chứa công văn đính chính): trích sẽ ghi sai số hiệu
-      and d.content_matches_number is not false
-      -- bản hợp nhất ban hành sau mốc hỏi đã gộp cả sửa đổi đến sau → không dùng cho mốc này
-      and (d.doc_group <> 'VBHN' or d.ngay_ban_hanh is null or d.ngay_ban_hanh <= %(as_of)s)
-      -- ưu tiên văn bản hợp nhất: đã có bản hợp nhất có chữ tại mốc hỏi thì ẩn văn bản gốc ...
-      and not exists (
-          select 1 from document_relations r join documents v on v.id = r.from_doc
-          where r.relation_type = 'hop_nhat' and r.to_doc = d.id
-            and (v.ngay_ban_hanh is null or v.ngay_ban_hanh <= %(as_of)s)
-            and exists (select 1 from chunks vc where vc.document_id = v.id))
-      -- ... và ẩn bản hợp nhất cũ khi đã có bản hợp nhất mới hơn (cùng văn bản gốc) tại mốc hỏi
-      and not exists (
-          select 1 from document_relations mine
-          join document_relations newer on newer.to_doc = mine.to_doc and newer.relation_type = 'hop_nhat'
-          join documents v on v.id = newer.from_doc
-          where mine.from_doc = d.id and mine.relation_type = 'hop_nhat' and newer.from_doc <> d.id
-            and v.ngay_ban_hanh > d.ngay_ban_hanh and v.ngay_ban_hanh <= %(as_of)s
-            and exists (select 1 from chunks vc where vc.document_id = v.id))"""
 # Từ khoá: khớp nội dung (chia 1 + log độ dài — cờ 1 của ts_rank_cd, tài liệu Postgres 18 mục 12.3.3; không thì Điều
 # dài nhiều từ trùng luôn thắng) + khớp tên Điều × 2 (tên Điều là tín hiệu mạnh: "Điều 10. Thuế suất").
 # Tên Điều khớp theo cả truy vấn, không theo từng từ (OR): khớp từng từ đẩy tên Điều không liên quan lên.
@@ -132,13 +48,6 @@ VECTOR_SQL = f"""
     limit %(limit)s"""
 CANDIDATES = 20  # số ứng viên mỗi đường tìm (từ khoá, theo nghĩa) trước khi gộp
 RRF_K = 60  # reciprocal rank fusion: điểm = tổng 1 / (60 + thứ hạng) — Cormack, Clarke, Büttcher, SIGIR 2009
-
-
-def provision_label(level: str, number: str) -> str:
-    """'Điều 13', 'mục II phần B', 'đoạn 2' — cách gọi một phần văn bản khi trích dẫn."""
-    if level == "muc" and (m := PART_AND_SECTION.fullmatch(number)):
-        return f"mục {m[2]} phần {m[1]}"
-    return f"{LEVEL_NAMES[level]} {number}"
 
 
 def build_tsqueries(text: str) -> list[str]:
@@ -187,19 +96,6 @@ def fuse(ranked_lists: dict[str, list[dict]]) -> list[dict]:
         item.pop("diem", None)
     return sorted(merged.values(),
                   key=lambda item: (item["het_hieu_luc"] is not None, item["can_kiem_hieu_luc"], -item["score"]))
-
-
-def expiry_note(replaced: dict) -> str:
-    """Nhãn cho người đọc: 'Đã hết hiệu lực từ 01/07/2026 theo khoản 3 Điều 52 Luật 108/2025/QH15 …'."""
-    day = replaced["tu_ngay"]
-    day = date.fromisoformat(day) if isinstance(day, str) else day
-    if replaced.get("loai_quan_he") == "cham_dut":  # khoản thu bị chấm dứt — câu tuyên bố không nêu số hiệu văn bản này
-        return (f"Không còn áp dụng từ {day:%d/%m/%Y} theo {replaced['vi_tri']} {replaced['theo_loai']} "
-                f"{replaced['theo_so_hieu']}: \"{replaced['nguyen_van']}\"")
-    whose = "" if replaced["van_ban_bi_thay"] is None else f" (bản hợp nhất của {replaced['van_ban_bi_thay']})"
-    note = (f"Đã hết hiệu lực từ {day:%d/%m/%Y}{whose} theo {replaced['vi_tri']} {replaced['theo_loai']} "
-            f"{replaced['theo_so_hieu']} — cổng dữ liệu chưa ghi ngày hết hiệu lực")
-    return note + ("; một số quy định còn áp dụng theo ngoại lệ ghi tại đó" if replaced["con_ngoai_le"] else "")
 
 
 async def search(search_text: str, as_of, mode: str = "ket_hop") -> tuple[list[dict], str | None]:
@@ -253,11 +149,3 @@ def ceased_sources(found: list[tuple[list[dict], str | None]]) -> list[dict]:
                     "document_id": replaced["theo_id"], "vi_tri": replaced["vi_tri"]})
     return list(sources.values())
 
-
-async def load_chunk_texts(chunk_ids: list[int]) -> dict[int, str]:
-    """Chữ của các Điều theo id — đọc lại từ database thay vì giữ trong state."""
-    if not chunk_ids:
-        return {}
-    async with await psycopg.AsyncConnection.connect(config.DATABASE_CONNECTION) as conn:
-        cursor = await conn.execute("select id, text from chunks where id = any(%s)", (chunk_ids,))
-        return dict(await cursor.fetchall())

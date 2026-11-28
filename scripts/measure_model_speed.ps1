@@ -1,6 +1,6 @@
 # Do toc do LFM3-1.7B, Qwen3.5-2B va Qwen3.5-4B tren CPU may host (TaxAssistant). Khong cai gi, khong can quyen admin.
 #
-#   Mo PowerShell tren Windows cua may host (docs/dung-may-chu.md, buoc D), chay tu thu muc repo:
+#   Mo PowerShell tren Windows cua may host (docs/noi-bo/dung-may-chu.md, buoc D), chay tu thu muc repo:
 #        powershell -ExecutionPolicy Bypass -File scripts\measure_model_speed.ps1
 #   Ket qua: E:\taxassistant-bench\ket_qua.txt
 #

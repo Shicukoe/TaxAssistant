@@ -413,6 +413,7 @@ bash scripts/run_web_demo.sh             # web app        → 127.0.0.1:8000, op
 python -m app.db.check_database              # schema, constraints, migrations
 python -m app.ingest.check_golden_cases      # regression cases on real documents
 python -m app.answer.measure_search          # recall@5 / MRR@10 per search method
+python -m app.answer.measure_answers         # full pipeline on the same questions (model + embedding servers)
 python -m app.<package>.<module> --check     # per-module self-checks (no network, no model)
 ```
 
@@ -499,19 +500,24 @@ app/
     link_replaced_documents.py    replaced / repealed / ceased relations from the text
     embed_chunks.py               BGE-M3 vectors with document context
   pipeline/definitions.py       Dagster assets, checks, weekly schedule
+  pipeline/run_weekly_update.py one run: status file + email to admins on failure
   answer/                       answer graph
     answer_graph.py               LangGraph wiring, state, saving the official record
-    understand_question.py        as-of date (rules), tax type, question kind
+    read_legal_expressions.py     the only place with patterns for dates, numbers, ranges, references
+    load_articles.py              shared SQL: validity filters, labels; article text, clause spans
+    frame_question.py             as-of date (rules), tax type, question kind; multi-part → sub-queries
+    answer_policies.py            question intent (rules) → first-sentence hint and check
     answer_simple_questions.py    greetings, definition look-up
-    split_question.py             multi-part question → sub-queries
-    search_articles.py            hybrid search, validity filters, RRF
+    search_articles.py            hybrid search, RRF
     add_referenced_articles.py    in-document cross-references, ceasing clauses
-    add_deadline_rule.py          holiday rule and computed deadline calendar
+    compute_facts.py              facts computed by code: holiday rule, deadline calendar
     write_answer.py               generation with JSON schema, streaming
-    check_citations.py            guardrails a–f
+    check_answer.py               guardrails a–f
     check_claim_support.py        guardrail g (NLI, ONNX Runtime)
+    present_answer.py             the only place that shapes an answer for display (saved text, browser data)
     call_local_model.py           the only place that calls a model
     measure_search.py             retrieval evaluation
+    measure_answers.py            full-pipeline evaluation, no database writes
   web/                          FastAPI app, templates, static assets
     server.py                     routes; login + CSRF middleware; security headers
     authenticate_users.py         passwords (Argon2id), sessions, login lockout
@@ -553,7 +559,12 @@ The design documents are in [`docs/`](docs/), in Vietnamese:
 | File | Contents |
 |---|---|
 | [project-overview.md](docs/project-overview.md) | Product, scope, success criteria |
-| [architecture.md](docs/architecture.md) | Stack, module boundaries, storage, access control, invariants |
+| [architecture.md](docs/architecture.md) | System overview: components, request and data flow, stack, invariants |
+| [thanh-phan/luong-tra-loi.md](docs/thanh-phan/luong-tra-loi.md) | Answer pipeline: graph nodes, state, context format, schema, guardrail order, extension points |
+| [thanh-phan/du-lieu-luat.md](docs/thanh-phan/du-lieu-luat.md) | Legal data ingestion: sources, modules, document model, data-cleaning layers |
+| [thanh-phan/ung-dung-web.md](docs/thanh-phan/ung-dung-web.md) | Web app: routes, streaming API, security, admin commands |
+| [thanh-phan/co-so-du-lieu.md](docs/thanh-phan/co-so-du-lieu.md) | Database: tables, migrations, rules |
+| [thanh-phan/trien-khai.md](docs/thanh-phan/trien-khai.md) | Deployment: Compose services, scripts, configuration variables |
 | [danh-gia.md](docs/danh-gia.md) | Guardrails and evaluation for every model stage, with sources |
 | [pipeline-du-lieu.md](docs/pipeline-du-lieu.md) | Data pipeline stages, checks, how to run and debug |
 | [nguon-du-lieu.md](docs/nguon-du-lieu.md) | Data-source research and scope survey |
@@ -562,9 +573,8 @@ The design documents are in [`docs/`](docs/), in Vietnamese:
 | [ui-context.md](docs/ui-context.md) | UI layout, colours, components |
 | [code-standards.md](docs/code-standards.md) | Coding conventions |
 | [ai-workflow-rules.md](docs/ai-workflow-rules.md) | How AI assistants work on this repository |
-| [dung-may-chu.md](docs/dung-may-chu.md) | Setting up the always-on host: Windows 10 + WSL2 + Docker, model choice, backups, schedule |
-| [ke-hoach-harness.md](docs/ke-hoach-harness.md) | Proposed rework of the answer harness: shared parser for dates, amounts, ranges and legal references; intent policies; clause-ID citations; layered guardrails; answer style |
-| [progress-tracker.md](docs/progress-tracker.md) | Current state, proposals awaiting approval, next steps, open questions, decisions |
+
+Progress notes, decisions, plans and the host setup guide are internal (`docs/noi-bo/`, not in this repository).
 
 ---
 

@@ -33,6 +33,8 @@
   --callout-warning-bg: #fff4e0;
   --label-ok: #1b7a3d;
   --callout-ok-bg: #e7f6ec;
+  --selection-bg: #1f5fd1;
+  --selection-text: #ffffff;
   --backdrop: rgba(20, 33, 61, 0.35);
   --shadow: 0 1px 3px rgba(20, 33, 61, 0.06), 0 4px 14px rgba(20, 33, 61, 0.06);
   --shadow-composer: 0 4px 24px rgba(20, 33, 61, 0.08);
@@ -81,6 +83,8 @@
   --callout-warning-bg: rgba(255, 179, 92, 0.12);
   --label-ok: #7ee2a8;
   --callout-ok-bg: rgba(126, 226, 168, 0.12);
+  --selection-bg: #36e2ff;
+  --selection-text: #0e0b24;
   --backdrop: rgba(5, 4, 15, 0.6);
   --shadow: 0 0 0 1px rgba(47, 107, 255, 0.08), 0 6px 20px rgba(0, 0, 0, 0.35);
   --shadow-composer: 0 0 0 1px rgba(47, 107, 255, 0.12), 0 8px 30px rgba(0, 0, 0, 0.45);
@@ -103,7 +107,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: 0.45; }
 [hidden] { display: none !important; }
 :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-::selection { background: var(--accent-soft); }
+/* nền và chữ cùng đặt: chỉ đổi nền thì ở bong bóng / trích dẫn (nền gần màu --accent-soft) chữ đang chọn chìm mất */
+::selection { background: var(--selection-bg); color: var(--selection-text); }
 
 .icon-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 .icon { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 2;
@@ -210,16 +215,17 @@ body.sidebar-collapsed .open-sidebar, body.sidebar-collapsed .topbar-new { displ
 
 .message-user { align-self: flex-end; max-width: 80%; }
 .bubble-user {
-  margin: 0; padding: 10px 18px; border-radius: var(--radius-large);
+  margin: 0; padding: 10px 18px; border-radius: var(--radius-large) var(--radius-large) var(--radius-small) var(--radius-large);
   background: var(--bubble-user); color: var(--text-primary); white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .message-bot { width: 100%; }
 .bot-body { min-width: 0; }
-.message-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-top: 4px; }
-.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
-.chip { display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: 14px; font-weight: 600;
-        background: var(--accent-soft); color: var(--chip-text); }
-.conclusion { margin: 0 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.message-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-top: 10px; }
+/* mốc thời gian, ngữ cảnh mang từ câu trước: một dòng chữ nhỏ trên kết luận — có mặt nhưng không lấn câu trả lời */
+.chips { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 6px; font-size: 14px; color: var(--text-muted); }
+.chip { display: inline-flex; align-items: center; gap: 5px; }
+.chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent-primary); }
+.conclusion { margin: 0 0 12px; font-size: 18px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* kết luận đang chạy ra: nhãn "chưa kiểm căn cứ" + con trỏ nhấp nháy; bị thay bằng bản đã kiểm khi xong */
 .draft .label { margin: 0 0 6px; }
 .conclusion.drafting::after { content: "▍"; margin-left: 1px; color: var(--accent-primary); animation: blink 1s steps(2) infinite; }
@@ -229,22 +235,51 @@ body.sidebar-collapsed .open-sidebar, body.sidebar-collapsed .topbar-new { displ
 .callout-no-basis { background: var(--callout-no-basis-bg); color: var(--label-no-basis); }
 .callout-warning { background: var(--callout-warning-bg); color: var(--label-check); }
 .callout-ok { background: var(--callout-ok-bg); color: var(--label-ok); }
-.sources-title { margin: 14px 0 6px; font-weight: 700; }
-.sources { display: grid; gap: 10px; }
-.source { padding: 10px 14px; border-radius: var(--radius); background: var(--bg-surface); border: 1px solid var(--border-default); }
-.source-head { font-weight: 600; }
+.sources-title { margin: 18px 0 8px; font-size: 13px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+                 color: var(--text-muted); }
+.sources { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.source {
+  display: flex; gap: 12px; padding: 10px 14px; border-radius: var(--radius);
+  background: var(--bg-surface); border: 1px solid var(--border-default); transition: border-color 0.15s ease;
+}
+.source:hover { border-color: var(--accent-primary); }
+.source-number {
+  flex: none; display: grid; place-items: center; width: 26px; height: 26px; margin-top: 1px; border-radius: 50%;
+  background: var(--accent-soft); color: var(--chip-text); font-size: 13px; font-weight: 700;
+}
+.source-body { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
+.source-body > * { max-width: 100%; }
+.source-body blockquote.quote { align-self: stretch; }
+.source-head { font-weight: 600; line-height: 1.45; }
 .source-head a { text-decoration: none; }
 .source-head a:hover { text-decoration: underline; }
-.source-title { font-size: 14px; color: var(--text-muted); margin-top: 2px; }
+.source-title { font-size: 14px; line-height: 1.45; color: var(--text-muted); margin-top: 2px; }
 blockquote.quote {
   margin: 8px 0 0; padding: 8px 12px; border-left: 3px solid var(--accent-primary); border-radius: 0 var(--radius-small) var(--radius-small) 0;
-  background: var(--bg-subtle); font-family: var(--font-quote); white-space: pre-wrap; overflow-wrap: anywhere;
+  background: var(--bg-subtle); font-family: var(--font-quote); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+/* dấu [n] trong câu trả lời: link tới thẻ căn cứ n */
+.source-mark { font-size: 0.8em; font-weight: 700; vertical-align: super; line-height: 0; text-decoration: none; padding: 0 1px; }
+.source-mark:hover { text-decoration: underline; }
+.source:target { border-color: var(--focus-ring); box-shadow: var(--focus-shadow); }
+.source { scroll-margin-top: calc(var(--topbar-height) + 12px); }
+/* câu dẫn của khoản chứa điểm được trích: chữ gốc, nhỏ hơn đoạn trích */
+.quote-lead { margin: 8px 0 0; font-family: var(--font-quote); font-size: 15px; color: var(--text-muted); overflow-wrap: anywhere; }
+.quote-lead + blockquote.quote { margin-top: 4px; }
+/* đoạn trích dài: 4 dòng đầu, nút "Xem đủ" mở cả đoạn */
+blockquote.quote.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
+.quote-toggle { justify-self: start; margin-top: 4px; padding: 2px 0; border: none; background: none; color: var(--link);
+                font-size: 14px; font-weight: 600; }
+.quote-toggle:hover { color: var(--accent-strong); text-decoration: underline; }
 .footnote { margin: 8px 0 0; font-size: 14px; color: var(--text-muted); }
 
 /* các bước — như "Đã suy nghĩ … giây" của ChatGPT, nằm trên câu trả lời */
-details.steps { margin-bottom: 10px; border: 1px solid var(--border-default); border-radius: var(--radius); background: var(--bg-surface); }
-details.steps summary { padding: 5px 12px; font-size: 14px; color: var(--text-muted); cursor: pointer; }
+details.steps { margin-bottom: 10px; border-radius: var(--radius); }
+details.steps[open] { border: 1px solid var(--border-default); background: var(--bg-surface); }
+details.steps summary { display: inline-block; padding: 3px 12px; border-radius: 999px; font-size: 14px; color: var(--text-muted);
+                        cursor: pointer; background: var(--bg-subtle); }
+details.steps summary:hover { color: var(--text-primary); }
+details.steps[open] summary { background: none; }
 details.steps ol { margin: 0; padding: 0 12px 10px 34px; font-size: 14px; color: var(--text-muted); }
 details.steps li.running { color: var(--link); font-weight: 600; }
 details.steps pre { margin: 0 12px 10px; padding: 8px; max-height: 360px; overflow: auto; font-size: 12px;
@@ -294,6 +329,7 @@ details.steps pre { margin: 0 12px 10px; padding: 8px; max-height: 360px; overfl
 .label-guidance { color: var(--label-guidance); }
 .label-ocr { color: var(--label-ocr); }
 .label-check { color: var(--label-check); }
+.label-ok { color: var(--label-ok); }
 
 /* ---------------------------------------------------------------- Tra cứu, trang văn bản, Hiệu năng */
 .page { width: 100%; max-width: 900px; margin: 0 auto; padding: 24px 16px 40px; }
@@ -358,6 +394,8 @@ input:focus, select:focus { outline: none; border-color: var(--focus-ring); box-
 .provision .heading { font-weight: 700; color: var(--link); }
 .provision .diem { margin-left: 22px; }
 .provision:target, .provision p:target { outline: 2px solid var(--focus-ring); outline-offset: 3px; border-radius: var(--radius-small); }
+/* khoản / điểm được trích: nền nhấn để thấy ngay khi mở từ link căn cứ */
+.provision p:target { background: var(--accent-soft); scroll-margin-top: calc(var(--topbar-height) + 12px); }
 
 /* ---------------------------------------------------------------- tài khoản (docs/ui-context.md, màn hình Tài khoản) */
 .account-page { padding: 24px 16px; }

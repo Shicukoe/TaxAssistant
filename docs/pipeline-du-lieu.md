@@ -5,7 +5,7 @@ Pipeline tự động lấy văn bản luật về, kiểm chất lượng rồi
 ## Dagster là gì
 
 - **Một thư viện Python mã nguồn mở**, giấy phép Apache-2.0. Python **không có sẵn** Dagster: phải cài từ PyPI vào `.venv` bằng `pip install -e ".[pipeline]"`. Lệnh này cài hai gói: `dagster` (lõi) và `dagster-webserver` (giao diện web). Bản đang cài là 1.13.26, được ghim `>=1.13,<1.14` trong `pyproject.toml`.
-- Mã nguồn ở github.com/dagster-io/dagster, tài liệu ở docs.dagster.io. Thông tin này đọc từ metadata của gói đã cài, ngày 16/10/2026.
+- Mã nguồn ở github.com/dagster-io/dagster, tài liệu ở docs.dagster.io.
 - **Không phải Airflow và không lấy từ Airflow.** Đây là hai công cụ riêng, không dùng chung code, cùng làm một việc là điều phối pipeline. Dự án không cài Airflow.
 
 ### Vì sao chọn Dagster mà không chọn Airflow
@@ -16,8 +16,6 @@ Pipeline tự động lấy văn bản luật về, kiểm chất lượng rồi
 | Kiểm chất lượng dữ liệu | Có sẵn (asset check) | Phải tự viết thành task riêng |
 | Chạy trên máy cá nhân | Một lệnh `dagster dev`, lưu lịch sử bằng SQLite trong một thư mục | Cần scheduler, webserver và database metadata chạy liên tục. Không chạy thẳng trên Windows (cần WSL hoặc Docker) |
 | Hợp với dự án này | Một người, một máy, vài công đoạn | Hợp với đội lớn, hàng trăm job |
-
-Chọn ngày 15/10/2026, cùng lúc với quyết định giữ PostgreSQL.
 
 ## Các khái niệm dùng trong dự án
 
@@ -79,7 +77,7 @@ Các ngưỡng trên là tạm, sẽ chỉnh sau vài lần chạy thật.
 - Văn bản thuế có trên nguồn khác mà Bộ Tư pháp chưa có → liệt kê trong báo cáo (`chua_co_tren_bo_tu_phap`). Danh sách dài ra theo thời gian là dấu hiệu cổng Bộ Tư pháp chậm hoặc hỏng.
 - **Giới hạn:** nhiều nguồn giúp pipeline không dừng khi một trang hỏng, nhưng trang **đổi định dạng / API** thì vẫn phải sửa code đọc trang đó. `source_health` kiểm cả nội dung nên phát hiện được sớm.
 
-**Khi `source_health` báo một nguồn chết:** công đoạn dùng nguồn đó dừng ngay với lỗi `[tên nguồn] source_health báo nguồn chết` và **không thử lại** (thử lại 10/20 phút vô ích vì `source_health` không chạy lại giữa chừng); lần chạy sau tự kiểm lại. Nhánh `other_source_documents` bỏ qua đúng nguồn chết, nguồn còn lại vẫn chạy (đã mô phỏng 22/10/2026).
+**Khi `source_health` báo một nguồn chết:** công đoạn dùng nguồn đó dừng ngay với lỗi `[tên nguồn] source_health báo nguồn chết` và **không thử lại** (thử lại 10/20 phút vô ích vì `source_health` không chạy lại giữa chừng); lần chạy sau tự kiểm lại. Nhánh `other_source_documents` bỏ qua đúng nguồn chết, nguồn còn lại vẫn chạy.
 
 **Dữ liệu sạch — hàng đợi xem tay** (lớp 2, 3 của `architecture.md`):
 - `database_documents` kiểm từng văn bản khi nạp (bảng `document_checks`). Văn bản trượt phép kiểm nặng bị **cách ly**: tìm được, không trích. Bài kiểm `van_ban_cach_ly` liệt kê chúng (luôn vàng khi còn văn bản chờ).
@@ -97,6 +95,16 @@ Các ngưỡng trên là tạm, sẽ chỉnh sau vài lần chạy thật.
 2. **Nguồn sập:** lỗi liên tiếp 10 văn bản thì công đoạn dừng và báo `SourceUnavailableError`.
 3. **Cả công đoạn hỏng:** Dagster chạy lại công đoạn tải sau 10 phút, rồi sau 20 phút. Nếu vẫn hỏng, công đoạn bị đánh dấu đỏ, các công đoạn phụ thuộc không chạy, còn công đoạn độc lập vẫn chạy.
 
+## Báo khi cập nhật lỗi
+
+`python -m app.pipeline.run_weekly_update` (cũng là lệnh của `bash scripts/run_pipeline.sh` và của container `pipeline`) chạy job `cap_nhat_du_lieu` một lần, rồi:
+
+- ghi kết quả vào `data/pipeline_status.json`: lúc chạy, mã lần chạy, đạt hay không, công đoạn hỏng, bài kiểm loại chặn không qua, bài kiểm cảnh báo. Trang **Hiệu năng** hiện file này;
+- **không đạt** (có công đoạn hỏng, hoặc bài kiểm loại chặn không qua) → gửi email cho mọi tài khoản quản trị (`users.is_admin`) bằng SMTP của app. Thư chỉ có tên công đoạn, tên bài kiểm, mã lần chạy — không có chữ văn bản hay bí mật. Bài kiểm loại cảnh báo (ví dụ còn văn bản cách ly) chỉ ghi vào file;
+- thoát với mã 1 khi không đạt — cron / Docker thấy lỗi.
+
+Câu trả lời của bot vẫn dùng dữ liệu của lần cập nhật đạt gần nhất: công đoạn hỏng không xoá dữ liệu đã nạp.
+
 ## Cách chạy
 
 Dùng bash: Git Bash trên Windows, hoặc terminal Linux khi lên VPS. Chạy từ thư mục gốc của dự án:
@@ -109,9 +117,9 @@ bash scripts/run_pipeline.sh ui       # mở giao diện http://127.0.0.1:3000 v
 ```
 
 - **Lịch hằng tuần chỉ chạy khi `ui` đang mở.** Đóng cửa sổ hoặc tắt máy thì không có gì chạy.
-- **Trên máy chủ (Docker)** không mở `ui`: cron trong WSL chạy `docker compose --profile pipeline run --rm pipeline` sáng thứ Hai, log theo ngày ở `logs/pipeline-<ngày>.log` (`dung-may-chu.md`, phần E).
+- **Trên máy chủ (Docker)** không mở `ui`: cron trong WSL chạy `docker compose --profile pipeline run --rm pipeline` sáng thứ Hai, log theo ngày ở `logs/pipeline-<ngày>.log` (`noi-bo/dung-may-chu.md`, phần E).
 - Tới giờ mà máy đang tắt thì lần mở `ui` sau sẽ chạy bù **một** lần, không chạy bù nhiều tuần. Với lịch không chia partition như lịch này, Dagster chỉ xét lần hẹn gần nhất bị lỡ. Điều này đọc trong mã nguồn Dagster 1.13; **chưa thử bằng cách tắt máy thật**.
-- Một lần chạy đầy đủ mất khoảng 70 phút (đo 15/10/2026), chủ yếu vì phải tải lại khoảng 1.600 văn bản còn hiệu lực với nhịp 2 giây. Phải để cửa sổ mở tới khi xong.
+- Một lần chạy đầy đủ mất khoảng 70 phút , chủ yếu vì phải tải lại khoảng 1.600 văn bản còn hiệu lực với nhịp 2 giây. Phải để cửa sổ mở tới khi xong.
 - Tắt giao diện: bấm Ctrl+C. Trong Git Bash, Ctrl+C có tắt sạch mọi tiến trình con không thì **chưa kiểm**. Nếu cổng 3000 vẫn bị chiếm, mở Task Manager và tắt các tiến trình `dagster.exe` và `python.exe` của dự án.
 - Khi mở `ui` sẽ có hai dòng cảnh báo, đều vô hại:
   - "`dev_command` is superseded, use `dg dev`": `dg` là bộ lệnh mới của Dagster, nằm ở gói khác và chưa cài.
@@ -134,6 +142,3 @@ bash scripts/run_pipeline.sh ui       # mở giao diện http://127.0.0.1:3000 v
    - Các số đếm cho kết quả: `tai_moi`, `khong_doi`, `thay_doi`…
 3. Bài kiểm không qua: xem ở tab **Checks** của asset, có cả tỷ lệ lỗi và ngưỡng.
 4. Chạy lại một công đoạn: trong giao diện, chọn asset rồi bấm **Materialize**. Hoặc chạy hàm công đoạn bằng tay: `python -m app.ingest.<file>`.
-5. Ví dụ thật, lần chạy 15/10/2026:
-   - 8 văn bản mới mà cổng Bộ Tư pháp trả HTTP 500 cả 3 lần thử. Các văn bản này nằm trong `danh_sach_loi`, công đoạn vẫn chạy hết, và tuần sau sẽ tự thử lại.
-   - `database_documents` đỏ vì chưa đặt mật khẩu Postgres. Các công đoạn khác vẫn xong.

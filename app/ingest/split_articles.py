@@ -9,7 +9,7 @@ nên không dựa vào nó để tách — chỉ dùng để gắn mã markup kh
 Mỗi Điều ra một đoạn tìm kiếm (text = các dòng nối bằng "\\n"), kèm vị trí ký tự của
 từng khoản/điểm bên trong — đúng thứ bảng chunks + chunk_positions cần.
 
-Văn bản không có Điều (thông tư cũ) cắt theo đề mục lớn nhất (docs/architecture.md, Dữ liệu):
+Văn bản không có Điều (thông tư cũ) cắt theo đề mục lớn nhất (docs/thanh-phan/du-lieu-luat.md):
 mục La Mã "I." (phần chữ "A." phía trên ghi vào số mục: "B.II"), không có thì mục số "1.",
 không có cả hai thì cắt theo độ dài. Kết quả vẫn là Article, với level 'muc' hoặc 'doan'.
 

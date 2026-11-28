@@ -31,6 +31,15 @@
 </div>
 {% else %}<p>Chưa có câu trả lời nào được đo thời gian.</p>{% endif %}
 
+<h2>Cập nhật dữ liệu</h2>
+{% if p.cap_nhat %}
+<p>Lần gần nhất: <strong>{{ p.cap_nhat.luc[8:10] }}/{{ p.cap_nhat.luc[5:7] }}/{{ p.cap_nhat.luc[:4] }} {{ p.cap_nhat.luc[11:16] }}</strong> —
+  {% if p.cap_nhat.dat %}<span class="label label-ok">đạt</span>{% else %}<span class="label label-expired">lỗi</span>{% endif %}</p>
+{% if p.cap_nhat.cong_doan_loi %}<p>Công đoạn hỏng: {{ p.cap_nhat.cong_doan_loi|join(', ') }}</p>{% endif %}
+{% if p.cap_nhat.bai_kiem_chan_khong_dat %}<p>Bài kiểm chặn không qua: {{ p.cap_nhat.bai_kiem_chan_khong_dat|join(', ') }}</p>{% endif %}
+{% if p.cap_nhat.bai_kiem_canh_bao %}<p class="muted">Cảnh báo: {{ p.cap_nhat.bai_kiem_canh_bao|join(', ') }}</p>{% endif %}
+{% else %}<p class="muted">Chưa có lần cập nhật nào chạy bằng <code>python -m app.pipeline.run_weekly_update</code>.</p>{% endif %}
+
 <h2>Model viết câu trả lời</h2>
 {% if p.toc_do %}
 <p>Đọc ngữ cảnh khoảng <strong>{{ p.toc_do.doc }}</strong> token/giây · viết khoảng <strong>{{ p.toc_do.sinh }}</strong>

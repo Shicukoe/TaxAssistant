@@ -1,4 +1,4 @@
-"""Mã OTP qua email cho đăng ký và đặt lại mật khẩu (docs/architecture.md, Truy cập và phân quyền — theo OWASP
+"""Mã OTP qua email cho đăng ký và đặt lại mật khẩu (docs/thanh-phan/ung-dung-web.md, Bảo mật — theo OWASP
 Forgot Password cheat sheet).
 
 Mã 6 chữ số từ `secrets`, dùng một lần, hết hạn sau 10 phút, sai 5 lần thì huỷ. Database chỉ giữ HMAC-SHA256 của
@@ -80,7 +80,7 @@ def send_email(message: EmailMessage) -> None:
             server.send_message(message)
     except (OSError, smtplib.SMTPException, RuntimeError) as error:
         # Không ghi nội dung thư (có mã) hay địa chỉ người nhận ra log
-        log.error("Gửi email mã xác nhận thất bại: %s", type(error).__name__)
+        log.error("Gửi email thất bại: %s", type(error).__name__)
 
 
 async def request_code(email_text: str, purpose: str) -> None:

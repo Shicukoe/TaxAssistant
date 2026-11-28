@@ -1,20 +1,27 @@
-"""Hiểu câu hỏi: mốc thời gian (quy tắc), loại thuế và loại câu hỏi (quy tắc từ khoá, model chỉ khi quy tắc không ra).
+"""Khung câu hỏi — hai node LangGraph:
 
-Quy tắc bất biến số 12: thông tin quyết định đúng sai lấy tất định khi làm được. Model (Qwen, T=0) ổn định nhưng
-sai có hệ thống (nghiêng về TNCN/TNDN) → chỉ dùng khi không từ khoá nào khớp.
+- understand_question: mốc thời gian (quy tắc), loại thuế và loại câu hỏi (quy tắc từ khoá, model chỉ khi quy tắc
+  không ra). Quy tắc bất biến số 12: thông tin quyết định đúng sai lấy tất định khi làm được. Model (Qwen, T=0) ổn
+  định nhưng sai có hệ thống (nghiêng về TNCN/TNDN) → chỉ dùng khi không từ khoá nào khớp.
+- split_question: tách câu nhiều ý thành các câu tìm kiếm ngắn — mỗi ý tìm riêng. Câu hỏi phân tích ("khoản chi nào
+  được trừ, khoản nào bị loại, cần bổ sung hồ sơ gì, rủi ro truy thu, xử phạt") cần 5–6 mảng luật; tìm một lần với cả
+  câu chỉ ra vài Điều của một hai mảng. Câu ngắn một ý, hoặc câu hỏi nối tiếp → giữ nguyên, không gọi model. Câu tách
+  ra chỉ dùng để tìm, không đưa vào câu trả lời.
+
+Chạy bài tự kiểm: python -m app.answer.frame_question --check
 """
 
 import re
-import unicodedata
 from datetime import date
 
 from app import config
 from app.answer.call_local_model import ask_local_model_for_json
+from app.answer.read_legal_expressions import find_as_of_date, remove_diacritics
 
 TAX_TYPES = ["GTGT", "TNDN", "TNCN", "ho_kinh_doanh", "hoa_don", "quan_ly_thue_xu_phat", "xuat_nhap_khau", "le_phi",
              "dat_dai", "khac"]
 QUESTION_KINDS = ["tra_cuu", "vi_pham", "so_sanh_thoi_gian", "ngoai_pham_vi"]
-# Hai loại nhận bằng quy tắc, rẽ nhánh riêng trong answer_graph (docs/architecture.md, Model AI) — model không gán.
+# Hai loại nhận bằng quy tắc, rẽ nhánh riêng trong answer_graph (docs/thanh-phan/luong-tra-loi.md) — model không gán.
 SMALL_TALK, CONCEPT = "chao_hoi", "khai_niem"
 
 # Từ khoá viết không dấu, khớp trên câu hỏi đã bỏ dấu.
@@ -79,34 +86,6 @@ CLASSIFY_PROMPT = (
     "loai_cau_hoi: tra_cuu = hỏi quy định; vi_pham = hỏi bị phạt, xử lý vi phạm; so_sanh_thoi_gian = so quy định "
     "giữa các thời điểm; ngoai_pham_vi = không phải câu hỏi về thuế, phí, lệ phí, tiền sử dụng đất, tiền thuê đất."
 )
-
-
-def remove_diacritics(text: str) -> str:
-    """Bỏ dấu tiếng Việt để khớp từ khoá ('Hóa đơn' → 'hoa don'). 'đ' không phải dấu kết hợp nên đổi riêng."""
-    decomposed = unicodedata.normalize("NFD", text.lower().replace("đ", "d"))
-    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
-
-
-def find_as_of_date(question: str, today: date) -> tuple[date | None, str]:
-    """Mốc thời gian theo quy tắc. Trả (ngày, nguồn); không đọc được → (None, '').
-
-    'năm 2025' / '2025' → 31/12/2025; năm hiện tại → hôm nay (31/12 của năm hiện tại có thể đã sau ngày hết hiệu lực
-    của văn bản đang áp dụng — docs/architecture.md, Hiểu câu hỏi). Có nhiều mốc → lấy mốc sau cùng (bản demo chưa so
-    sánh nhiều mốc).
-    """
-    plain = remove_diacritics(question)
-    full_dates = re.findall(r"\b(\d{1,2})[/-](\d{1,2})[/-]((?:19|20)\d{2})\b", plain)
-    if full_dates:
-        day, month, year = full_dates[-1]
-        return date(int(year), int(month), int(day)), "ngay_trong_cau_hoi"
-    years = re.findall(r"\b((?:19|20)\d{2})\b", plain)
-    if years:
-        if int(years[-1]) == today.year:
-            return today, "nam_hien_tai"
-        return date(int(years[-1]), 12, 31), "nam_trong_cau_hoi"
-    if re.search(r"hien nay|hien hanh|bay gio|hien tai", plain):
-        return today, "hien_hanh"
-    return None, ""
 
 
 def match_keywords(question: str) -> tuple[list[str], str | None]:
@@ -177,20 +156,63 @@ async def understand_question(state: dict) -> dict:
         "label_source": label_source,
         "search_text": search_text,
         "search_parts": [search_text],  # split_question ghi đè nếu tách
-        "calendar_notes": [],  # add_deadline_rule ghi đè nếu câu hỏi về thời hạn
+        "calendar_notes": [],  # compute_facts ghi đè nếu câu hỏi về thời hạn
         "understand_usage": usage,
     }
 
 
+# --- Tách câu nhiều ý ---
+MAX_PARTS = 5
+LONG_QUESTION_WORDS = 30  # câu hỏi một ý thường dưới 20 từ
+SPLIT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "cac_y": {"type": "array", "items": {"type": "string", "maxLength": 200}, "minItems": 1, "maxItems": MAX_PARTS},
+    },
+    "required": ["cac_y"],
+    "additionalProperties": False,
+}
+SPLIT_PROMPT = (
+    "Tách câu hỏi về thuế Việt Nam thành các ý cần tra trong văn bản luật. Mỗi ý là một câu tìm kiếm ngắn, dùng thuật "
+    "ngữ của văn bản luật, ví dụ: \"Các khoản chi được trừ khi xác định thu nhập chịu thuế thu nhập doanh nghiệp\", "
+    "\"Xử phạt hành vi khai sai dẫn đến thiếu số tiền thuế phải nộp\", \"Khai bổ sung hồ sơ khai thuế\". "
+    f"Mỗi ý một mảng quy định khác nhau, tối đa {MAX_PARTS} ý. Không thêm thông tin câu hỏi không nêu. Chỉ trả JSON."
+)
+
+
+def needs_split(question: str) -> bool:
+    """Câu dài hoặc hỏi nhiều câu — câu ngắn một ý tìm bằng cả câu như cũ."""
+    return len(question.split()) > LONG_QUESTION_WORDS or question.count("?") >= 2
+
+
+def clean_parts(parts: list[str], fallback: str) -> list[str]:
+    """Bỏ ý rỗng, trùng; không còn ý nào → tìm bằng cả câu."""
+    kept = list(dict.fromkeys(" ".join(part.split()) for part in parts if part.strip()))
+    return kept[:MAX_PARTS] or [fallback]
+
+
+async def split_question(state: dict) -> dict:
+    """Node LangGraph. Trả các câu tìm kiếm — một câu nếu không cần tách."""
+    question, search_text = state["question"], state["search_text"]
+    if state.get("label_source") == "luot_truoc" or not needs_split(question):
+        return {"search_parts": [search_text], "split_usage": []}
+    result, usage = await ask_local_model_for_json(
+        [{"role": "system", "content": SPLIT_PROMPT}, {"role": "user", "content": question}],
+        SPLIT_SCHEMA, temperature=config.LLM_CLASSIFY_TEMPERATURE, max_tokens=400,
+    )
+    return {"search_parts": clean_parts(result["cac_y"], search_text),
+            "split_usage": [{**usage, "step": "split_question"}]}
+
+
 def self_check() -> None:
-    today = date(2026, 10, 23)
-    assert find_as_of_date("năm 2026 có được gia hạn nộp thuế GTGT", today) == (today, "nam_hien_tai")
-    assert find_as_of_date("thuế suất năm 2025", today) == (date(2025, 12, 31), "nam_trong_cau_hoi")
-    assert find_as_of_date("hạn nộp ngày 5/3/2025", today) == (date(2025, 3, 5), "ngay_trong_cau_hoi")
-    assert find_as_of_date("thuế suất hiện nay", today) == (today, "hien_hanh")
-    assert find_as_of_date("thuế suất là bao nhiêu", today) == (None, "")
     assert match_keywords("2026 còn phải nộp thuế môn bài ko")[0] == ["le_phi"]
     assert "dat_dai" in match_keywords("hạn cuối nộp thuế sử dụng đất phi nông nghiệp")[0]
+    assert not needs_split("Nộp hồ sơ khai thuế chậm 75 ngày thì bị phạt bao nhiêu?")
+    assert needs_split("Hóa đơn điện tử là gì? Khi nào phải lập hóa đơn?")
+    assert needs_split(" ".join(["chi phí"] * 20))
+    assert clean_parts(["  Khai bổ sung  hồ sơ ", "Khai bổ sung hồ sơ", ""], "cả câu") == ["Khai bổ sung hồ sơ"]
+    assert clean_parts(["", "  "], "cả câu") == ["cả câu"]
+    assert len(clean_parts([str(i) for i in range(9)], "x")) == MAX_PARTS
     print("PASS")
 
 

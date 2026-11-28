@@ -44,7 +44,9 @@ FETCH_DELAY_SECONDS = float(os.getenv("FETCH_DELAY_SECONDS", "2"))
 RAW_DATA_DIR = PROJECT_ROOT / os.getenv("RAW_DATA_DIR", "./data/raw")
 # XHTML Tika đọc từ file đính kèm (app/ingest/read_attachments.py) — tạo lại được từ bản gốc.
 CONVERTED_DATA_DIR = PROJECT_ROOT / os.getenv("CONVERTED_DATA_DIR", "./data/converted")
-# Apache Tika 4.1.0 cần Java 17 trở lên; cả hai để ở ổ D, ngoài repo (docs/architecture.md, Đọc file đính kèm).
+# Apache Tika 4.1.0 cần Java 17 trở lên; cả hai để ở ổ D, ngoài repo (docs/thanh-phan/du-lieu-luat.md).
+# Kết quả lần cập nhật dữ liệu gần nhất (app/pipeline/run_weekly_update.py) — trang Hiệu năng đọc file này.
+PIPELINE_STATUS_FILE = PROJECT_ROOT / os.getenv("PIPELINE_STATUS_FILE", "./data/pipeline_status.json")
 JAVA_EXE = Path(os.getenv("JAVA_EXE", "D:/tools/java/jdk-21.0.12.1+1-jre/bin/java.exe"))
 TIKA_APP_JAR = Path(os.getenv("TIKA_APP_JAR", "D:/tools/tika/tika-app-4.1.0.jar"))
 
@@ -68,17 +70,39 @@ EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "bge-m3")
 EMBEDDING_MODEL_VERSION = os.getenv("EMBEDDING_MODEL_VERSION", "f16-b11796-ctx1")
 EMBEDDING_DIM = 1024
 
-# --- Model tự host trên laptop (xem docs/architecture.md, mục Model AI) ---
+# --- Model tự host trên laptop (xem docs/thanh-phan/luong-tra-loi.md) ---
 # llama-server nói API kiểu OpenAI; đổi sang vLLM/SGLang trên VPS chỉ đổi địa chỉ này.
 # Khởi động server: bash scripts/run_model_server.sh (cổng mặc định của llama-server là 9931).
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://127.0.0.1:9931/v1")
 LLM_MODEL = os.getenv("LLM_MODEL", "qwen3.5-4b")  # tên đặt bằng cờ -a của llama-server
 # Mọi lời gọi model gửi rõ thông số lấy mẫu — không dựa vào mặc định của server (giá trị trong yêu cầu luôn thắng).
 # Lý do và nguồn nghiên cứu: docs/danh-gia.md, mục "Thông số lấy mẫu khi viết câu trả lời".
-LLM_ANSWER_TEMPERATURE = float(os.getenv("LLM_ANSWER_TEMPERATURE", "0.4"))  # T=0 làm model nhỏ dễ lặp vô tận
+# Thông số viết câu trả lời theo model (chọn theo LLM_MODEL) — đổi model chỉ sửa LLM_MODEL_FILE + LLM_MODEL;
+# biến LLM_ANSWER_TEMPERATURE / LLM_TOP_P / LLM_TOP_K trong .env vẫn ghi đè được.
+#   Qwen3.5: T=0,4 (T=0 làm model nhỏ dễ lặp vô tận — danh-gia.md); top_p, top_k theo model card, không suy luận.
+#   LFM3: hướng dẫn của Liquid AI (T=0,1, top_k 50).
+SAMPLING_BY_MODEL = {
+    "qwen3.5-4b": {"temperature": 0.4, "top_p": 0.8, "top_k": 20},
+    "qwen3.5-2b": {"temperature": 0.4, "top_p": 0.8, "top_k": 20},
+    "lfm3-1.7b": {"temperature": 0.1, "top_p": 1.0, "top_k": 50},
+}
+
+
+def sampling_setting(name: str, env_name: str) -> str:
+    """Thông số lấy mẫu: .env nếu có, không thì theo SAMPLING_BY_MODEL. Model lạ mà .env không ghi → báo lỗi, không
+    tự dùng thông số của model khác."""
+    if value := os.getenv(env_name):
+        return value
+    if LLM_MODEL not in SAMPLING_BY_MODEL:
+        raise RuntimeError(f"Model {LLM_MODEL} chưa có trong SAMPLING_BY_MODEL (app/config.py) — thêm vào đó, hoặc "
+                           f"ghi {env_name} trong .env.")
+    return str(SAMPLING_BY_MODEL[LLM_MODEL][name])
+
+
+LLM_ANSWER_TEMPERATURE = float(sampling_setting("temperature", "LLM_ANSWER_TEMPERATURE"))
 LLM_CLASSIFY_TEMPERATURE = float(os.getenv("LLM_CLASSIFY_TEMPERATURE", "0"))  # đầu ra ngắn, bị schema ép
-LLM_TOP_P = float(os.getenv("LLM_TOP_P", "0.8"))  # theo model card Qwen3.5, chế độ không suy luận
-LLM_TOP_K = int(os.getenv("LLM_TOP_K", "20"))
+LLM_TOP_P = float(sampling_setting("top_p", "LLM_TOP_P"))
+LLM_TOP_K = int(sampling_setting("top_k", "LLM_TOP_K"))
 LLM_SEED = int(os.getenv("LLM_SEED", "42"))  # cố định → cùng câu hỏi ra cùng câu trả lời (để debug)
 LLM_ANSWER_MAX_TOKENS = int(os.getenv("LLM_ANSWER_MAX_TOKENS", "1500"))  # chặn lặp vô tận
 LLM_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "120"))

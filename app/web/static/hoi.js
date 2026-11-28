@@ -55,7 +55,9 @@ function plainText(result) {
   const cited = (result.can_cu || []).filter((c) => c.trang_thai === "dat");
   if (cited.length) {
     lines.push("", "Căn cứ:");
-    for (const c of cited) lines.push(`- ${c.vi_tri} ${c.loai} ${c.so_hieu}: "${c.trich_dan}"`);
+    (result.can_cu || []).forEach((c, index) => {  // cùng số với dấu [n] trong câu trả lời
+      if (c.trang_thai === "dat") lines.push(`[${index + 1}] ${c.vi_tri} ${c.loai} ${c.so_hieu}: "${c.trich_dan}"`);
+    });
   }
   return lines.join("\n");
 }
@@ -183,38 +185,89 @@ function renderResult(body, result) {
   body.append(actions(result));
 }
 
+function addQuoteToggle(quote) {
+  if (quote.scrollHeight <= quote.clientHeight + 1) {  // vừa 4 dòng — không cần nút
+    quote.classList.remove("clamped");
+    return;
+  }
+  const toggle = el("button", "Xem đủ", "quote-toggle");
+  toggle.type = "button";
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.addEventListener("click", () => {
+    const open = quote.classList.toggle("clamped") === false;
+    toggle.textContent = open ? "Thu gọn" : "Xem đủ";
+    toggle.setAttribute("aria-expanded", String(open));
+  });
+  quote.after(toggle);
+}
+
+let answerCount = 0;  // mỗi câu trả lời một tiền tố cho id thẻ căn cứ — dấu [n] trỏ đúng thẻ của câu trả lời đó
+
+// Câu trả lời có dấu [n] (check_answer đã đánh số theo thứ tự căn cứ hiện ra) → dấu thành link tới thẻ căn cứ n.
+// Dựng bằng text node và thẻ <a> — không innerHTML.
+function conclusionWithMarks(text, prefix, sourceCount) {
+  const paragraph = el("p", null, "conclusion");
+  let last = 0;
+  for (const match of text.matchAll(/\[(\d+)\]/g)) {
+    const number = Number(match[1]);
+    if (number < 1 || number > sourceCount) continue;
+    paragraph.append(document.createTextNode(text.slice(last, match.index)));
+    const mark = el("a", `[${number}]`, "source-mark");
+    mark.href = `#${prefix}-${number}`;
+    mark.title = `Xem căn cứ ${number}`;
+    paragraph.append(mark);
+    last = match.index + match[0].length;
+  }
+  paragraph.append(document.createTextNode(text.slice(last)));
+  return paragraph;
+}
+
 function renderAnswer(body, result) {
+  answerCount += 1;
+  const prefix = `can-cu-${answerCount}`;
   const chips = el("div", null, "chips");
   chips.append(el("span", `Áp dụng tại mốc ${result.moc || ""}`, "chip"));
   if (result.ngu_canh) chips.append(el("span", `Mang từ câu trước: ${result.ngu_canh}`, "chip"));
   body.append(chips);
   if (!result.co_can_cu) body.append(el("p", "Không có căn cứ trong dữ liệu đã tìm.", "callout callout-no-basis"));
-  body.append(el("p", result.ket_luan, "conclusion"));
+  body.append(conclusionWithMarks(result.ket_luan || "", prefix, result.can_cu.length));
   if (result.con_so_chua_can_cu && result.con_so_chua_can_cu.length) {
     body.append(el("p", `Con số chưa có căn cứ trong đoạn trích: ${result.con_so_chua_can_cu.join(", ")}`, "callout callout-warning"));
   }
   if (result.can_cu.length) {
-    body.append(el("p", "Căn cứ", "sources-title"));
-    const list = el("div", null, "sources");
-    for (const c of result.can_cu) {
-      const card = el("div", null, "source");
+    body.append(el("p", `Căn cứ (${result.can_cu.length})`, "sources-title"));
+    const list = el("ol", null, "sources");
+    const quotes = [];
+    result.can_cu.forEach((c, index) => {
+      const card = el("li", null, "source");
+      card.id = `${prefix}-${index + 1}`;
+      card.append(el("span", String(index + 1), "source-number"));
+      const content = el("div", null, "source-body");
       const head = el("div", null, "source-head");
       const title = c.trang_thai === "dat" ? `${c.vi_tri} · ${c.loai} ${c.so_hieu}` : c.so_hieu;
       if (c.link) {
         const link = el("a", title);
         link.href = c.link;
+        link.title = "Mở đúng chỗ này trong văn bản";
         head.append(link);
       } else head.append(el("span", title));
-      card.append(head);
-      if (c.tieu_de) card.append(el("div", c.tieu_de, "source-title"));  // để biết định nghĩa / quy định của văn bản nào
-      if (c.het_hieu_luc) card.append(el("span", c.het_hieu_luc, "label label-expired"));
-      else if (c.can_kiem_hieu_luc) card.append(el("span", "Cần kiểm hiệu lực — văn bản cũ", "label label-check"));
-      if (c.trang_thai === "dat") card.append(el("blockquote", c.trich_dan, "quote"));
-      else if (c.trang_thai === "bo_chu_ocr") card.append(el("span", "Bản scan — chỉ số hiệu, xem bản gốc", "label label-ocr"));
-      else if (c.trang_thai === "bo_cach_ly") card.append(el("span", "Chữ đang chờ kiểm — xem bản gốc", "label label-check"));
+      content.append(head);
+      if (c.tieu_de) content.append(el("div", c.tieu_de, "source-title"));  // để biết định nghĩa / quy định của văn bản nào
+      if (c.het_hieu_luc) content.append(el("span", c.het_hieu_luc, "label label-expired"));
+      else if (c.can_kiem_hieu_luc) content.append(el("span", "Cần kiểm hiệu lực — văn bản cũ", "label label-check"));
+      if (c.trang_thai === "dat") {
+        if (c.cau_dan) content.append(el("p", c.cau_dan, "quote-lead"));  // câu dẫn của khoản chứa điểm được trích
+        const quote = el("blockquote", c.trich_dan, "quote clamped");
+        content.append(quote);
+        quotes.push(quote);
+      } else if (c.trang_thai === "bo_chu_ocr") content.append(el("span", "Bản scan — chỉ số hiệu, xem bản gốc", "label label-ocr"));
+      else if (c.trang_thai === "bo_cach_ly") content.append(el("span", "Chữ đang chờ kiểm — xem bản gốc", "label label-check"));
+      card.append(content);
       list.append(card);
-    }
+    });
     body.append(list);
+    // đo sau khi thẻ đã nằm trên trang: chỉ đoạn trích dài hơn 4 dòng mới có nút "Xem đủ"
+    requestAnimationFrame(() => quotes.forEach(addQuoteToggle));
   }
   if (result.so_trich_dan_bi_bo) {
     body.append(el("p", `${result.so_trich_dan_bi_bo} trích dẫn bị bỏ vì không khớp nguyên văn với văn bản gốc.`, "footnote"));

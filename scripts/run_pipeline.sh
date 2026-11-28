@@ -24,7 +24,9 @@ else
 fi
 
 case "${1:-}" in
-    "") exec "$dagster" job execute -m app.pipeline.definitions -j cap_nhat_du_lieu ;;
+    # chạy một lần: ghi data/pipeline_status.json, email cho tài khoản quản trị khi lỗi (app/pipeline/run_weekly_update.py)
+    "") python=".venv/bin/python"; [ -x "$python" ] || python=".venv/Scripts/python.exe"
+        exec "$python" -m app.pipeline.run_weekly_update ;;
     ui) exec "$dagster" dev -m app.pipeline.definitions ;;
     *)  echo "Cách dùng: bash scripts/run_pipeline.sh [ui]" >&2; exit 2 ;;
 esac

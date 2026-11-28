@@ -1,11 +1,11 @@
-"""Kéo thêm Điều mà các Điều tìm được dẫn chiếu tới trong cùng văn bản (docs/architecture.md, Model AI).
+"""Kéo thêm Điều mà các Điều tìm được dẫn chiếu tới trong cùng văn bản (docs/thanh-phan/luong-tra-loi.md).
 
 27% số đoạn có câu kiểu "theo quy định tại khoản 2 Điều 9 Luật này". Chỉ đưa Điều đang có thì model không thấy
 Điều 9 → trả lời thiếu nửa quy định. Dẫn chiếu tìm bằng quy tắc, không gọi model:
 - nhận "Điều 9", "Điều 9 Luật này", "khoản 2 Điều 9 của Nghị định này" — cùng văn bản;
 - bỏ "Điều 9 Luật Quản lý thuế", "Điều 9 Nghị định số 126/2020/NĐ-CP" — văn bản khác;
 - bỏ mọi dẫn chiếu trong văn bản sửa đổi: "sửa đổi khoản 2 Điều 9" là Điều của văn bản bị sửa, không phải của nó.
-Điều thêm vào cuối danh sách, trích dẫn từ nó vẫn qua đủ guardrail ở check_citations.
+Điều thêm vào cuối danh sách, trích dẫn từ nó vẫn qua đủ guardrail ở check_answer.
 
 Chạy bài tự kiểm: python -m app.answer.add_referenced_articles --check
 """
@@ -16,13 +16,13 @@ import psycopg
 from psycopg.rows import dict_row
 
 from app import config
-from app.answer.search_articles import FROM_SQL, SELECT_COLUMNS, load_chunk_texts
+from app.answer.load_articles import FROM_SQL, SELECT_COLUMNS, load_chunk_texts
+from app.answer.read_legal_expressions import REFERENCE, SOURCE_LABEL
 from app.answer.write_answer import MAX_CHARS_PER_ARTICLE
 
 MAX_REFERENCED = 2  # vừa ngữ cảnh 16K token cùng các Điều tìm được (write_answer.CONTEXT_CHAR_BUDGET)
 MAX_CEASING = 1  # khoản tuyên bố chấm dứt khoản thu — một khoản ngắn, đủ trả lời "còn phải nộp không"
-SOURCE_LABEL = re.compile(r"(?:khoản (?P<khoan>\S+) )?Điều (?P<dieu>\S+)")  # chỗ tuyên bố: 'khoản 7 Điều 10'
-# Khoản tuyên bố chấm dứt khoản thu (docs/architecture.md, Khoản thu bị chấm dứt): đủ cột như kết quả tìm kiếm.
+# Khoản tuyên bố chấm dứt khoản thu (docs/thanh-phan/luong-tra-loi.md): đủ cột như kết quả tìm kiếm.
 CEASING_SQL = f"""
     select {SELECT_COLUMNS}, kp.char_start, kp.char_end
     {FROM_SQL}
@@ -30,7 +30,6 @@ CEASING_SQL = f"""
     where d.id = %(document_id)s::uuid and p.level = 'dieu' and p.so = %(dieu)s
     order by kp.char_start nulls last
     limit 1"""
-REFERENCE = re.compile(r"(?:\bkhoản\s+(\d+)\s+(?:của\s+)?)?\bĐiều\s+(\d+[a-zđ]?)\b(?![./]\d)")
 DOCUMENT_TYPE = re.compile(r"\b(?:Bộ luật|Luật|Pháp lệnh|Nghị quyết|Nghị định|Quyết định|Thông tư|Hiến pháp|Văn bản"
                            r"|Hiệp định|Công ước|Điều ước|Quy chế|Quy định)\b(\s+liên tịch)?(\s+này\b)?")
 SENTENCE_END = re.compile(r"\.(?!\d)|\n")

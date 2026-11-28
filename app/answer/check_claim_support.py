@@ -31,7 +31,8 @@ import numpy as np
 import psycopg
 
 from app import config
-from app.answer.search_articles import load_chunk_texts
+from app.answer.load_articles import load_chunk_texts
+from app.answer.present_answer import SHOWN_STATES
 
 CHUNK_TOKENS = 350  # theo AlignScore
 MAX_TOKENS = 512  # giới hạn của mDeBERTa
@@ -142,11 +143,20 @@ async def check_claim_support(state: dict) -> dict:
     """Node LangGraph. Không có căn cứ đã qua kiểm thì không có gì để chấm."""
     if not state.get("has_cause"):
         return {"claim_support": [], "support_score": None}
-    claims = split_sentences(state["draft"].get("ket_luan", ""))
-    context = await load_clause_context(state["citations"])
-    if not claims or not context:
+    sentences = split_sentences(state["draft"].get("ket_luan", ""))
+    shown = [c for c in state["citations"] if c["trang_thai"] in SHOWN_STATES]
+    # Câu có dấu [n] chấm với đúng khoản của căn cứ n (present_answer đánh số theo thứ tự hiện); không có dấu → mọi khoản
+    groups: dict[tuple[int, ...], list[str]] = {}
+    for sentence in sentences:
+        marks = tuple(sorted({int(n) for n in re.findall(r"\[(\d+)\]", sentence) if 1 <= int(n) <= len(shown)}))
+        groups.setdefault(marks, []).append(re.sub(r"\s*\[\d+\]", "", sentence))
+    claims, results = [c for group in groups.values() for c in group], []
+    for marks, group in groups.items():
+        context = await load_clause_context([shown[n - 1] for n in marks] if marks else state["citations"])
+        if context:
+            results += await asyncio.to_thread(score_claims, group, context)  # model đồng bộ → chạy ở thread riêng
+    if not claims:
         return {"claim_support": [], "support_score": None}
-    results = await asyncio.to_thread(score_claims, claims, context)  # model đồng bộ → chạy ở thread riêng
     if not results:
         return {"claim_support": [], "support_score": None, "claim_unscored": len(claims)}
     for result in results:
@@ -157,8 +167,13 @@ async def check_claim_support(state: dict) -> dict:
     # Chế độ đo: chưa hiện cảnh báo cho tới khi ngưỡng được hiệu chỉnh trên tập kiểm định (config.NLI_WARNINGS_VISIBLE).
     visible = warnings if config.NLI_WARNINGS_VISIBLE else []
     answer_text = state["answer_text"] + ("\n" + "\n".join(visible) if visible else "")
+    # guardrail g ghi cùng dạng với check_answer (tầng 2: ngữ nghĩa) — chế độ đo: chưa chặn câu trả lời
+    checks = (state.get("guardrail_checks") or []) + [{
+        "tang": 2, "ten": "g_cau_duoc_ung_ho", "dat": all(r["dat"] for r in results),
+        "hanh_dong": "" if all(r["dat"] for r in results) else ("canh_bao" if config.NLI_WARNINGS_VISIBLE else "chi_do"),
+        "chi_tiet": [{"cau": r["cau"][:120], "diem": r["diem_ung_ho"]} for r in results if not r["dat"]]}]
     return {"claim_support": results, "support_score": support_score, "answer_text": answer_text,
-            "claim_unscored": len(claims) - len(results)}
+            "claim_unscored": len(claims) - len(results), "guardrail_checks": checks}
 
 
 def self_check() -> None:

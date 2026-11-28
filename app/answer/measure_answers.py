@@ -1,0 +1,192 @@
+"""Đo cả luồng trả lời trên bộ câu hỏi của measure_search (docs/danh-gia.md, mục 5 — Bài đo cả luồng).
+
+Mỗi câu chạy đủ các bước như trên web (model thật, guardrail thật) nhưng không ghi database: checkpoint giữ trong bộ
+nhớ, bước cuối không lưu (answer_graph.skip_saving). Chỉ số:
+  - câu có ít nhất một trích dẫn đạt (guardrail a, b);
+  - câu dẫn đúng văn bản cần có (Điều đúng trong bộ đo);
+  - trích dẫn bị bỏ;
+  - link căn cứ trỏ đúng chỗ: link của mỗi trích dẫn đạt (present_answer.citation_view) phải mở đúng văn bản chứa
+    đoạn trích, và chỗ nó trỏ tới (khoản / điểm) phải có trên trang văn bản (read_library.load_document);
+  - thời gian từng câu (trung bình, chậm nhất), câu lỗi.
+
+Chạy (cần llama-server model viết, server embedding, Postgres; mất 15–30 phút trên CPU):
+    python -m app.answer.measure_answers                          in từng câu và bảng tổng
+    python -m app.answer.measure_answers --out ket_qua.json       ghi thêm chi tiết từng câu (để so giữa hai lần đo)
+Model lấy theo LLM_BASE_URL / LLM_MODEL. File kết quả để ngoài repo, hoặc xoá sau khi so.
+
+Bài tự kiểm: python -m app.answer.measure_answers --check
+"""
+
+import argparse
+import asyncio
+import json
+import sys
+import time
+import uuid
+from collections import Counter
+from pathlib import Path
+
+import psycopg
+from langgraph.checkpoint.memory import InMemorySaver
+
+from app import config
+from app.answer.answer_graph import build_answer_graph
+from app.answer.check_claim_support import load_nli_model
+from app.answer.present_answer import citation_view, is_dropped
+from app.web import read_library
+
+DEFAULT_FILE = Path(__file__).with_name("search_eval_questions.json")
+CHUNK_DOCUMENTS_SQL = "select id, document_id::text from chunks where id = any(%s)"
+
+
+def citation_link_problems(citations: list[dict], chunk_documents: dict[int, str],
+                           page_anchors: dict[str, set[str]]) -> list[str]:
+    """Trích dẫn đạt mà link không mở đúng văn bản chứa đoạn trích, hoặc trỏ tới chỗ không có trên trang văn bản."""
+    problems = []
+    for citation in citations:
+        if citation.get("trang_thai") != "dat":
+            continue
+        link = citation_view(citation)["link"] or ""
+        page, _, anchor = link.removeprefix("/van-ban/").partition("#")
+        document_id = page.partition("?")[0]
+        where = f"{citation.get('so_hieu')} {citation.get('vi_tri')}: {link or 'không có link'}"
+        if document_id != chunk_documents.get(citation.get("chunk_id")):
+            problems.append(f"{where} — không phải văn bản chứa đoạn trích")
+        elif anchor not in page_anchors.get(document_id, set()):
+            problems.append(f"{where} — trang văn bản không có chỗ này")
+    return problems
+
+
+async def anchors_of_pages(document_ids: set[str]) -> dict[str, set[str]]:
+    """Mọi địa chỉ (Điều, khoản, điểm) có trên trang văn bản, dựng bằng đúng hàm của trang Tra cứu."""
+    anchors = {}
+    for document_id in document_ids:
+        document = await read_library.load_document(document_id) or {"phan": []}
+        anchors[document_id] = {part["neo"] for part in document["phan"]} | {
+            line["neo"] for part in document["phan"] for line in part["dong"] if line["neo"]}
+    return anchors
+
+
+def question_row(item: dict, state: dict, seconds: float, error: str | None, link_problems: list[str]) -> dict:
+    """Kết quả một câu — đủ để so giữa hai lần đo (kết luận, từng trích dẫn)."""
+    citations = state.get("citations") or []
+    verified = [c for c in citations if c.get("trang_thai") == "dat"]
+    expected = {reference.split("|")[0] for reference in item.get("dung", [])}
+    write = next(iter(state.get("write_usage") or []), {})
+    checks = {c["ten"]: c["dat"] for c in state.get("guardrail_checks") or []}
+    return {
+        "hoi": item["hoi"], "nguon": item.get("nguon"), "dap_an": item.get("dap_an"), "loi": error,
+        "giay": round(seconds, 1), "giay_viet": round(write.get("duration_ms", 0) / 1000, 1),
+        "token_vao": write.get("input_tokens"), "token_ra": write.get("output_tokens"),
+        "trich_dan_dat": len(verified), "trich_dan_bo": sum(is_dropped(c) for c in citations),
+        "dan_dung_van_ban": bool(expected & {c.get("so_hieu") for c in verified}),
+        "co_can_cu": state.get("has_cause"), "link_sai": link_problems,
+        "y_dinh": state.get("answer_intent"),
+        "cau_dau_thang": checks.get("b3_cau_dau_thang"),
+        "dan_khoi_khop_khoang": checks.get("b4_dan_khoi_khop_khoang"),
+        # tên phép kiểm không đạt — đếm theo tầng ở summarize
+        "guardrail_khong_dat": [f"{c['tang']}:{c['ten']}" for c in state.get("guardrail_checks") or [] if not c["dat"]],
+        "con_so_chua_can_cu": state.get("unverified_numbers"),
+        "ket_luan": (state.get("draft") or {}).get("ket_luan"),
+        "trich_dan": [{key: c.get(key) for key in ("ma", "doan", "trang_thai", "so_hieu", "vi_tri", "y", "trich_dan")}
+                      for c in citations],
+    }
+
+
+def summarize(rows: list[dict]) -> dict:
+    seconds = [row["giay"] for row in rows if not row["loi"]]
+    return {
+        "so_cau": len(rows),
+        "co_trich_dan_dat": sum(row["trich_dan_dat"] > 0 for row in rows),
+        "dan_dung_van_ban": sum(row["dan_dung_van_ban"] for row in rows),
+        "trich_dan_bo": sum(row["trich_dan_bo"] for row in rows),
+        "link_sai": sum(len(row["link_sai"]) for row in rows),
+        # câu đầu trả lời thẳng / số câu có căn cứ (guardrail b3); dẫn khối khớp khoảng / số câu có dữ kiện khoảng (b4)
+        "cau_dau_thang": f"{sum(row.get('cau_dau_thang') is True for row in rows)}/"
+                         f"{sum(row.get('cau_dau_thang') is not None for row in rows)}",
+        "dan_khoi_khop_khoang": f"{sum(row.get('dan_khoi_khop_khoang') is True for row in rows)}/"
+                                f"{sum(row.get('dan_khoi_khop_khoang') is not None for row in rows)}",
+        # số câu không đạt từng phép kiểm, "tầng:tên" — chỉ ra lỗi nằm ở tầng nào, bước nào
+        "guardrail_khong_dat": dict(sorted(Counter(name for row in rows for name in row.get("guardrail_khong_dat", []))
+                                           .items())),
+        "cau_loi": sum(bool(row["loi"]) for row in rows),
+        "giay_trung_binh": round(sum(seconds) / len(seconds), 1) if seconds else None,
+        "giay_cham_nhat": max(seconds, default=None),
+    }
+
+
+async def chunk_documents_of(states: list[dict]) -> dict[int, str]:
+    chunk_ids = list({c["chunk_id"] for state in states for c in state.get("citations") or [] if c.get("chunk_id")})
+    if not chunk_ids:
+        return {}
+    async with await psycopg.AsyncConnection.connect(config.DATABASE_CONNECTION) as conn:
+        return dict(await (await conn.execute(CHUNK_DOCUMENTS_SQL, (chunk_ids,))).fetchall())
+
+
+async def measure(path: Path, out: Path | None) -> dict:
+    questions = json.loads(path.read_text(encoding="utf-8"))["cau_hoi"]
+    await asyncio.to_thread(load_nli_model)
+    graph = build_answer_graph(InMemorySaver(), save_answers=False)
+    rows = []
+    for item in questions:
+        thread_id, started, state = str(uuid.uuid4()), time.perf_counter(), {}
+        try:
+            async for chunk in graph.astream({"question": item["hoi"], "thread_id": thread_id, "started_at": time.time()},
+                                             {"configurable": {"thread_id": thread_id}}, stream_mode="updates"):
+                for update in chunk.values():
+                    state.update(update or {})
+            error = None
+        except Exception as exc:  # một câu lỗi không dừng cả bộ đo
+            error = f"{type(exc).__name__}: {exc}"
+        seconds = time.perf_counter() - started
+        citations = state.get("citations") or []
+        chunk_documents = await chunk_documents_of([state])
+        anchors = await anchors_of_pages({c["document_id"] for c in citations if c.get("trang_thai") == "dat"})
+        row = question_row(item, state, seconds, error, citation_link_problems(citations, chunk_documents, anchors))
+        rows.append(row)
+        print(json.dumps({key: row[key] for key in ("hoi", "giay", "trich_dan_dat", "trich_dan_bo", "dan_dung_van_ban",
+                                                     "y_dinh", "cau_dau_thang", "link_sai", "loi")},
+                         ensure_ascii=False), flush=True)
+        if out:
+            out.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
+    return summarize(rows)
+
+
+def self_check() -> None:
+    citation = {"trang_thai": "dat", "so_hieu": "125/2020/NĐ-CP", "vi_tri": "khoản 3 Điều 13", "document_id": "abc",
+                "chunk_id": 7}
+    page = {"abc": {"dieu-13", "khoan-3-dieu-13"}}
+    assert citation_link_problems([citation], {7: "abc"}, page) == []
+    assert len(citation_link_problems([citation], {7: "khac"}, page)) == 1, "đoạn trích thuộc văn bản khác"
+    assert len(citation_link_problems([citation], {7: "abc"}, {"abc": {"dieu-13"}})) == 1, "trang không có khoản này"
+    assert citation_link_problems([{**citation, "trang_thai": "bo_khong_khop"}], {}, {}) == [], "chỉ kiểm trích dẫn đạt"
+    item = {"hoi": "Chậm 75 ngày phạt bao nhiêu?", "dung": ["125/2020/NĐ-CP|13"]}
+    state = {"citations": [citation, {"trang_thai": "bo_khong_khop"}], "has_cause": True, "draft": {"ket_luan": "x"}}
+    row = question_row(item, state, 30.04, None, [])
+    assert row["trich_dan_dat"] == 1 and row["trich_dan_bo"] == 1 and row["dan_dung_van_ban"] and row["giay"] == 30.0
+    failed = question_row(item, {}, 5, "ConnectError: x", [])
+    total = summarize([row, failed])
+    assert total == {"so_cau": 2, "co_trich_dan_dat": 1, "dan_dung_van_ban": 1, "trich_dan_bo": 1, "link_sai": 0,
+                     "cau_dau_thang": "0/0", "dan_khoi_khop_khoang": "0/0", "guardrail_khong_dat": {},
+                     "cau_loi": 1, "giay_trung_binh": 30.0, "giay_cham_nhat": 30.0}, total
+    print("PASS")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Đo cả luồng trả lời trên bộ câu hỏi")
+    parser.add_argument("file", nargs="?", type=Path, default=DEFAULT_FILE)
+    parser.add_argument("--out", type=Path, help="ghi chi tiết từng câu ra file JSON")
+    parser.add_argument("--check", action="store_true", help="chạy bài tự kiểm")
+    args = parser.parse_args()
+    if args.check:
+        self_check()
+        return
+    loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None  # psycopg async (code-standards.md)
+    total = asyncio.run(measure(args.file, args.out), loop_factory=loop_factory)
+    print(f"\nmodel {config.LLM_MODEL} ({config.LLM_BASE_URL}), T={config.LLM_ANSWER_TEMPERATURE} "
+          f"top_p={config.LLM_TOP_P} top_k={config.LLM_TOP_K}")
+    print(json.dumps(total, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

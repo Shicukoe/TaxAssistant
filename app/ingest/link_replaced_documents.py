@@ -1,5 +1,5 @@
 """Đọc câu "… hết hiệu lực kể từ …", "… này thay thế / bãi bỏ …" trong Điều hiệu lực của văn bản mới → quan hệ
-thay_the / bai_bo; câu "Chấm dứt việc thu, nộp …" → quan hệ cham_dut (docs/architecture.md, Model AI — Khoản thu bị
+thay_the / bai_bo; câu "Chấm dứt việc thu, nộp …" → quan hệ cham_dut (docs/thanh-phan/luong-tra-loi.md — Khoản thu bị
 chấm dứt).
 
 Chạy (sau save_to_database; trong pipeline: công đoạn replaced_links):
@@ -29,7 +29,7 @@ from datetime import date
 import psycopg
 
 from app import config
-from app.answer.search_articles import provision_label
+from app.answer.load_articles import provision_label
 from app.ingest.link_consolidated_documents import normalize_number
 from app.ingest.stage_report import StageReport
 

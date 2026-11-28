@@ -6,11 +6,16 @@ venv/
 data/raw/
 data/ocr/
 data/converted/
+# kết quả lần cập nhật dữ liệu gần nhất (app/pipeline/run_weekly_update.py) — sinh ra khi chạy
+data/pipeline_status.json
 *.log
 *.egg-info/
 dagster_home/*
 !dagster_home/dagster.yaml
 CLAUDE.md
+# Tài liệu nội bộ: tiến độ, quyết định, kế hoạch, dựng máy chủ, cấu hình máy — không đưa lên GitHub công khai.
+# Máy chủ nhận bản sao qua scp (docs/noi-bo/dung-may-chu.md).
+docs/noi-bo/
 # Thư mục tạm Dagster tự tạo khi chạy mà chưa đặt DAGSTER_HOME
 .tmp_dagster_home_*/
 .vscode/

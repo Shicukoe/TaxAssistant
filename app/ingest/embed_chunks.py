@@ -21,7 +21,7 @@ import psycopg
 
 from app import config
 from app.answer.call_local_model import embed_texts
-from app.answer.search_articles import provision_label
+from app.answer.load_articles import provision_label
 from app.ingest.stage_report import StageReport
 
 log = logging.getLogger(__name__)

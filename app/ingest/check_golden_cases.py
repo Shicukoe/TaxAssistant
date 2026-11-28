@@ -1,4 +1,4 @@
-"""Bộ đo cố định: mỗi lỗi gặp thật là một ca, chạy trên văn bản thật (docs/architecture.md, Bốn lớp — lớp 3).
+"""Bộ đo cố định: mỗi lỗi gặp thật là một ca, chạy trên văn bản thật (docs/thanh-phan/du-lieu-luat.md — lớp 3).
 
 Sửa bộ tách (split_articles), bộ đọc file (read_attachments) hay phép kiểm chất lượng
 (check_document_quality) → chạy lại cả bộ. Sửa ca mới không được làm hỏng ca cũ.

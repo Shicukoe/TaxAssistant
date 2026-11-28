@@ -1,0 +1,346 @@
+"""Guardrail tất định cho câu trả lời (docs/danh-gia.md, mục 5 — Guardrail khi chạy):
+
+a. đoạn trích là chữ gốc của khối theo mã model ghi, code cắt từ Điều đã lưu (write_answer.build_context); vẫn kiểm lại
+   khớp từng chữ trước khi hiện — không khớp thì bỏ (quy tắc bất biến số 1). Nhánh tra định nghĩa đưa sẵn nguyên văn
+   (`trich_dan`) — cùng phép kiểm;
+b. mã khối phải thuộc bảng mã của câu hỏi này (grammar đã ép, kiểm lại); dấu [n] trong câu trả lời được đánh lại theo
+   thứ tự căn cứ hiện ra, dấu trỏ tới căn cứ không có thì bỏ;
+b3. câu đầu trả lời thẳng theo ý định (answer_policies) — chế độ đo;
+b4. có dữ kiện khoảng mà câu trả lời không dẫn khối khớp khoảng — chế độ đo;
+b5. model ghi mã khối vào chữ ("theo khoản 1.4.a") → đổi thành dấu [n], mã chưa có trong căn cứ thì thêm vào;
+c. con số trong câu trả lời phải có trong đoạn trích đã kiểm (so chuỗi, và so theo giá trị với con số có đơn vị: "8 triệu"
+   = "8.000.000 đồng") — không thì gắn cờ; trừ số trong câu hỏi, năm của mốc, số hiệu văn bản, số của chỗ dẫn ("khoản 1
+   Điều 9"), số thứ tự đầu dòng, dữ kiện code tính. Căn cứ của một điểm gồm cả câu dẫn của khoản chứa nó và phần đầu
+   Điều — mức phạt thường nằm ở câu dẫn ("4. Phạt tiền từ 8.000.000 đồng … đối với một trong các hành vi sau:"), điểm
+   chỉ nêu hành vi; thứ trong tuần ghi sai cạnh một ngày đủ năm thì code sửa;
+e. chữ OCR không bao giờ được trích — chỉ hiện số hiệu + link (quy tắc bất biến số 2).
+
+Mỗi phép kiểm ghi một dòng cùng dạng vào guardrail_checks (guardrail_result): tầng (1 hành vi theo ý định, 2 ngữ
+nghĩa, 3 trường hợp biên — docs/danh-gia.md), tên, đạt hay không, hành động đã làm, chi tiết. Bộ đo đếm lỗi theo từng
+phép kiểm (measure_answers) — biết ngay lỗi nằm ở tầng nào, bước nào.
+
+Bài tự kiểm: python -m app.answer.check_answer --check
+"""
+
+import re
+from datetime import date
+
+import psycopg
+
+from app import config
+from app.answer.answer_policies import BY_INTENT
+from app.answer.compute_facts import dates_without_basis, fix_weekdays, with_calendar_notes
+from app.answer.load_articles import expiry_note, label_position, load_chunk_texts
+from app.answer.present_answer import SHOWN_STATES, render_answer
+from app.answer.read_legal_expressions import (
+    NUMBER_PATTERN, REFERENCE_NUMBERS, Quantity, find_quantities, find_ranges, readable_number,
+)
+
+MAX_QUOTE_CHARS = 1500  # khối rất dài (Điều không chia khoản): hiện phần đầu — vẫn là chữ gốc liền một mạch
+SOURCE_MARK = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
+MENTION_PREFIX = r"(?:(?:theo|tại|ở)\s+)?(?:quy định tại\s+)?(?:khoản|điểm|khối|mã|đoạn)\s+"
+
+
+def guardrail_result(layer: int, name: str, passed: bool, action: str = "", detail=None) -> dict:
+    """Một dòng kết quả guardrail — cùng dạng cho mọi phép kiểm (check_answer, check_claim_support)."""
+    return {"tang": layer, "ten": name, "dat": passed, "hanh_dong": action if not passed else "", "chi_tiet": detail}
+
+
+def cite_mentioned_codes(draft: dict, table: dict) -> tuple[dict, list[str]]:
+    """Mã khối model ghi vào chữ ("theo khoản 1.4.a") → dấu [k] trỏ tới căn cứ đó; mã chưa có trong can_cu thì thêm vào.
+    Mã có dấu chấm ("1.4", "2.1.a") nhận ở mọi chỗ; mã chỉ là một số ("5") chỉ nhận khi đứng sau "khoản / điểm / khối /
+    mã / đoạn" — không thì "5 triệu" sẽ bị hiểu là mã."""
+    dotted = sorted((code for code in table if "." in code), key=len, reverse=True)
+    plain = sorted((code for code in table if "." not in code), key=len, reverse=True)
+    alternatives = []
+    if dotted:
+        alternatives.append(rf"(?:{MENTION_PREFIX})?(?<![\w.])({'|'.join(map(re.escape, dotted))})(?!\w|\.\w)")
+    if plain:
+        alternatives.append(rf"{MENTION_PREFIX}({'|'.join(map(re.escape, plain))})(?!\w|\.\w)")
+    if not alternatives:
+        return draft, []
+    pattern = re.compile("|".join(alternatives), re.IGNORECASE)
+    sources = list(draft.get("can_cu", []))
+    mentioned = []
+
+    def replace(match: re.Match) -> str:
+        code = next(group for group in match.groups() if group)
+        mentioned.append(code)
+        positions = [i for i, item in enumerate(sources, 1) if item.get("ma") == code]
+        if not positions:
+            sources.append({"ma": code, "y": ""})
+            positions = [len(sources)]
+        return f"[{positions[0]}]"
+
+    def rewrite(text: str) -> str:
+        return re.sub(r"(\[\d+\])(?:\s*\1)+", r"\1", pattern.sub(replace, text))
+
+    updated = dict(draft)
+    for key in ("tra_loi", "giai_thich", "ket_luan"):
+        if updated.get(key):
+            updated[key] = rewrite(updated[key])
+    if updated.get("tung_y"):
+        updated["tung_y"] = [{**part, "tra_loi": rewrite(part["tra_loi"])} for part in updated["tung_y"]]
+    updated["can_cu"] = sources
+    return updated, list(dict.fromkeys(mentioned))
+
+
+def lead_in(code: str, table: dict, articles: list[dict], texts: dict[int, str]) -> list[str]:
+    """Chữ gốc phải đọc cùng một khối: phần đầu Điều ('N') và câu dẫn của khoản ('N.k') chứa điểm 'N.k.d'."""
+    parts = code.split(".")
+    parents = [parts[0]] + ([".".join(parts[:2])] if len(parts) == 3 else [])
+    pieces = []
+    for parent in parents:
+        if parent != code and parent in table:
+            number, start, end = table[parent]
+            pieces.append(texts[articles[number - 1]["chunk_id"]][start:end].strip())
+    return pieces
+
+
+def collapse_whitespace(text: str) -> tuple[str, list[int]]:
+    """Gộp mọi khoảng trắng liên tiếp thành một dấu cách; trả kèm vị trí gốc của từng ký tự."""
+    chars, origins = [], []
+    previous_was_space = False
+    for position, char in enumerate(text):
+        if char.isspace():
+            if previous_was_space:
+                continue
+            chars.append(" ")
+            previous_was_space = True
+        else:
+            chars.append(char)
+            previous_was_space = False
+        origins.append(position)
+    return "".join(chars), origins
+
+
+def find_quote(quote: str, article_text: str) -> int | None:
+    """Vị trí bắt đầu (trong chữ gốc) của đoạn trích, hoặc None nếu không khớp."""
+    quote = quote.strip().strip('"“”')
+    if len(quote) < 10:  # quá ngắn thì khớp ở đâu cũng được — không coi là căn cứ
+        return None
+    position = article_text.find(quote)
+    if position >= 0:
+        return position
+    collapsed_text, origins = collapse_whitespace(article_text)
+    collapsed_quote, _ = collapse_whitespace(quote)
+    position = collapsed_text.find(collapsed_quote)
+    return origins[position] if position >= 0 else None
+
+
+def unit_quote(text: str, start: int, end: int) -> str:
+    """Chữ gốc của một khối, bỏ khoảng trắng hai đầu; khối quá dài → phần đầu, cắt ở cuối câu."""
+    quote = text[start:end].strip()
+    if len(quote) <= MAX_QUOTE_CHARS:
+        return quote
+    head = quote[:MAX_QUOTE_CHARS]
+    cut = max(head.rfind(mark) for mark in (". ", "; ", ".\n", ";\n"))
+    return head[:cut + 1] if cut > MAX_QUOTE_CHARS // 2 else head
+
+
+def values_of(text: str) -> set[Quantity]:
+    """Con số có đơn vị, kể cả hai đầu của khoảng ("từ 5 đến 8 triệu đồng" → 5 triệu, 8 triệu)."""
+    values = set(find_quantities(text))
+    for found in find_ranges(text):
+        values |= {Quantity(v, found.unit) for v in (found.low, found.high) if v is not None}
+    return values
+
+
+def numbers_without_basis(conclusion: str, verified_quotes: str, known: list[str]) -> list[str]:
+    """Con số trong câu trả lời không có trong đoạn trích đã kiểm. `known`: chữ mà con số trong đó không cần căn cứ —
+    câu hỏi, năm của mốc, số hiệu văn bản được dẫn, dữ kiện code tính. So khớp nguyên số ("1" không miễn "15"), rồi so
+    theo giá trị các con số có đơn vị ("8 triệu" có căn cứ khi đoạn trích ghi "8.000.000 đồng")."""
+    known_numbers = {n.strip() for text in known for n in NUMBER_PATTERN.findall(text)}
+    without = [n.strip() for n in NUMBER_PATTERN.findall(REFERENCE_NUMBERS.sub(" ", conclusion))
+               if n.strip().rstrip("%").strip() not in verified_quotes and n.strip() not in known_numbers]
+    basis = values_of(verified_quotes) | {v for text in known for v in values_of(text)}
+    for value in sorted(values_of(conclusion) - basis, key=lambda v: (v.unit, v.value)):
+        shown = readable_number(value.value, value.unit) + {"ngay": " ngày", "thang": " tháng", "nam": " năm",
+                                                            "dong": " đồng", "phan_tram": "%"}[value.unit]
+        if shown not in without:
+            without.append(shown)
+    return without
+
+
+def renumber_marks(text: str, mapping: dict[int, int]) -> tuple[str, int]:
+    """[n] theo thứ tự model ghi → [m] theo thứ tự căn cứ hiện ra; dấu trỏ tới căn cứ không có thì bỏ. Trả (chữ, số dấu
+    bị bỏ)."""
+    dropped = 0
+
+    def replace(match: re.Match) -> str:
+        nonlocal dropped
+        written = [int(n) for n in re.findall(r"\d+", match[1])]
+        dropped += sum(n not in mapping for n in written)
+        return "".join(f"[{n}]" for n in dict.fromkeys(mapping[n] for n in written if n in mapping))
+    if not SOURCE_MARK.search(text):
+        return text, 0
+    return re.sub(r"[ \t]+(?=[.,;:]|$)", "", SOURCE_MARK.sub(replace, text)), dropped
+
+
+def resolve_items(draft: dict, table: dict, articles: list[dict], texts: dict[int, str]) -> list[dict]:
+    """Mỗi căn cứ model ghi → {số đoạn, nguyên văn}. Mã khối tra bảng mã (write_answer); `trich_dan` (nhánh định nghĩa)
+    giữ nguyên. Mã không có trong bảng → số đoạn None."""
+    resolved = []
+    for item in draft.get("can_cu", []):
+        if "ma" in item:
+            entry = table.get(item["ma"])
+            if entry is None:
+                resolved.append({**item, "doan": None})
+                continue
+            number, start, end = entry
+            text = texts[articles[number - 1]["chunk_id"]]
+            resolved.append({**item, "doan": number, "trich_dan": unit_quote(text, start, end),
+                             "cau_dan": lead_in(item["ma"], table, articles, texts)})
+        else:
+            resolved.append(dict(item))
+    return resolved
+
+
+async def check_citations(state: dict) -> dict:
+    """Node LangGraph. Chỉ đọc database, không ghi."""
+    table = state.get("passage_units") or {}
+    draft, mentioned = cite_mentioned_codes(dict(state["draft"]), table)
+    articles = state.get("articles") or []
+    texts = await load_chunk_texts([a["chunk_id"] for a in articles])
+    citations, mapping, shown = [], {}, 0
+    async with await psycopg.AsyncConnection.connect(config.DATABASE_CONNECTION) as conn:
+        for position, item in enumerate(resolve_items(draft, table, articles, texts), 1):
+            number = item.get("doan")
+            if not isinstance(number, int) or not 1 <= number <= len(articles):
+                citations.append({**item, "trang_thai": "bo_doan_khong_ton_tai"})
+                continue
+            article = articles[number - 1]
+            base = {**item, "so_hieu": article["so_hieu"], "tieu_de": article.get("tieu_de"),
+                    "document_id": article.get("document_id"), "link": article["source_url"]}
+            if article["text_origin"] == "ocr":
+                citation = {**base, "trang_thai": "bo_chu_ocr"}
+            elif article.get("ly_do_cach_ly"):  # chữ chưa qua kiểm chất lượng — như OCR: số hiệu + link, không trích
+                citation = {**base, "trang_thai": "bo_cach_ly", "ly_do": article["ly_do_cach_ly"]}
+            elif (offset := find_quote(item.get("trich_dan", ""), texts[article["chunk_id"]])) is None:
+                citation = {**base, "trang_thai": "bo_khong_khop"}
+            else:
+                same = next((i for i, c in enumerate(citations) if c.get("chunk_id") == article["chunk_id"]
+                             and c.get("vi_tri_ky_tu") == offset), None)
+                if same is not None:  # model dẫn cùng một khối hai lần — hiện một lần
+                    mapping[position] = mapping_of(citations, same)
+                    continue
+                # chunk_id + vi_tri_ky_tu: guardrail g (check_claim_support) lấy cả khoản chứa đoạn trích làm ngữ cảnh
+                citation = {**base, "trang_thai": "dat", "loai": article["loai"],
+                            "vi_tri": await label_position(conn, article["chunk_id"], offset),
+                            "can_kiem_hieu_luc": bool(article.get("can_kiem_hieu_luc")),
+                            "het_hieu_luc": expiry_note(article["het_hieu_luc"]) if article.get("het_hieu_luc") else None,
+                            "chunk_id": article["chunk_id"], "vi_tri_ky_tu": offset}
+            citations.append(citation)
+            if citation["trang_thai"] in SHOWN_STATES:
+                shown += 1
+                mapping[position] = shown
+
+    dropped_marks = 0
+    for key in ("tra_loi", "giai_thich", "ket_luan"):
+        if draft.get(key):
+            draft[key], dropped = renumber_marks(draft[key], mapping)
+            dropped_marks += dropped if key == "ket_luan" else 0
+    if draft.get("tung_y"):
+        draft["tung_y"] = [{**part, "tra_loi": renumber_marks(part["tra_loi"], mapping)[0]} for part in draft["tung_y"]]
+    conclusion, weekday_fixes = fix_weekdays(draft.get("ket_luan", ""))
+    draft["ket_luan"] = conclusion
+
+    verified = [c for c in citations if c["trang_thai"] == "dat"]
+    notes = state.get("calendar_notes") or []
+    range_facts = state.get("range_facts") or []
+    as_of = date.fromisoformat(str(state["as_of_date"])[:10])
+    # ngày trong dòng lịch, dữ kiện khoảng do code tính — không cần đoạn trích làm căn cứ
+    basis = " ".join([c["trich_dan"] for c in verified] + [piece for c in verified for piece in c.get("cau_dan") or []])
+    unmarked = SOURCE_MARK.sub(" ", conclusion)  # "[2]" là dấu trỏ căn cứ, không phải con số
+    unverified_numbers = numbers_without_basis(
+        unmarked, basis,
+        known=[state["question"], f"{as_of:%d/%m/%Y}"] + [c["so_hieu"] or "" for c in verified]
+        + [note["ghi_chu"] for note in notes] + [fact["chu"] for fact in range_facts])
+    # ngày đủ năm kiểm cả ngày, thứ trong tuần kiểm bằng lịch — kiểm từng số rời không bắt được ngày sai
+    unverified_numbers += dates_without_basis(
+        unmarked, [basis, state["question"], f"{as_of:%d/%m/%Y}"], notes, as_of.year)
+    has_cause = draft.get("co_can_cu", False) and bool(verified)
+    if notes and has_cause:
+        draft["ket_luan"] = with_calendar_notes(draft["ket_luan"], state["question"], notes, as_of.year)
+    intent = state.get("answer_intent")
+    first = draft.get("tra_loi") or (draft.get("tung_y") or [{}])[0].get("tra_loi", "")
+    cited_codes = {c.get("ma") for c in verified}
+    states = [c["trang_thai"] for c in citations]
+    checks = [
+        guardrail_result(1, "co_can_cu", has_cause, "tra_loi_khong_co_can_cu", {"y_dinh": intent}),
+        guardrail_result(3, "a_khop_nguyen_van", "bo_khong_khop" not in states, "bo_trich_dan",
+                         states.count("bo_khong_khop")),
+        guardrail_result(3, "b_ma_khoi_co_that", "bo_doan_khong_ton_tai" not in states, "bo_trich_dan",
+                         states.count("bo_doan_khong_ton_tai")),
+        guardrail_result(3, "b2_dau_tro_can_cu", dropped_marks == 0, "bo_dau", dropped_marks),
+        guardrail_result(3, "b5_ma_khoi_trong_chu", not mentioned, "doi_thanh_dau", mentioned),
+        guardrail_result(3, "c_con_so_co_can_cu", not unverified_numbers, "gan_co", unverified_numbers),
+        guardrail_result(3, "c2_thu_trong_tuan", not weekday_fixes, "sua", weekday_fixes),
+    ]
+    if intent in BY_INTENT and has_cause:
+        checks.append(guardrail_result(1, "b3_cau_dau_thang", BY_INTENT[intent].answers_directly(first), "chi_do",
+                                       {"y_dinh": intent, "cau_dau": first[:120]}))
+    if range_facts:
+        checks.append(guardrail_result(1, "b4_dan_khoi_khop_khoang", bool(cited_codes & {f["ma"] for f in range_facts}),
+                                       "chi_do", [f["ma"] for f in range_facts]))
+    return {
+        "draft": draft,
+        "citations": citations,
+        "unverified_numbers": unverified_numbers,
+        "has_cause": has_cause,
+        "guardrail_checks": checks,
+        "answer_text": render_answer(state, draft, citations, unverified_numbers, has_cause),
+    }
+
+
+def mapping_of(citations: list[dict], index: int) -> int:
+    """Số thứ tự hiện ra của căn cứ thứ `index` trong danh sách (chỉ đếm căn cứ được hiện)."""
+    return sum(c["trang_thai"] in SHOWN_STATES for c in citations[:index + 1])
+
+
+def self_check() -> None:
+    quote = "Hộ kinh doanh có mức doanh thu năm từ 01 tỷ đồng trở xuống thuộc đối tượng không chịu thuế"
+    known = ["Năm 2026 hộ kinh doanh có doanh thu bao nhiêu thì không phải nộp thuế?", "2026", "25/2026/VBHN-BTC"]
+    conclusion = "Nếu hộ kinh doanh có doanh thu năm 2026 từ 01 tỷ đồng trở xuống thì không phải nộp thuế"
+    assert numbers_without_basis(conclusion, quote, known) == [], "năm của câu hỏi / mốc không cần căn cứ"
+    assert numbers_without_basis("Áp dụng từ năm 2027", quote, known) == ["2027"], "năm khác vẫn phải có căn cứ"
+    assert numbers_without_basis("Phạt 15 triệu", "phạt 5 triệu", ["khoản 1"]) == ["15", "15 triệu đồng"]
+    conclusion = "1. Chi phí: theo khoản 1 Điều 9 của 19/VBHN-BTC và Điều 12 Nghị định 252/2026/NĐ-CP, phạt 20%"
+    assert numbers_without_basis(conclusion, "Phạt 20% số tiền thuế", []) == [], "số của chỗ dẫn không cần căn cứ"
+    source = "Phạt tiền từ 8.000.000 đồng đến 15.000.000 đồng đối với hành vi quá thời hạn từ 61 ngày đến 90 ngày"
+    assert numbers_without_basis("Bị phạt từ 8 đến 15 triệu đồng.", source, []) == [], "so theo giá trị"
+    assert numbers_without_basis("Bị phạt từ 5 đến 8 triệu đồng.", source, []) == ["5 triệu đồng"], \
+        "mức của khoản khác (5 triệu): so chuỗi bỏ lọt vì '5' nằm trong '15.000.000', so theo giá trị bắt được"
+    assert find_quote("Thuế suất là 20%.", "Điều 10.\n1. Thuế   suất\nlà 20%.") == 12, "khoảng trắng khác nhau vẫn khớp"
+    assert find_quote("ngắn", "rất ngắn") is None
+    assert renumber_marks("Phạt 8–15 triệu [2]. Nếu chậm hơn [1, 3].", {1: 2, 2: 1}) == \
+        ("Phạt 8–15 triệu [1]. Nếu chậm hơn [2].", 1), "đánh lại số, bỏ dấu trỏ tới căn cứ không có"
+    assert renumber_marks("Không có dấu.", {}) == ("Không có dấu.", 0)
+    table = {"1": [1, 0, 9], "1.4": [1, 9, 40], "1.4.a": [1, 40, 80], "2.1": [2, 0, 10], "5": [5, 0, 5]}
+    draft = {"can_cu": [{"ma": "1.4.a", "y": "x"}],
+             "giai_thich": "Chậm 61 đến 90 ngày theo khoản 1.4.a [1]. Xem thêm điểm 2.1. Mức 5 triệu theo khoản 5."}
+    updated, mentioned = cite_mentioned_codes(draft, table)
+    assert updated["giai_thich"] == "Chậm 61 đến 90 ngày [1]. Xem thêm [2]. Mức 5 triệu [3].", updated["giai_thich"]
+    assert [s["ma"] for s in updated["can_cu"]] == ["1.4.a", "2.1", "5"] and mentioned == ["1.4.a", "2.1", "5"]
+    assert cite_mentioned_codes({"can_cu": [], "tra_loi": "Phạt 1.400.000 đồng, 5 triệu"}, table)[1] == [], \
+        "số tiền, số trần không phải mã"
+    article = "Điều 13. Xử phạt\n4. Phạt tiền từ 8.000.000 đồng đối với:\na) Nộp hồ sơ chậm 61 ngày;\n"
+    spans_table = {"1": [1, 0, 17], "1.4": [1, 17, article.index("a) ")], "1.4.a": [1, article.index("a) "), len(article)]}
+    assert lead_in("1.4.a", spans_table, [{"chunk_id": 7}], {7: article}) == \
+        ["Điều 13. Xử phạt", "4. Phạt tiền từ 8.000.000 đồng đối với:"], "điểm đọc cùng câu dẫn của khoản"
+    assert guardrail_result(3, "x", True, "bo")["hanh_dong"] == "", "đạt thì không có hành động"
+    text = "Điều 13.\n1. Phạt cảnh cáo.\n4. Phạt tiền từ 8.000.000 đồng.\n"
+    articles = [{"chunk_id": 7}]
+    table = {"1.4": [1, text.index("4. "), len(text)]}
+    items = resolve_items({"can_cu": [{"ma": "1.4", "y": "x"}, {"ma": "9.9", "y": "y"}]}, table, articles, {7: text})
+    assert items[0]["trich_dan"] == "4. Phạt tiền từ 8.000.000 đồng." and items[0]["doan"] == 1, "chữ gốc theo mã"
+    assert items[1]["doan"] is None, "mã không có trong bảng"
+    assert find_quote(items[0]["trich_dan"], text) is not None
+    long_text = "Câu một dài. " * 200
+    assert len(unit_quote(long_text, 0, len(long_text))) <= MAX_QUOTE_CHARS
+    assert long_text.startswith(unit_quote(long_text, 0, len(long_text))), "phần đầu vẫn là chữ gốc liền mạch"
+    print("PASS")
+
+
+if __name__ == "__main__":
+    self_check()

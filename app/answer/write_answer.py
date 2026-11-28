@@ -1,195 +1,187 @@
-"""Model viết câu trả lời theo JSON schema: kết luận + căn cứ trích nguyên văn, chỉ từ các Điều được đưa vào.
+"""Model viết câu trả lời theo JSON schema, chỉ từ các Điều được đưa vào (docs/thanh-phan/luong-tra-loi.md).
 
-Căn cứ trỏ tới số thứ tự đoạn [1], [2]… thay vì tự ghi số hiệu văn bản — model không bịa được số hiệu.
-Không tìm được Điều nào → không gọi model, trả "không có căn cứ" (guardrail d, docs/danh-gia.md).
+Mỗi Điều được chia thành khối có mã (load_articles.split_into_units): phần đầu 'N', khoản 'N.k', điểm 'N.k.d'. Model
+**chỉ ghi mã khối** làm căn cứ — grammar của llama.cpp ép mã thuộc đúng danh sách đã đưa — code chèn nguyên văn của khối
+(check_answer). Model nhỏ chép lại chữ luật thì hay chép kèm dòng nguồn, nối khoản bằng "…", sai số chú thích → trích
+dẫn bị bỏ; ghi mã thì không có lỗi đó.
 
-Kết luận chạy ra từng chữ (docs/architecture.md, Model AI): đọc dần chuỗi JSON model đang viết, lấy phần kết luận (hoặc
-từng ý) và đẩy ra bằng get_stream_writer của LangGraph — giao diện ghi rõ "chưa kiểm căn cứ" cho tới khi kiểm xong.
+Dữ kiện code tính (compute_facts) đi trong khối <du_kien>: con số trong câu hỏi thuộc khoảng của khối nào; lịch ngày
+nghỉ của thời hạn. Khối có khoảng cùng đơn vị mà không chứa con số bị rút khỏi ngữ cảnh.
 
-Chạy bài tự kiểm: python -m app.answer.write_answer
+Không tìm được Điều nào → không gọi model, trả "không có căn cứ" (guardrail d, docs/danh-gia.md). Câu trả lời chạy ra
+từng chữ: đọc dần chuỗi JSON model đang viết và đẩy ra bằng get_stream_writer của LangGraph — giao diện ghi rõ "chưa
+kiểm căn cứ" cho tới khi kiểm xong.
+
+Chạy bài tự kiểm: python -m app.answer.write_answer --check
 """
 
 import re
 
-import psycopg
 from langgraph.config import get_stream_writer
 
 from app import config
+from app.answer.answer_policies import BY_INTENT, detect_intent
 from app.answer.call_local_model import stream_local_model_json
-from app.answer.search_articles import expiry_note, load_chunk_texts, provision_label
-from app.answer.understand_question import remove_diacritics
+from app.answer.compute_facts import match_ranges
+from app.answer.load_articles import (
+    Unit, clean_text, expiry_note, load_chunk_texts, load_provision_spans, provision_label, split_into_units,
+)
+from app.answer.read_legal_expressions import remove_diacritics
 
 MAX_CHARS_PER_ARTICLE = 6000
 MAX_REFERENCED_CHARS = 3000  # Điều được dẫn chiếu: chỉ để model thấy nửa còn lại của quy định
 # Tổng chữ luật đưa model. Trên CPU, thời gian chủ yếu là đọc ngữ cảnh (docs/danh-gia.md, Số đo) → Điều dài chỉ đưa
-# phần đầu và các khoản khớp câu hỏi nhất (select_clauses). Câu nhiều ý cần nhiều mảng luật hơn.
+# phần đầu và các khối khớp câu hỏi nhất (select_units). Câu nhiều ý cần nhiều mảng luật hơn.
 CONTEXT_CHAR_BUDGET = 10000
 MULTI_PART_CONTEXT_CHAR_BUDGET = 16000
-ARTICLE_HEAD_CHARS = 400  # phần trước khoản 1 (tên Điều, câu dẫn) — luôn giữ
-CLAUSE_SPANS_SQL = """
-    select chunk_id, char_start, char_end from chunk_positions
-    where chunk_id = any(%s) and level = 'khoan' order by chunk_id, char_start"""
+MAX_UNIT_CHARS = 2500  # một khối dài hơn (Điều không chia khoản) chỉ đưa phần đầu
 WORD = re.compile(r"[a-z0-9]+")
-# Khoảng "từ 61 ngày đến 90 ngày", "từ trên 20 triệu đồng đến 50 triệu đồng" — khoản chứa con số của câu hỏi được ưu tiên
-NUMBER_RANGE = re.compile(r"tu\s+(?:tren\s+)?(\d[\d.]*)\D{0,20}?\s+(?:den|toi)\s+(?:duoi\s+)?(\d[\d.]*)")
 RANGE_MATCH_BONUS = 10
-# Giới hạn độ dài trích dẫn: không giới hạn thì model chép cả khoản dài và chạm max_tokens; trích dài cũng hay bị
-# chép nhảy cóc giữa khoản (trượt kiểm khớp nguyên văn). Schema chặn cứng (grammar của llama.cpp).
-MAX_QUOTE_CHARS = 400
-
-# Căn cứ đứng trước: model chép đoạn trích rồi mới viết kết luận và cờ có căn cứ. Cờ đứng đầu thì model phải quyết
-# ở token đầu tiên, trước khi đọc lại căn cứ — câu sát ngưỡng bị đảo theo sai số tính toán CPU/GPU
-# (docs/progress-tracker.md, Giới hạn đã biết). Thứ tự khoá trong schema là thứ tự grammar của llama.cpp ép model viết.
-ANSWER_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "can_cu": {
-            "type": "array",
-            "maxItems": 8,
-            "items": {
-                "type": "object",
-                "properties": {"doan": {"type": "integer"},
-                               "trich_dan": {"type": "string", "maxLength": MAX_QUOTE_CHARS}},
-                "required": ["doan", "trich_dan"],
-                "additionalProperties": False,
-            },
-        },
-        "ket_luan": {"type": "string"},
-        "co_can_cu": {"type": "boolean"},
-    },
-    "required": ["can_cu", "ket_luan", "co_can_cu"],
-    "additionalProperties": False,
-}
+MAX_SOURCES = 6
 SYSTEM_PROMPT = (
-    "Bạn là trợ lý tra cứu pháp luật thuế Việt Nam cho một kế toán. Chỉ dùng các đoạn văn bản luật bên dưới; không "
-    "dùng hiểu biết riêng. Mỗi đoạn nằm trong <doan so=\"N\">: <nguon> cho biết văn bản và vị trí, <noi_dung> là chữ "
-    "của luật.\n"
-    "Viết theo thứ tự: can_cu trước, rồi ket_luan, cuối cùng co_can_cu.\n"
-    "- can_cu: mỗi căn cứ ghi doan = số N của đoạn và trich_dan = một hai câu CHÉP NGUYÊN VĂN từ <noi_dung> của đoạn "
-    "đó, không sửa, không thêm, không tóm tắt một chữ nào. Không chép <nguon>, số đoạn hay tên văn bản vào trich_dan. "
-    "Chỉ chép câu ngắn nhất đủ làm căn cứ, không chép cả khoản.\n"
-    "- ket_luan: dựa trên các căn cứ vừa chép, trả lời ngắn gọn, đúng đối tượng mà câu hỏi nói tới. Đọc kỹ mỗi khoản "
-    "áp dụng cho ai — không lấy quy định của đối tượng này áp cho đối tượng khác.\n"
-    "- co_can_cu = true khi can_cu có ít nhất một đoạn trả lời được câu hỏi.\n"
-    "- Đoạn ghi ĐÃ HẾT HIỆU LỰC: ưu tiên đoạn còn hiệu lực; chỉ dùng khi không có đoạn nào khác, và nói rõ văn bản đó đã hết hiệu lực.\n"
-    "- Nếu một khoản chỉ dẫn sang văn bản khác mà văn bản đó không có trong các đoạn, nói rõ cần xem văn bản đó.\n"
-    "- Không có căn cứ trong các đoạn thì co_can_cu = false, can_cu rỗng, ket_luan nói không có căn cứ.\n"
-    "- Câu hỏi là vi phạm, xử phạt: trình bày theo dạng nếu–thì, không kết luận ai đã vi phạm.\n"
-    "- Câu hỏi gồm nhiều ý: tung_y trả lời lần lượt từng ý đã liệt kê, mỗi ý vài câu, dựa trên các đoạn. Dữ kiện câu hỏi chưa nêu thì chia trường hợp nếu–thì và nói rõ cần "
-    "thêm dữ kiện gì; không giả định dữ kiện chưa có."
+    "Bạn là trợ lý tra cứu pháp luật thuế Việt Nam cho một kế toán đang cần tra nhanh trong lúc làm việc. Chỉ dùng các "
+    "khối luật bên dưới; không dùng hiểu biết riêng. Mỗi đoạn <doan so=\"N\"> có <nguon> (văn bản, Điều) và các khối "
+    "<khoan ma=\"…\"> là chữ của luật.\n"
+    "Viết theo thứ tự:\n"
+    "- can_cu: các khối dùng để trả lời, mỗi khối ghi ma = đúng mã trong ma=\"…\" và y = một câu ngắn nói khối đó quy "
+    "định gì. Chỉ chọn khối áp dụng đúng đối tượng và đúng trường hợp của câu hỏi. Khối đầu tiên là khối trả lời "
+    "trực tiếp.\n"
+    "- tra_loi: MỘT câu trả lời thẳng câu hỏi. {intent_hint}\n"
+    "- giai_thich: 1–3 câu ngắn nói vì sao. Câu nào có con số, thời hạn hay quy định thì ghi [n] ở cuối câu, n là thứ tự "
+    "của khối trong can_cu (bắt đầu từ 1). Nhiều trường hợp thì viết nếu–thì, trường hợp khớp câu hỏi trước.\n"
+    "- co_can_cu = true khi có khối trả lời được câu hỏi.\n"
+    "Quy tắc:\n"
+    "- Không mở đầu bằng \"Theo\" hay \"Căn cứ\". Không viết mã khối (như 1.4.a) vào tra_loi, giai_thich — chỉ dùng "
+    "dấu [n]. Viết số dễ đọc: \"8 đến 15 triệu đồng\", \"thứ Hai, 02/11/2026\".\n"
+    "- Có <du_kien> thì dùng nguyên dữ kiện đó, không tự so khoảng, không tự tính lại ngày.\n"
+    "- Đoạn ghi ĐÃ HẾT HIỆU LỰC: chỉ dùng khi không có đoạn nào khác, và nói rõ văn bản đó đã hết hiệu lực.\n"
+    "- Khối chỉ dẫn sang văn bản không có trong các đoạn: nói rõ cần xem văn bản đó.\n"
+    "- Không có căn cứ trong các khối thì co_can_cu = false, can_cu rỗng, tra_loi nói chưa tìm thấy căn cứ.\n"
+    "- Câu hỏi về vi phạm, xử phạt: trình bày nếu–thì, không kết luận ai đã vi phạm.\n"
+    "- Câu hỏi gồm nhiều ý: tung_y trả lời lần lượt từng ý đã liệt kê, mỗi ý một hai câu có dấu [n]. Dữ kiện câu hỏi "
+    "chưa nêu thì chia trường hợp nếu–thì và nói rõ cần thêm dữ kiện gì."
 )
 
 
-def answer_schema(part_count: int) -> dict:
-    """Câu nhiều ý (split_question): schema buộc đúng một câu trả lời cho mỗi ý — chỉ dặn bằng lời thì model 4B
-    thường gộp thành một câu chung chung."""
-    if part_count <= 1:
-        return ANSWER_SCHEMA
-    each_part = {"type": "array", "minItems": part_count, "maxItems": part_count,
-                 "items": {"type": "object", "properties": {"tra_loi": {"type": "string"}},
-                           "required": ["tra_loi"], "additionalProperties": False}}
-    properties = {"can_cu": ANSWER_SCHEMA["properties"]["can_cu"], "tung_y": each_part,
-                  "co_can_cu": ANSWER_SCHEMA["properties"]["co_can_cu"]}
-    return {**ANSWER_SCHEMA, "properties": properties, "required": ["can_cu", "tung_y", "co_can_cu"]}
+def answer_schema(codes: list[str], part_count: int) -> dict:
+    """Căn cứ trước, cờ sau cùng — thứ tự khoá là thứ tự grammar của llama.cpp ép model viết: model ghi khối nào nói
+    gì rồi mới trả lời. `ma` là enum các mã đã đưa: model không ghi được mã không có. Câu nhiều ý: đúng một câu trả lời
+    cho mỗi ý — chỉ dặn bằng lời thì model nhỏ thường gộp thành một câu chung chung."""
+    sources = {"type": "array", "maxItems": MAX_SOURCES, "items": {
+        "type": "object",
+        "properties": {"ma": {"enum": codes} if codes else {"type": "string"}, "y": {"type": "string", "maxLength": 200}},
+        "required": ["ma", "y"], "additionalProperties": False}}
+    flag = {"type": "boolean"}
+    if part_count > 1:
+        each_part = {"type": "array", "minItems": part_count, "maxItems": part_count,
+                     "items": {"type": "object", "properties": {"tra_loi": {"type": "string", "maxLength": 600}},
+                               "required": ["tra_loi"], "additionalProperties": False}}
+        properties = {"can_cu": sources, "tung_y": each_part, "co_can_cu": flag}
+    else:
+        properties = {"can_cu": sources, "tra_loi": {"type": "string", "maxLength": 400},
+                      "giai_thich": {"type": "string", "maxLength": 900}, "co_can_cu": flag}
+    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
 
 
 def query_words(query: str) -> set[str]:
     return {word for word in WORD.findall(remove_diacritics(query)) if len(word) > 1}
 
 
-def question_numbers(query: str) -> list[float]:
-    return [float(n.replace(".", "")) for n in re.findall(r"\d[\d.]*", query) if n.replace(".", "").isdigit()]
-
-
-def clause_score(clause: str, words: set[str], numbers: list[float]) -> int:
-    """Số từ chung với câu hỏi; cộng thêm nếu khoản có khoảng "từ A đến B" chứa một con số của câu hỏi."""
-    plain = remove_diacritics(clause)
-    score = len(words & set(WORD.findall(plain)))
-    for low, high in NUMBER_RANGE.findall(plain):
-        low_value, high_value = float(low.replace(".", "")), float(high.replace(".", ""))
-        if any(low_value <= n <= high_value for n in numbers):
-            score += RANGE_MATCH_BONUS
-    return score
-
-
-def select_clauses(text: str, spans: list[tuple[int, int]], query: str, limit: int) -> tuple[str, bool]:
-    """Chữ đưa model cho một Điều: cả Điều nếu vừa; không thì phần đầu Điều + các khoản khớp câu hỏi nhất, giữ thứ tự
-    gốc, "[…]" ở chỗ lược. Trả (chữ, có lược không). Điều không có khoản thì cắt theo độ dài."""
-    if len(text) <= limit:
-        return text, False
-    if not spans:
-        return text[:limit], True
-    head = text[:min(spans[0][0], ARTICLE_HEAD_CHARS)]
-    words, numbers = query_words(query), question_numbers(query)
-    ranked = sorted(range(len(spans)), key=lambda i: (-clause_score(text[spans[i][0]:spans[i][1]], words, numbers), i))
-    kept, used = [], len(head)
-    for index in ranked:
-        length = spans[index][1] - spans[index][0]
-        if used + length > limit and kept:
+def select_units(units: list[Unit], texts: dict[str, str], query: str, limit: int, keep: set[str]) -> list[Unit]:
+    """Khối đưa model cho một Điều: cả Điều nếu vừa; không thì phần đầu + khối khớp `keep` (dữ kiện khoảng) + khối có
+    nhiều từ chung với câu hỏi nhất, giữ thứ tự gốc. Điểm được chọn kéo theo câu dẫn của khoản chứa nó."""
+    if sum(len(texts[u.code]) for u in units) <= limit:
+        return units
+    words = query_words(query)
+    score = {u.code: len(words & set(WORD.findall(remove_diacritics(texts[u.code]))))
+             + (RANGE_MATCH_BONUS if u.code in keep else 0) for u in units}
+    by_code = {u.code: u for u in units}
+    picked, used = set(), 0
+    for unit in sorted(units, key=lambda u: (u.level != "dau", -score[u.code], u.start)):
+        group = [unit] + ([by_code[f"{unit.code.split('.')[0]}.{unit.clause}"]]
+                          if unit.level == "diem" and f"{unit.code.split('.')[0]}.{unit.clause}" in by_code else [])
+        size = sum(len(texts[u.code]) for u in group if u.code not in picked)
+        if used + size > limit and picked and unit.code not in keep:
             continue
-        kept.append(index)
-        used += length
-    pieces, previous_end = [head.rstrip()], len(head)
-    for index in sorted(kept):
-        start, end = spans[index]
-        clause = text[start:end][:limit]
-        pieces.append(("[…]\n" if start > previous_end + 1 else "") + clause.strip())
-        previous_end = end
-    return "\n".join(piece for piece in pieces if piece), True
+        picked |= {u.code for u in group}
+        used += size
+    return [u for u in units if u.code in picked]
 
 
-async def load_clause_spans(chunk_ids: list[int]) -> dict[int, list[tuple[int, int]]]:
-    spans: dict[int, list[tuple[int, int]]] = {chunk_id: [] for chunk_id in chunk_ids}
-    async with await psycopg.AsyncConnection.connect(config.DATABASE_CONNECTION) as conn:
-        for chunk_id, start, end in await (await conn.execute(CLAUSE_SPANS_SQL, (chunk_ids,))).fetchall():
-            spans[chunk_id].append((start, end))
-    return spans
-
-
-def format_context(articles: list[dict], texts: dict[int, str], spans: dict[int, list[tuple[int, int]]],
-                   query: str, budget: int) -> str:
+def build_context(articles: list[dict], texts: dict[int, str], spans: dict[int, list], query: str,
+                  question: str, budget: int) -> tuple[str, dict[str, list[int]], list[dict]]:
+    """Ngữ cảnh đưa model, bảng mã khối → [số đoạn, đầu, cuối] (check_answer chèn nguyên văn theo bảng này), dữ kiện
+    khoảng (compute_facts.match_ranges)."""
     per_article = budget // max(len(articles), 1)
-    blocks = []
+    all_units, unit_texts = {}, {}
     for number, article in enumerate(articles, start=1):
-        text, limit, note = texts[article["chunk_id"]], min(MAX_CHARS_PER_ARTICLE, per_article), ""
-        clause_spans = spans.get(article["chunk_id"], [])
-        if reference := article.get("dan_chieu"):  # Điều được dẫn chiếu (add_referenced_articles): chỉ khoản được nhắc
-            if reference["vi_tri"]:
-                start, end = reference["vi_tri"]
-                text, clause_spans = text[start:end], []
-                note = f", khoản {reference['khoan']}"
+        text = texts[article["chunk_id"]]
+        units = split_into_units(number, text, spans.get(article["chunk_id"], []))
+        if (reference := article.get("dan_chieu")) and reference["vi_tri"]:  # Điều được dẫn chiếu: chỉ khoản được nhắc
+            start, end = reference["vi_tri"]
+            units = [u for u in units if start <= u.start < end] or units
+        all_units[number] = units
+        for unit in units:
+            unit_texts[unit.code] = clean_text(text[unit.start:unit.end])[:MAX_UNIT_CHARS]
+    facts, dropped = match_ranges(question, unit_texts)
+    matched = {fact["ma"] for fact in facts}
+    blocks, table = [], {}
+    for number, article in enumerate(articles, start=1):
+        limit = min(MAX_CHARS_PER_ARTICLE, per_article)
+        note = ""
+        if reference := article.get("dan_chieu"):
             limit = min(MAX_REFERENCED_CHARS, per_article)
+            note += (f", khoản {reference['khoan']}" if reference["vi_tri"] else "")
             note += (f", được dẫn chiếu từ đoạn [{reference['tu_doan']}]" if reference["tu_doan"]
                      else ", quy định chấm dứt khoản thu — văn bản về khoản thu đó không còn áp dụng")
         if article.get("het_hieu_luc"):
             note += f". ĐÃ HẾT HIỆU LỰC: {expiry_note(article['het_hieu_luc'])}"
-        body, trimmed = select_clauses(text, clause_spans, query, limit)
+        units = [u for u in all_units[number] if u.code not in dropped]
+        kept = select_units(units, unit_texts, query, limit, matched)
+        trimmed = len(kept) < len(all_units[number])
         source = (f"{article['loai']} {article['so_hieu']} — {provision_label(article['dieu_level'], article['dieu_so'])}"
-                  f". {article['dieu_ten'] or ''}{note}{' (chỉ đưa các khoản liên quan)' if trimmed else ''}")
-        blocks.append(f'<doan so="{number}">\n<nguon>{source.strip()}</nguon>\n<noi_dung>\n{body}\n</noi_dung>\n</doan>')
-    return "\n\n".join(blocks)
+                  f". {article['dieu_ten'] or ''}{note}{' (chỉ đưa các khối liên quan)' if trimmed else ''}")
+        lines = [f'<doan so="{number}">', f"<nguon>{source.strip()}</nguon>"]
+        for unit in kept:
+            lines.append(f'<khoan ma="{unit.code}">{unit_texts[unit.code]}</khoan>')
+            table[unit.code] = [number, unit.start, unit.end]
+        blocks.append("\n".join(lines + ["</doan>"]))
+    return "\n\n".join(blocks), table, facts
+
+
+def facts_block(range_facts: list[dict], calendar_notes: list[dict]) -> str:
+    lines = [fact["chu"] for fact in range_facts]
+    if calendar_notes:  # compute_facts.add_deadline_rule: thời hạn rơi vào ngày nghỉ
+        lines.append("Thời hạn trong luật rơi vào ngày nghỉ thì ngày cuối cùng là ngày làm việc liền kề sau, theo khối "
+                     "quy định về ngày nghỉ ở trên. Câu hỏi nêu một ngày thì so ngày đó với thời hạn sau khi lùi:")
+        lines += [note["ghi_chu"] for note in calendar_notes]
+    if not lines:
+        return ""
+    return "<du_kien>\nDữ kiện code đã tính, đúng — dùng nguyên, không tự tính lại:\n" + "\n".join(
+        f"- {line}" for line in lines) + "\n</du_kien>"
 
 
 async def write_answer(state: dict) -> dict:
     """Node LangGraph."""
     articles = state.get("articles") or []
+    intent = detect_intent(state["question"])
     if not articles:
-        draft = {"co_can_cu": False, "ket_luan": "Không tìm thấy Điều luật nào phù hợp trong dữ liệu.", "can_cu": []}
-        return {"draft": draft, "write_usage": []}
+        draft = {"co_can_cu": False, "can_cu": [], "tra_loi": "Không tìm thấy Điều luật nào phù hợp trong dữ liệu.",
+                 "giai_thich": "", "ket_luan": "Không tìm thấy Điều luật nào phù hợp trong dữ liệu."}
+        return {"draft": draft, "write_usage": [], "passage_units": {}, "range_facts": [], "answer_intent": intent}
 
     chunk_ids = [a["chunk_id"] for a in articles]
-    texts, spans = await load_chunk_texts(chunk_ids), await load_clause_spans(chunk_ids)
+    texts, spans = await load_chunk_texts(chunk_ids), await load_provision_spans(chunk_ids)
     parts = state.get("search_parts") or []
     budget = MULTI_PART_CONTEXT_CHAR_BUDGET if len(parts) > 1 else CONTEXT_CHAR_BUDGET
-    context = format_context(articles, texts, spans, " ".join([state["question"], *parts]), budget)
-    question = f"Mốc thời gian: {state['as_of_date']}\n\nCác đoạn văn bản luật:\n{context}\n\nCâu hỏi: {state['question']}"
-    if notes := state.get("calendar_notes"):  # add_deadline_rule: thời hạn rơi vào ngày nghỉ, code tính sẵn
-        question += ("\n\nLịch đã tính sẵn, đúng — dùng làm dữ kiện: thời hạn trong đoạn luật rơi vào ngày nghỉ thì "
-                     "ngày cuối cùng là ngày làm việc liền kề sau, theo đoạn quy định về ngày nghỉ ở trên. Câu hỏi nêu "
-                     "một ngày thì so ngày đó với thời hạn sau khi lùi, trả lời đúng hay sai và trích cả đoạn thời hạn "
-                     "lẫn đoạn quy định về ngày nghỉ:\n" + "\n".join(f"- {note['ghi_chu']}" for note in notes))
+    context, table, range_facts = build_context(articles, texts, spans, " ".join([state["question"], *parts]),
+                                                state["question"], budget)
+    question = f"Mốc thời gian: {state['as_of_date']}\n\nCác đoạn văn bản luật:\n{context}"
+    if block := facts_block(range_facts, state.get("calendar_notes") or []):
+        question += f"\n\n{block}"
+    question += f"\n\nCâu hỏi: {state['question']}"
     if len(parts) > 1:
-        question +="\n\nCác ý cần trả lời, theo đúng thứ tự trong tung_y:\n" + "\n".join(
+        question += "\n\nCác ý cần trả lời, theo đúng thứ tự trong tung_y:\n" + "\n".join(
             f"{number}. {part}" for number, part in enumerate(parts, start=1))
     write = stream_writer()
     shown = ""
@@ -201,15 +193,23 @@ async def write_answer(state: dict) -> dict:
             shown = text
             write({"dang_viet": text})
 
+    system = SYSTEM_PROMPT.replace("{intent_hint}", BY_INTENT[intent].first_sentence_hint)
     draft, usage = await stream_local_model_json(
-        [{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": question}],
+        [{"role": "system", "content": system}, {"role": "user", "content": question}],
         # câu nhiều ý trả lời dài hơn; giới hạn vẫn chặn lặp vô tận
-        answer_schema(len(parts)), temperature=config.LLM_ANSWER_TEMPERATURE,
+        answer_schema(list(table), len(parts)), temperature=config.LLM_ANSWER_TEMPERATURE,
         max_tokens=config.LLM_ANSWER_MAX_TOKENS * (2 if len(parts) > 1 else 1), on_text=show_progress,
     )
-    if "tung_y" in draft:  # ghép thành một kết luận — các bước kiểm và giao diện chỉ đọc ket_luan
-        draft["ket_luan"] = join_parts(parts, [item["tra_loi"] for item in draft["tung_y"]])
-    return {"draft": draft, "write_usage": [{**usage, "step": "write_answer"}]}
+    draft["ket_luan"] = conclusion_text(draft, parts)  # các bước kiểm, bản lưu và giao diện đọc ket_luan
+    return {"draft": draft, "write_usage": [{**usage, "step": "write_answer"}], "passage_units": table,
+            "range_facts": range_facts, "answer_intent": intent}
+
+
+def conclusion_text(draft: dict, parts: list[str]) -> str:
+    """Câu trả lời đầy đủ: câu đầu + giải thích; câu nhiều ý: "1. <ý>: <trả lời>"."""
+    if "tung_y" in draft:
+        return join_parts(parts, [item["tra_loi"] for item in draft["tung_y"]])
+    return "\n\n".join(part.strip() for part in (draft.get("tra_loi", ""), draft.get("giai_thich", "")) if part.strip())
 
 
 def join_parts(parts: list[str], answers: list[str]) -> str:
@@ -247,11 +247,12 @@ def partial_json_strings(raw: str, key: str) -> list[str]:
 
 
 def live_conclusion(raw: str, parts: list[str]) -> str:
-    """Kết luận đang viết từ JSON dở: ket_luan, hoặc các tra_loi của câu nhiều ý."""
+    """Câu trả lời đang viết từ JSON dở: tra_loi + giai_thich, hoặc các tra_loi của câu nhiều ý."""
     if len(parts) > 1:
         answers = partial_json_strings(raw, "tra_loi")
         return join_parts(parts, answers) if answers else ""
-    return next(iter(partial_json_strings(raw, "ket_luan")), "")
+    pieces = [next(iter(partial_json_strings(raw, key)), "") for key in ("tra_loi", "giai_thich")]
+    return "\n\n".join(piece for piece in pieces if piece)
 
 
 def stream_writer():
@@ -263,31 +264,43 @@ def stream_writer():
 
 
 def self_check() -> None:
-    raw = '{\n  "co_can_cu": true,\n  "ket_luan": "Phạt từ 8.000.000 \\"đồng\\"\\nđến 15'
-    assert live_conclusion(raw, []) == 'Phạt từ 8.000.000 "đồng"\nđến 15', live_conclusion(raw, [])
-    assert live_conclusion(raw + "\\", []) == 'Phạt từ 8.000.000 "đồng"\nđến 15', "escape dở ở cuối bị bỏ"
-    assert live_conclusion('{"ket_luan": "Thu\\u1ebf', []) == "Thuế"
-    assert live_conclusion('{"co_can_cu": tr', []) == ""
-    raw = '{"co_can_cu": true, "tung_y": [{"tra_loi": "Được trừ."}, {"tra_loi": "Phạt 2'
+    raw = '{"can_cu": [{"ma": "2.4.a", "y": "x"}], "tra_loi": "Phạt từ 8 \\"đồng\\"\\nđến 15'
+    assert live_conclusion(raw, []) == 'Phạt từ 8 "đồng"\nđến 15', live_conclusion(raw, [])
+    assert live_conclusion(raw + "\\", []) == 'Phạt từ 8 "đồng"\nđến 15', "escape dở ở cuối bị bỏ"
+    assert live_conclusion(raw + '", "giai_thich": "Vì [1]', []).endswith("15\n\nVì [1]")
+    assert live_conclusion('{"can_cu": [{"ma": "1", "y": "Thu\\u1ebf', []) == "", "chữ trong y không hiện"
+    raw = '{"can_cu": [], "tung_y": [{"tra_loi": "Được trừ."}, {"tra_loi": "Phạt 2'
     assert live_conclusion(raw, ["Chi phí", "Xử phạt"]) == "1. Chi phí: Được trừ.\n\n2. Xử phạt: Phạt 2"
     assert join_parts(["A"], ["x"]) == "1. A: x"
-    assert list(ANSWER_SCHEMA["properties"]) == ["can_cu", "ket_luan", "co_can_cu"], "căn cứ trước, cờ sau cùng"
-    assert list(answer_schema(2)["properties"]) == ["can_cu", "tung_y", "co_can_cu"]
+    schema = answer_schema(["1", "1.2"], 1)
+    assert list(schema["properties"]) == ["can_cu", "tra_loi", "giai_thich", "co_can_cu"], "căn cứ trước, cờ sau cùng"
+    assert schema["properties"]["can_cu"]["items"]["properties"]["ma"] == {"enum": ["1", "1.2"]}, "mã bị grammar ép"
+    assert list(answer_schema(["1"], 2)["properties"]) == ["can_cu", "tung_y", "co_can_cu"]
+    assert conclusion_text({"tra_loi": "Phạt 8 đến 15 triệu.", "giai_thich": "Chậm 61–90 ngày [1]."}, []) == \
+        "Phạt 8 đến 15 triệu.\n\nChậm 61–90 ngày [1]."
     article = ("Điều 13. Xử phạt hành vi vi phạm về thời hạn nộp hồ sơ khai thuế\n"
                "1. Phạt cảnh cáo đối với hành vi nộp hồ sơ khai thuế quá thời hạn từ 01 ngày đến 05 ngày.\n"
-               "2. Phạt tiền từ 2.000.000 đồng đến 5.000.000 đồng đối với hành vi nộp hồ sơ quá thời hạn từ 01 ngày "
-               "đến 30 ngày.\n"
                "3. Phạt tiền từ 5.000.000 đồng đến 8.000.000 đồng đối với hành vi nộp hồ sơ quá thời hạn từ 31 ngày "
                "đến 60 ngày.\n"
-               "4. Phạt tiền từ 8.000.000 đồng đến 15.000.000 đồng đối với hành vi nộp hồ sơ quá thời hạn từ 61 ngày "
-               "đến 90 ngày.\n")
-    starts = [article.index(f"{n}. ") for n in (1, 2, 3, 4)] + [len(article)]
-    clause_spans = list(zip(starts[:-1], starts[1:]))
-    body, trimmed = select_clauses(article, clause_spans, "Nộp hồ sơ khai thuế chậm 75 ngày bị phạt bao nhiêu?", 200)
-    assert trimmed and "61 ngày đến 90 ngày" in body and "31 ngày đến 60" not in body, body
-    assert body.startswith("Điều 13.") and "[…]" in body, "giữ phần đầu Điều, ghi chỗ lược"
-    assert select_clauses(article, clause_spans, "x", 10_000) == (article, False), "vừa thì đưa cả Điều"
-    assert select_clauses("không có khoản " * 50, [], "x", 30) == (("không có khoản " * 50)[:30], True)
+               "4. Phạt tiền từ 8.000.000 đồng đến 15.000.000 đồng đối với một trong các hành vi sau:\n"
+               "a) Nộp hồ sơ khai thuế quá thời hạn từ 61 ngày đến 90 ngày;\n"
+               "b) Nộp hồ sơ khai thuế quá thời hạn từ 91 ngày trở lên nhưng không phát sinh số thuế phải nộp;\n")
+    starts = {key: article.index(key) for key in ("1. ", "3. ", "4. ", "a) ", "b) ")}
+    spans = [("khoan", "1", starts["1. "], starts["3. "]), ("khoan", "3", starts["3. "], starts["4. "]),
+             ("khoan", "4", starts["4. "], len(article)), ("diem", "a", starts["a) "], starts["b) "]),
+             ("diem", "b", starts["b) "], len(article))]
+    articles = [{"chunk_id": 7, "loai": "Văn bản hợp nhất", "so_hieu": "27/2026/VBHN-NĐ-BTC", "dieu_level": "dieu",
+                 "dieu_so": "13", "dieu_ten": "Xử phạt"}]
+    question = "Nộp hồ sơ khai thuế chậm 75 ngày thì bị phạt bao nhiêu?"
+    context, table, facts = build_context(articles, {7: article}, {7: spans}, question, question, 10_000)
+    assert [f["ma"] for f in facts] == ["1.4.a"], facts
+    assert '<khoan ma="1.4.a">a) Nộp hồ sơ khai thuế quá thời hạn từ 61 ngày đến 90 ngày;</khoan>' in context, context
+    assert 'ma="1.3"' not in context and 'ma="1.4.b"' not in context, "khối có khoảng ngày không chứa 75 bị rút"
+    assert 'ma="1.4"' in context, "câu dẫn có mức tiền của khoản 4 giữ lại"
+    assert article[table["1.4.a"][1]:table["1.4.a"][2]].startswith("a) Nộp hồ sơ"), "bảng mã → vị trí chữ gốc"
+    assert "75 ngày trong câu hỏi thuộc khối 1.4.a" in facts_block(facts, [])
+    small, _, _ = build_context(articles, {7: article}, {7: spans}, question, "Thuế suất?", 250)
+    assert 'ma="1"' in small and "chỉ đưa các khối liên quan" in small, "Điều dài: phần đầu + khối khớp câu hỏi"
     print("PASS")
 
 

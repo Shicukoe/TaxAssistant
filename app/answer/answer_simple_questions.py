@@ -1,4 +1,4 @@
-"""Hai nhánh cho câu hỏi đơn giản (docs/architecture.md, Model AI — rẽ nhánh theo loại câu hỏi):
+"""Hai nhánh cho câu hỏi đơn giản (docs/thanh-phan/luong-tra-loi.md — rẽ nhánh theo loại câu hỏi):
 
 - chào hỏi / không phải câu hỏi → câu trả lời mẫu, không tìm, không gọi model;
 - khái niệm ("thuế là gì") → tra thẳng khoản "<thuật ngữ> là …" trong Điều "Giải thích từ ngữ" hoặc Điều mang
@@ -14,7 +14,8 @@ import psycopg
 from psycopg.rows import dict_row
 
 from app import config
-from app.answer.search_articles import AUTHORITY_WEIGHT_SQL, NEEDS_VALIDITY_CHECK_SQL, REPLACED_BY_SQL
+from app.answer.load_articles import AUTHORITY_WEIGHT_SQL, NEEDS_VALIDITY_CHECK_SQL, REPLACED_BY_SQL
+from app.answer.read_legal_expressions import NUMBER_PREFIX
 
 SMALL_TALK_ANSWER = (
     "Chào bạn! Mình là trợ lý tra cứu pháp luật thuế. Bạn hãy hỏi một câu về thuế, ví dụ "
@@ -47,7 +48,6 @@ DEFINITION_SQL = f"""
     -- tên cột tự đặt không dùng được trong biểu thức ORDER BY → lặp lại biểu thức
     order by {REPLACED_BY_SQL} is not null, can_kiem_hieu_luc, {AUTHORITY_WEIGHT_SQL} desc, d.ngay_ban_hanh desc nulls last
     limit 1"""
-NUMBER_PREFIX = re.compile(r"^\s*(?:\d+(?:\.\d+)*[.)]|[a-zđ][)/.])\s*")
 
 
 async def reply_small_talk(state: dict) -> dict:

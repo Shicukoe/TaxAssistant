@@ -123,7 +123,7 @@ Kiểm 12/10/2026. Có hai mức dùng khác nhau:
 | mof.gov.vn | Cổng Bộ Tài chính | Không có robots.txt (trả về trang web) | Chỉ đặt link |
 | gdt.gov.vn | Công văn Cục Thuế | Bị tường lửa chặn khi gọi bằng script (xem trên) | Đặt link; lấy chữ phải kiểm lại |
 
-**Nguyên tắc:** chữ bot trích luôn lấy từ **bản gốc đã lưu trên đĩa**, không đọc trực tiếp từ trang web lúc trả lời. Vì vậy trang nguồn sập không làm hỏng trích dẫn — chỉ làm hỏng link. Mỗi văn bản nên có **nhiều link**: link chính (vbpl.vn) và link dự phòng (congbao, Cổng Chính phủ). Bảng `documents` hiện chỉ có một cột `source_url` → cần thêm chỗ chứa link dự phòng (đề xuất ở `progress-tracker.md`).
+**Nguyên tắc:** chữ bot trích luôn lấy từ **bản gốc đã lưu trên đĩa**, không đọc trực tiếp từ trang web lúc trả lời. Vì vậy trang nguồn sập không làm hỏng trích dẫn — chỉ làm hỏng link. Mỗi văn bản nên có **nhiều link**: link chính (vbpl.vn) và link dự phòng (congbao, Cổng Chính phủ). Bảng `documents` hiện chỉ có một cột `source_url` → cần thêm chỗ chứa link dự phòng (đề xuất ở `noi-bo/progress-tracker.md`).
 
 ---
 

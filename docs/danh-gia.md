@@ -51,13 +51,25 @@ Công đoạn rủi ro nhất: các công cụ tra cứu luật thương mại d
 
 | | Kiểm | Không đạt thì |
 |---|---|---|
-| a | Mỗi đoạn trích khớp **từng chữ** với đoạn đã lưu (chỉ khác khoảng trắng). Model chép thêm dòng nguồn của đoạn ("[1] Thông tư … — Điều …:") hoặc dòng tên Điều ("Điều 13. Xử phạt …:", kèm nhãn "1." / "a)" ngay sau) vào đầu trích dẫn thì bỏ phần đó trước khi so; phần chữ luật còn lại vẫn phải khớp từng chữ, liền một mạch | Bỏ đoạn trích |
-| b | Đoạn được dẫn phải thuộc các đoạn đã tìm cho câu hỏi; ghi nhầm số đoạn mà chữ khớp đúng một đoạn khác → đổi về đoạn đó | Bỏ trích dẫn |
-| c | **Mọi con số và ngày** trong kết luận phải có trong đoạn trích đã qua kiểm, câu hỏi, mốc thời gian, hoặc lịch do code tính. Trừ số của chỗ dẫn ("khoản 1 Điều 9", số hiệu văn bản) và số thứ tự đầu dòng. Ngày đầy đủ và câu "ngày X là thứ Y" kiểm nguyên ngày | Gắn cờ "con số chưa có căn cứ" (hiện cả khi mở lại hội thoại) |
+| a | Đoạn trích là **chữ gốc của khối theo mã** model ghi, code cắt từ đoạn đã lưu — vẫn kiểm lại khớp từng chữ với đoạn đã lưu trước khi hiện | Bỏ đoạn trích |
+| b | Mã khối phải thuộc danh sách mã đã đưa cho câu hỏi này — grammar JSON schema ép từ đầu (`enum`); code kiểm lại | Bỏ trích dẫn |
+| b2 | Dấu `[n]` trong câu trả lời phải trỏ tới căn cứ có thật (1 ≤ n ≤ số căn cứ) | Bỏ dấu sai |
+| b3 | Câu đầu (`tra_loi`) trả lời thẳng theo ý định (`xac_nhan`: Đúng / Chưa đúng / Chưa đủ căn cứ; `muc_phat`, `dinh_muc`: có con số; `thoi_han`: có ngày hoặc thời hạn) | Chế độ đo: ghi `cau_dau_thang`, chưa chặn |
+| b4 | Có dữ kiện khoảng (`<du_kien>`) mà câu trả lời không dẫn khối khớp khoảng | Chế độ đo |
+| b5 | Model ghi mã khối vào chữ ("theo khoản 1.4.a") | Đổi thành dấu `[n]`; mã chưa có trong căn cứ thì thêm vào. Mã chỉ là một số chỉ nhận khi đứng sau "khoản / điểm / khối / mã / đoạn" |
+| c | **Mọi con số và ngày** trong câu trả lời phải có trong đoạn trích đã qua kiểm, câu hỏi, mốc thời gian, hoặc dữ kiện code tính. So chuỗi, rồi so **theo giá trị** các con số có đơn vị ("8 triệu" = "8.000.000 đồng"; hai đầu của "từ 5 đến 8 triệu"). Căn cứ của một điểm gồm cả câu dẫn của khoản chứa nó và phần đầu Điều (mức phạt thường nằm ở câu dẫn). Trừ dấu `[n]`, số của chỗ dẫn ("khoản 1 Điều 9", số hiệu văn bản), số thứ tự đầu dòng. Ngày đầy đủ và câu "ngày X là thứ Y" kiểm nguyên ngày | Gắn cờ "con số chưa có căn cứ" (hiện cả khi mở lại hội thoại); thứ trong tuần ghi sai cạnh một ngày đủ năm → code sửa |
 | d | Không tìm được đoạn nào | Không gọi model; trả "không có căn cứ" |
 | e | Nhãn hết hiệu lực, bị thay / chấm dứt, công văn, OCR, cách ly lấy theo dữ liệu, không theo lời model | — |
 | f | `llama-server` quá giờ (`LLM_TIMEOUT_SECONDS`) hoặc lỗi | Báo lỗi rõ, không trả câu dở |
 | g | **Mỗi câu kết luận được khoản chứa trích dẫn ủng hộ** — cách AlignScore [AlignScore] với NLI đa ngôn ngữ [mDeBERTa-NLI]: ngữ cảnh cắt đoạn ~350 token, mỗi câu lấy P(entailment) cao nhất trên 3 đoạn gần nhất, dừng sau 60 giây | Chế độ đo (`NLI_WARNINGS_VISIBLE=false`): chấm và lưu điểm, chưa hiện cảnh báo — điểm câu đúng và câu sai đối tượng còn chồng nhau, chưa có ngưỡng |
+
+**Ba tầng, cô lập lỗi:** mỗi phép kiểm ghi một dòng cùng dạng vào `guardrail_checks` — tầng, tên, đạt hay không, hành động đã làm, chi tiết. Tầng 1 *hành vi theo ý định* (có căn cứ, b3, b4); tầng 2 *ngữ nghĩa* (g); tầng 3 *trường hợp biên* (a, b, b2, b5, c). Bộ đo đếm số câu không đạt theo từng phép kiểm (`guardrail_khong_dat`, dạng `tầng:tên`) → biết lỗi nằm ở tầng nào, sửa đúng bước đó. Quy tắc sửa: lỗi lặp lại ở nhiều câu thì sửa bằng một quy tắc đúng với mọi văn bản (cấu trúc luật, giá trị, đơn vị), không viết quy tắc chỉ khớp một câu hỏi.
+
+### Bài đo cả luồng
+
+`python -m app.answer.measure_answers [--out file.json]` — chạy đủ luồng trả lời (model, guardrail thật, không ghi database) trên bộ câu của mục 3. Chỉ số: câu có ít nhất một trích dẫn đạt, câu dẫn đúng văn bản cần có, trích dẫn bị bỏ, link căn cứ trỏ sai văn bản (phải bằng 0), thời gian trung bình / chậm nhất, câu lỗi. Đổi prompt, model, cách đưa ngữ cảnh → chạy lại, so với số đo hiện tại (quy tắc bất biến số 10). File `--out` để ngoài repo.
+
+**Model trên CPU không cho cùng chữ giữa hai lần chạy**, dù seed cố định và prompt giống hệt: LFM3-1.7B, cùng code, hai lần đo → 2/22 kết luận giống từng chữ; câu có trích dẫn đạt 12 rồi 13. Vì vậy so **chỉ số**, không so từng chữ; chênh 1 câu trên bộ 22 câu là nhiễu. Thay đổi chỉ chuyển code thì kiểm bằng số token đưa vào model (phải giống hệt từng câu) cộng chỉ số nằm trong khoảng nhiễu.
 
 ### Phân loại lỗi khi câu trả lời sai
 
@@ -72,7 +84,7 @@ So từng bước với nhãn theo thứ tự, ghi vào **loại đầu tiên** 
 
 ### Thông số lấy mẫu
 
-Temperature 0,4, top_p 0,8, top_k 20, seed cố định, không phạt lặp, giới hạn `max_tokens`. Căn cứ: hỏi đáp trên tài liệu với 35 model mở, T=0 chỉ chính xác hơn ~2 điểm % nhưng lặp vô tận nhiều hơn hẳn; "a moderate temperature (T=0.4 or T=0.7) often provides the best balance" [Roig]. `top_p`/`top_k` theo model card Qwen3.5 (không suy luận). Không dùng `presence_penalty`: phạt lặp có thể đổi chữ trong đoạn trích. Phân loại dùng T=0. Còn phải đo T = 0 / 0,4 / 0,7 trên tập kiểm định.
+Theo model (`config.SAMPLING_BY_MODEL`, chọn theo `LLM_MODEL`): Qwen3.5 temperature 0,4, top_p 0,8, top_k 20; LFM3-1.7B temperature 0,1, top_p 1,0, top_k 50 (hướng dẫn của Liquid AI). Seed cố định, không phạt lặp, giới hạn `max_tokens`. Căn cứ cho Qwen: hỏi đáp trên tài liệu với 35 model mở, T=0 chỉ chính xác hơn ~2 điểm % nhưng lặp vô tận nhiều hơn hẳn; "a moderate temperature (T=0.4 or T=0.7) often provides the best balance" [Roig]. `top_p`/`top_k` theo model card Qwen3.5 (không suy luận). Không dùng `presence_penalty`: phạt lặp có thể đổi chữ trong đoạn trích. Phân loại dùng T=0. Còn phải đo T = 0 / 0,4 / 0,7 trên tập kiểm định.
 
 ### Bài đo ngoại tuyến
 
@@ -96,6 +108,7 @@ Temperature 0,4, top_p 0,8, top_k 20, seed cố định, không phạt lặp, gi
 | Quan hệ thay thế đọc từ chữ, so với ngày hết hiệu lực của cổng | Khớp ngày 108/113 (96%) |
 | Kéo Điều dẫn chiếu (mẫu 300 đoạn) | Tìm được Điều đích 98% |
 | Tìm kiếm, 22 câu (recall@5 / MRR@10 / recall@20) | Từ khoá 0,364 / 0,297 / 0,455 · theo nghĩa 0,909 / 0,786 / 0,909 · **kết hợp 0,909 / 0,683 / 0,909** |
+| Cả luồng, 22 câu, LFM3-1.7B, CPU 4 luồng (`measure_answers`) | Có trích dẫn đạt 12–13/22 · dẫn đúng văn bản 11–12/22 · link căn cứ sai 0 · trung bình 35 giây, chậm nhất 52 giây khi chạy một mình |
 | Guardrail g, ONNX float32 so với PyTorch (51 cặp thật) | Lệch 0,0000; int8 đổi kết quả 17–35/51 cặp → không dùng |
 | Guardrail g, câu đúng so với câu sai đối tượng | 0,806 so với 0,780 — chồng nhau, chưa đặt được ngưỡng |
 | Tốc độ CPU 4 luồng (laptop, llama-bench) | Qwen3.5-4B đọc 46 / viết 5,7 token/giây · Qwen3.5-2B 127 / 16 |

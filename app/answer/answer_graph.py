@@ -1,4 +1,4 @@
-"""Nối các bước của luồng trả lời bằng LangGraph (docs/architecture.md, mục Model AI).
+"""Nối các bước của luồng trả lời bằng LangGraph (docs/thanh-phan/luong-tra-loi.md).
 
 hiểu câu hỏi → tách câu nhiều ý → tìm Điều → kéo Điều được dẫn chiếu (và khoản chấm dứt khoản thu) → thời hạn rơi
 vào ngày nghỉ → viết trả lời → kiểm trích dẫn → kiểm câu kết luận có được căn cứ ủng hộ → lưu.
@@ -17,14 +17,13 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import RetryPolicy
 
 from app import config
-from app.answer.add_deadline_rule import add_deadline_rule
 from app.answer.add_referenced_articles import add_referenced_articles
 from app.answer.answer_simple_questions import look_up_definition, reply_small_talk
-from app.answer.check_citations import check_citations
+from app.answer.check_answer import check_citations
 from app.answer.check_claim_support import check_claim_support
+from app.answer.compute_facts import add_deadline_rule
+from app.answer.frame_question import CONCEPT, SMALL_TALK, split_question, understand_question
 from app.answer.search_articles import search_articles
-from app.answer.split_question import split_question
-from app.answer.understand_question import CONCEPT, SMALL_TALK, understand_question
 from app.answer.write_answer import write_answer
 
 
@@ -40,12 +39,16 @@ class AnswerState(TypedDict, total=False):
     concept_term: str | None  # thuật ngữ đã bỏ dấu của câu hỏi khái niệm ("thue")
     label_source: str
     search_text: str
-    search_parts: list[str]  # câu nhiều ý → các câu tìm kiếm (split_question); một ý → [search_text]
+    search_parts: list[str]  # câu nhiều ý → các câu tìm kiếm (frame_question.split_question); một ý → [search_text]
     # tìm, viết, kiểm
     articles: list[dict]
     ceased_sources: list[dict]  # chỗ tuyên bố chấm dứt khoản thu của các ứng viên (search_articles)
-    calendar_notes: list[dict]  # thời hạn rơi vào ngày nghỉ (add_deadline_rule): ngày, ngày lùi, ghi chú
+    calendar_notes: list[dict]  # thời hạn rơi vào ngày nghỉ (compute_facts.add_deadline_rule): ngày, ngày lùi, ghi chú
     search_warning: str | None  # tìm theo nghĩa lỗi (server embedding tắt) → chỉ còn từ khoá
+    answer_intent: str  # ý định của câu hỏi (answer_policies) — chọn hướng dẫn câu đầu, phép kiểm câu đầu
+    passage_units: dict  # mã khối → [số đoạn, đầu, cuối] (write_answer) — check_answer chèn nguyên văn theo bảng này
+    range_facts: list[dict]  # dữ kiện khoảng code tính (compute_facts.match_ranges)
+    guardrail_checks: list[dict]  # mỗi phép kiểm một dòng: tầng, tên, đạt, hành động, chi tiết (check_answer)
     draft: dict
     citations: list[dict]
     unverified_numbers: list[str]
@@ -111,7 +114,12 @@ def route_after_definition(state: AnswerState) -> str:
     return "check_citations" if state.get("articles") else "search_articles"
 
 
-def build_answer_graph(checkpointer):
+async def skip_saving(state: AnswerState) -> dict:
+    """Node cuối khi đo (measure_answers): không ghi database — bộ đo không được lẫn vào lịch sử hỏi đáp thật."""
+    return {"question_id": None, "answer_id": None}
+
+
+def build_answer_graph(checkpointer, save_answers: bool = True):
     retry = RetryPolicy(max_attempts=3, retry_on=is_connection_error)
     model_timeout = config.LLM_TIMEOUT_SECONDS + 10
     builder = StateGraph(AnswerState)
@@ -126,7 +134,7 @@ def build_answer_graph(checkpointer):
     builder.add_node("check_citations", check_citations, retry_policy=retry, timeout=30)
     # nạp model NLI lần đầu mất vài giây trên CPU
     builder.add_node("check_claim_support", check_claim_support, retry_policy=retry, timeout=120)
-    builder.add_node("save_answer", save_answer, retry_policy=retry, timeout=30)
+    builder.add_node("save_answer", save_answer if save_answers else skip_saving, retry_policy=retry, timeout=30)
     builder.add_edge(START, "understand_question")
     builder.add_conditional_edges("understand_question", route_after_understanding,
                                   ["reply_small_talk", "look_up_definition", "split_question"])

@@ -1,0 +1,77 @@
+# Ứng dụng web (`app/web/`)
+
+FastAPI + uvicorn, HTML render bằng Jinja2 từ server, JS thuần chỉ ở chỗ cần tương tác. Không bước build, không framework frontend. Giao diện (bố cục, màu, thành phần): `../ui-context.md`.
+
+## Ranh giới
+
+- Route chỉ nhận yêu cầu, kiểm đầu vào, gọi xuống `app/answer/` hoặc các file đọc / ghi của `app/web/`, rồi render. Route không gọi model, không viết SQL.
+- Mỗi lúc chỉ trả lời một câu hỏi (`asyncio.Lock`): `llama-server` chạy một slot, checkpointer dùng một kết nối.
+- Server nghe `127.0.0.1`; máy khác vào qua `tailscale serve` (HTTPS). Không mở cổng ra internet.
+
+## Các file
+
+| File | Việc |
+|---|---|
+| `server.py` | Route, middleware đăng nhập + CSRF, header bảo mật; dựng đồ thị trả lời và nạp model NLI lúc khởi động |
+| `authenticate_users.py` | Mật khẩu (Argon2id), phiên, khoá sau nhiều lần sai |
+| `send_email_codes.py` | Mã OTP qua email (đăng ký, quên mật khẩu); hàm gửi email dùng chung (cả email báo lỗi pipeline) |
+| `manage_conversations.py` | Nhận chủ cuộc hội thoại, ẩn, lưu đánh giá |
+| `read_library.py` | Dữ liệu trang Tra cứu và trang văn bản (địa chỉ Điều / khoản / điểm), các lượt đã lưu, danh sách hội thoại; tìm lại văn bản theo số hiệu |
+| `read_performance.py` | Dữ liệu trang Hiệu năng: số câu, thời gian, tốc độ model, bộ nhớ GPU, lần cập nhật dữ liệu gần nhất |
+| `manage_users.py` | Lệnh quản trị tài khoản trên máy chủ (không có trang web) |
+| `templates/`, `static/` | Jinja2 (tự thoát HTML), CSS, JS (`hoi.js` — trang Hỏi đáp; `theme.js` — sáng / tối) |
+
+## Đường dẫn
+
+| Đường dẫn | Việc |
+|---|---|
+| `GET /dang-nhap`, `POST /dang-nhap`, `POST /dang-xuat` | Đăng nhập, đăng xuất |
+| `GET/POST /dang-ky`, `POST /dang-ky/xac-nhan` | Đăng ký: nhập email → mã OTP + mật khẩu |
+| `GET/POST /quen-mat-khau`, `POST /quen-mat-khau/xac-nhan` | Đặt lại mật khẩu bằng mã OTP |
+| `GET /hoi` | Trang Hỏi đáp: các lượt của cuộc hội thoại đang mở (`?hoi_thoai=` chọn cuộc khác) |
+| `POST /hoi/moi`, `POST /hoi/an` | Cuộc hội thoại mới; ẩn một cuộc |
+| `POST /api/hoi` | Hỏi — trả NDJSON từng dòng (dưới đây) |
+| `POST /api/danh-gia` | Chấm Đúng / Sai / Chưa đủ + ghi chú |
+| `GET /tra-cuu` | Danh sách văn bản theo thứ bậc; tìm theo số hiệu / tên; lọc còn hiệu lực |
+| `GET /van-ban/{mã}` | Trang văn bản; mã không còn (văn bản đã nạp lại) mà có `?so_hieu=` → chuyển sang văn bản cùng số hiệu |
+| `GET /ban-goc/{mã}` | Tải file gốc |
+| `GET /hieu-nang` | Trang Hiệu năng |
+
+Công khai (không cần phiên) chỉ các đường dẫn tài khoản trong `PUBLIC_PATHS` và `/static/`.
+
+## `POST /api/hoi`
+
+Gửi `{"cau_hoi": "…"}` kèm header `X-CSRF-Token`. Trả về `application/x-ndjson`, mỗi dòng một JSON:
+
+| Dòng | Khi nào |
+|---|---|
+| `{"buoc": "<node>", "ten": "<tên bước>", "ms": 1234, "debug": {…}}` | Xong một bước; `debug` chỉ cho tài khoản quản trị |
+| `{"viet_them": "…"}` / `{"dang_viet": "…"}` | Câu trả lời đang viết — phần chữ mới thêm / cả bản (chưa kiểm căn cứ) |
+| `{"loi": "…"}` | Câu hỏi trống, model chưa chạy, lỗi khi trả lời |
+| `{"ket_qua": {…}, "giay": 12.3}` | Bản đã kiểm — dạng của `present_answer.answer_view` |
+
+`ket_qua`: `moc`, `ngu_canh` (ô mang từ câu trước), `co_can_cu`, `ket_luan` (có dấu `[n]`), `con_so_chua_can_cu`, `can_cu` (mỗi căn cứ: `trang_thai`, `vi_tri`, `loai`, `so_hieu`, `tieu_de`, `trich_dan`, `cau_dan`, `link`, nhãn hiệu lực), `so_trich_dan_bi_bo`, `answer_id`, `danh_gia`. Trang Hỏi đáp dựng lượt đã lưu bằng đúng dạng này (`present_answer.turn_view`).
+
+## Bảo mật
+
+- **Mật khẩu** 12–128 ký tự, Argon2id, băm lại khi thông số đổi. Sai 5 lần trong 15 phút với một email → khoá email đó 15 phút; email không có tài khoản vẫn chạy băm giả (thời gian như nhau).
+- **Phiên:** mã 256 bit, database chỉ giữ SHA-256; mới mỗi lần đăng nhập; hết hạn sau 7 ngày không dùng, tối đa 30 ngày; đăng xuất / đặt lại mật khẩu xoá phiên trên server. Cookie `__Host-phien; Secure; HttpOnly; SameSite=Lax; Path=/`.
+- **CSRF:** `Sec-Fetch-Site` phải là `same-origin` / `none`, không có thì `Origin` phải bằng `WEB_PUBLIC_ORIGIN`; thêm mã CSRF theo phiên ở mọi form và `fetch`.
+- **OTP:** 6 số, 10 phút, dùng một lần, sai 5 lần huỷ; mỗi email cách nhau ≥ 60 giây, ≤ 5 mã/giờ; cả app ≤ 30 email/giờ; mọi trường hợp trả cùng một câu (không lộ email có tài khoản hay không).
+- **Header:** CSP `default-src 'self'` (không script / style nội tuyến; dữ liệu cho JS đi qua `<script type="application/json">`), `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy: same-origin`.
+- **Dữ liệu theo người:** mọi câu SQL đọc / ghi hội thoại, câu trả lời, đánh giá có điều kiện chủ sở hữu trong `where`. Nút xoá chỉ ẩn; xoá hẳn bằng `manage_users.py`.
+- Chữ luật, câu hỏi và câu trả lời chèn vào trang bằng `textContent` / Jinja2 tự thoát — không bao giờ `innerHTML` hay `|safe`.
+
+## Quản trị tài khoản
+
+```
+python -m app.web.manage_users                                  danh sách tài khoản
+python -m app.web.manage_users --quan-tri <email> bat|tat       quyền quản trị (khung debug, email báo lỗi pipeline)
+python -m app.web.manage_users --huan-luyen <email> bat|tat     cho phép dùng câu hỏi để fine-tune / đánh giá
+python -m app.web.manage_users --khoa <email> bat|tat           khoá tài khoản (huỷ mọi phiên) / mở khoá
+python -m app.web.manage_users --xoa-hoi-thoai <thread_id>      xoá hẳn một cuộc hội thoại
+```
+
+## Chạy trên Windows
+
+psycopg async không chạy với `ProactorEventLoop` mặc định của Windows, và uvicorn tự chọn loop đó → `server.py` chạy `uvicorn.Server(config).serve()` trong `asyncio.run(..., loop_factory=SelectorEventLoop)`. Chạy: `bash scripts/run_web_demo.sh`.

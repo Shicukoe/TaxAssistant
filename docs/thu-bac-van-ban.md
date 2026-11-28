@@ -133,7 +133,7 @@ Nghị định 78/2025 Điều 63:
 
 ---
 
-## 8. Áp dụng vào bot — đề xuất chờ duyệt (`progress-tracker.md`)
+## 8. Áp dụng vào bot — đề xuất chờ duyệt (`noi-bo/progress-tracker.md`)
 
 1. **Thứ tự xếp căn cứ** khi trả lời:
    1. Lọc theo mốc thời gian: chỉ văn bản có hiệu lực tại mốc (hoặc gắn nhãn hết hiệu lực).

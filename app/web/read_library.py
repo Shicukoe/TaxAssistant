@@ -1,6 +1,6 @@
 """Đọc dữ liệu cho trang Tra cứu (docs/ui-context.md, màn hình Tra cứu). Chỉ đọc, không ghi.
 
-Nhãn hiệu lực dùng chung biểu thức với tìm kiếm (search_articles.NEEDS_VALIDITY_CHECK_SQL) — hai nơi không lệch nhau.
+Nhãn hiệu lực dùng chung biểu thức với tìm kiếm (load_articles.NEEDS_VALIDITY_CHECK_SQL) — hai nơi không lệch nhau.
 """
 
 import json
@@ -11,8 +11,8 @@ import psycopg
 from psycopg.rows import dict_row
 
 from app import config
-from app.answer.search_articles import (
-    NEEDS_VALIDITY_CHECK_SQL, REPLACED_BY_SQL, YEAR_ONLY_END_SQL, expiry_note, provision_label,
+from app.answer.load_articles import (
+    NEEDS_VALIDITY_CHECK_SQL, REPLACED_BY_SQL, YEAR_ONLY_END_SQL, expiry_note, provision_anchor, provision_label,
 )
 from app.ingest import read_attachments
 
@@ -112,23 +112,57 @@ async def load_document(document_id: str) -> dict | None:
             from chunks ch join provisions p on p.id = ch.dieu_provision_id
             where ch.document_id = %(id)s order by p.ordinal""", params)).fetchall()
         positions = await (await conn.execute("""
-            select cp.chunk_id, cp.char_start, cp.level, cp.so from chunk_positions cp
+            select cp.chunk_id, cp.char_start, cp.char_end, cp.level, cp.so from chunk_positions cp
             join chunks ch on ch.id = cp.chunk_id
             where ch.document_id = %(id)s and cp.level in ('khoan', 'diem')""", params)).fetchall()
-    starts = {(p["chunk_id"], p["char_start"]): p for p in positions}
     document["phan"] = []
     if document["text_origin"] == "native":  # chữ OCR không hiện như chữ thật (quy tắc bất biến số 2)
         for section in sections:
+            label = provision_label(section["level"], section["so"])
+            anchors = clause_anchors([p for p in positions if p["chunk_id"] == section["chunk_id"]], label)
             lines, offset = [], 0
             for text in section["text"].split("\n"):
-                part = starts.get((section["chunk_id"], offset))
-                lines.append({"text": text, "cap": part["level"] if part else None,
-                              "neo": f"k-{section['chunk_id']}-{offset}" if part else None})
+                part = anchors.get(offset)
+                lines.append({"text": text, "cap": part[0] if part else None, "neo": part[1] if part else None})
                 offset += len(text) + 1
-            document["phan"].append({"neo": f"d-{section['chunk_id']}", "nhan": provision_label(section["level"], section["so"]),
-                                     "ten": section["ten"], "dong": lines})
+            document["phan"].append({"neo": provision_anchor(label), "nhan": label, "ten": section["ten"], "dong": lines})
     document["co_ban_goc"] = original_file(document) is not None
     return document
+
+
+async def find_document_by_number(number: str) -> str | None:
+    """Mã hiện tại của văn bản có số hiệu này — cho link căn cứ cũ trỏ tới mã văn bản đã bị thay khi nạp lại.
+    Trùng số hiệu (hiếm) → văn bản ban hành gần nhất."""
+    async with await psycopg.AsyncConnection.connect(config.DATABASE_CONNECTION) as conn:
+        row = await (await conn.execute(
+            "select id::text from documents where so_hieu = %s order by ngay_ban_hanh desc nulls last limit 1",
+            (number,))).fetchone()
+    return row[0] if row else None
+
+
+def clause_anchors(positions: list[dict], section_label: str) -> dict[int, tuple[str, str]]:
+    """Vị trí đầu dòng → (cấp, địa chỉ) của từng khoản / điểm trong một Điều. Nhãn dựng giống nhãn vị trí của trích
+    dẫn (load_articles.position_label): điểm kèm khoản chứa nó — 'điểm a khoản 4 Điều 13'."""
+    clauses = [p for p in positions if p["level"] == "khoan"]
+    anchors = {}
+    for part in positions:
+        label = f"khoản {part['so']} {section_label}"
+        if part["level"] == "diem":
+            parent = next((k for k in clauses if k["char_start"] <= part["char_start"] < k["char_end"]), None)
+            label = f"điểm {part['so']} " + (f"khoản {parent['so']} " if parent else "") + section_label
+        anchors[part["char_start"]] = (part["level"], provision_anchor(label))
+    return anchors
+
+
+def self_check() -> None:
+    positions = [{"level": "khoan", "so": "4", "char_start": 100, "char_end": 300},
+                 {"level": "diem", "so": "a", "char_start": 150, "char_end": 200},
+                 {"level": "diem", "so": "b", "char_start": 400, "char_end": 450}]
+    anchors = clause_anchors(positions, "Điều 13")
+    assert anchors[100] == ("khoan", "khoan-4-dieu-13")
+    assert anchors[150] == ("diem", "diem-a-khoan-4-dieu-13"), "điểm kèm khoản chứa nó, như nhãn của trích dẫn"
+    assert anchors[400] == ("diem", "diem-b-dieu-13"), "điểm nằm thẳng trong Điều"
+    print("PASS")
 
 
 def original_file(document: dict) -> Path | None:
@@ -165,3 +199,7 @@ async def list_threads(user_id: int) -> list[dict]:
             from conversations c join questions q on q.thread_id = c.thread_id
             where c.user_id = %s and c.hidden_at is null
             group by c.thread_id order by max(q.asked_at) desc limit {THREAD_LIST_LIMIT}""", (user_id,))).fetchall()
+
+
+if __name__ == "__main__":
+    self_check()

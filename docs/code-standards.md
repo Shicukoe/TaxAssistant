@@ -23,9 +23,10 @@
 - Dữ liệu có cấu trúc dùng `@dataclass`, không dùng dict tự do giữa các hàm.
 - Đường dẫn dùng `pathlib.Path`, không ghép chuỗi.
 - Mọi cấu hình lấy từ `app/config.py`. Không gọi `os.getenv` ở chỗ khác. Biến bắt buộc dùng `config.require_env(...)` để báo lỗi kèm cách sửa.
-- Dòng tối đa 120 ký tự (code hiện viết theo mức này; `[tool.ruff]` trong `pyproject.toml` còn ghi 100 — câu hỏi mở).
+- Dòng tối đa 120 ký tự (`[tool.ruff]` trong `pyproject.toml`).
+- **Biểu thức đọc chữ** (ngày, con số, khoảng, dẫn chiếu, nhãn khoản, bỏ dấu) chỉ viết trong `app/answer/read_legal_expressions.py`; câu SQL đọc chữ luật dùng chung chỉ trong `app/answer/load_articles.py`; cách hiện câu trả lời chỉ trong `app/answer/present_answer.py`. Cần biểu thức mới thì thêm vào đó, kèm một dòng trong bài tự kiểm.
 - Chú thích và docstring viết **tiếng Việt**, giải thích *vì sao*, không lặp lại code. Module mở đầu bằng docstring nói nó làm gì và cách chạy.
-- Chú thích mô tả **cách hoạt động và lý do kỹ thuật**, khách quan — không ghi nhật ký: không ngày tháng, không "người dùng chốt", không "gặp lỗi khi…", không "tạm, chưa đo" (việc còn mở ghi ở `progress-tracker.md`). Số đo làm căn cứ cho một lựa chọn thì ghi ngắn kèm nơi có chi tiết (`docs/danh-gia.md`). Lịch sử thay đổi nằm trong git.
+- Chú thích mô tả **cách hoạt động và lý do kỹ thuật**, khách quan — không ghi nhật ký: không ngày tháng, không "người dùng chốt", không "gặp lỗi khi…", không "tạm, chưa đo" (việc còn mở ghi ở `noi-bo/progress-tracker.md`). Số đo làm căn cứ cho một lựa chọn thì ghi ngắn kèm nơi có chi tiết (`docs/danh-gia.md`). Lịch sử thay đổi nằm trong git.
 - Chạy trên Windows console: đặt `PYTHONIOENCODING=utf-8` khi in tiếng Việt.
 
 ## Database
@@ -58,7 +59,7 @@
 - Node không ghi database giữa chừng; chỉ node cuối ghi `questions`/`answers`. Lý do: `interrupt` và thử lại chạy lại node từ đầu — tác dụng phụ trước đó sẽ bị lặp.
 - State chỉ chứa thứ cần cho các bước sau (ô hiểu câu hỏi, id các đoạn tìm được, bản nháp, kết quả guardrail) — không nhét cả văn bản luật vào state. **Ngoại lệ:** usage của mỗi lời gọi model mang theo `request` (đúng body gửi `llama-server`) và `output` (chữ model trả) để node cuối ghi `model_calls` — node không được ghi database giữa chừng, nên đây là đường duy nhất giữ được đúng ngữ cảnh model đã nhận. Debug không hiện hai ô này.
 - `RetryPolicy` chỉ cho lỗi kết nối (`llama-server`, Postgres), không thử lại khi model trả lời kém.
-- **Mọi lời gọi model gửi rõ thông số lấy mẫu** — không dựa vào mặc định của server. Viết câu trả lời: `config.LLM_ANSWER_TEMPERATURE` (0.4) + `LLM_TOP_P`, `LLM_TOP_K`, `LLM_SEED`, `LLM_ANSWER_MAX_TOKENS`; phân loại: `config.LLM_CLASSIFY_TEMPERATURE` (0). Không bật phạt lặp (`presence_penalty`, `repeat_penalty`) — làm sai chữ trong đoạn trích. Lý do và nguồn: `danh-gia.md`.
+- **Mọi lời gọi model gửi rõ thông số lấy mẫu** — không dựa vào mặc định của server. Viết câu trả lời: `config.LLM_ANSWER_TEMPERATURE` + `LLM_TOP_P`, `LLM_TOP_K` (chọn theo model trong `config.SAMPLING_BY_MODEL`, `.env` ghi đè được), `LLM_SEED`, `LLM_ANSWER_MAX_TOKENS`; phân loại: `config.LLM_CLASSIFY_TEMPERATURE` (0). Không bật phạt lặp (`presence_penalty`, `repeat_penalty`) — làm sai chữ trong đoạn trích. Lý do và nguồn: `danh-gia.md`.
 - **Async trên Windows:** psycopg async không chạy với `ProactorEventLoop` mặc định của Windows (tài liệu psycopg) → chạy bằng `asyncio.run(..., loop_factory=asyncio.SelectorEventLoop)`.
 - Gọi `llama-server` bằng `httpx.AsyncClient` (async, có timeout); usage của từng lời gọi giữ trong state, bước cuối mới ghi `usage_log`.
 - **uvicorn trên Windows tự chọn `ProactorEventLoop`** (mã nguồn uvicorn 0.54, `loops/asyncio.py`) → không chạy `uvicorn` bằng dòng lệnh; chạy `uvicorn.Server(config).serve()` trong `asyncio.run(..., loop_factory=SelectorEventLoop)` (`app/web/server.py`).
@@ -77,8 +78,8 @@
 
 - Tiếng Việt đơn giản, câu ngắn, đọc một lần hiểu ngay.
 - Không dùng mã kiểu M1, DEC-049, ADR-0003. Gọi tên sự vật: "bước Tìm kiếm", "quy tắc trích dẫn".
-- **Tả hiện trạng**, không kể quá trình thay đổi; không rải ngày "chốt …" trong bài. Ngày quyết định chỉ ở bảng Quyết định của `progress-tracker.md`; số đo mới nhất ở `danh-gia.md` (Số đo hiện tại).
-- Điều chưa kiểm chứng ghi rõ **chưa kiểm**. Đề xuất chưa duyệt chỉ nằm ở `progress-tracker.md`.
+- **Tả hiện trạng**, không kể quá trình thay đổi; không rải ngày "chốt …" trong bài. Ngày quyết định chỉ ở bảng Quyết định của `noi-bo/progress-tracker.md`; số đo mới nhất ở `danh-gia.md` (Số đo hiện tại).
+- Điều chưa kiểm chứng ghi rõ **chưa kiểm**. Đề xuất chưa duyệt chỉ nằm ở `noi-bo/progress-tracker.md`.
 
 ## Tổ chức file
 

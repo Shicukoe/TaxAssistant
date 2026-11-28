@@ -4,8 +4,8 @@ Viết cho AI lập trình (Claude Code hoặc tương tự). Đây là quy tắ
 
 ## Cách làm
 
-- Làm theo mục "Tiếp theo" của `progress-tracker.md`, từng việc một; việc nào có điều kiện "xong khi" thì chưa đạt chưa sang việc sau.
-- **Người dùng quyết định, AI đề xuất.** Lựa chọn chưa được chốt nằm ở mục "Đề xuất chờ duyệt" của `progress-tracker.md`, kèm ưu nhược điểm và một khuyến nghị. Người dùng đồng ý thì ghi vào tài liệu tương ứng như hiện trạng, thêm một dòng vào bảng Quyết định.
+- Làm theo mục "Tiếp theo" của `noi-bo/progress-tracker.md`, từng việc một; việc nào có điều kiện "xong khi" thì chưa đạt chưa sang việc sau.
+- **Người dùng quyết định, AI đề xuất.** Lựa chọn chưa được chốt nằm ở mục "Đề xuất chờ duyệt" của `noi-bo/progress-tracker.md`, kèm ưu nhược điểm và một khuyến nghị. Người dùng đồng ý thì ghi vào tài liệu tương ứng như hiện trạng, thêm một dòng vào bảng Quyết định.
 - **Tài liệu tả hiện trạng**, không kể lại quá trình thay đổi (lịch sử nằm trong git). Chỉ ghi lý do khi thiếu nó người đọc sẽ làm sai.
 - Làm đúng thứ tài liệu mô tả. Không tự nghĩ ra hành vi sản phẩm.
 
@@ -27,7 +27,7 @@ Nếu không kiểm chứng được trọn vẹn một cách nhanh chóng → v
 
 ## Khi thiếu hoặc mơ hồ yêu cầu
 
-- Không đoán. Ghi câu hỏi vào mục "Câu hỏi còn mở" trong `progress-tracker.md` và hỏi người dùng.
+- Không đoán. Ghi câu hỏi vào mục "Câu hỏi còn mở" trong `noi-bo/progress-tracker.md` và hỏi người dùng.
 - **Sự thật pháp lý không bao giờ được bịa:** số điều, mức phạt, ngưỡng, ngày hiệu lực, tên văn bản. Chưa đối chiếu với văn bản gốc thì ghi **chưa kiểm**.
 - Tương tự với API, URL, giấy phép, giá dịch vụ: chưa kiểm thì ghi **chưa kiểm**, có nguồn thì dẫn nguồn.
 
@@ -56,7 +56,12 @@ Code thay đổi điều nào thì sửa file tương ứng trong cùng lần l�
 | Thay đổi | Sửa file |
 |---|---|
 | Phạm vi, tính năng, luồng sử dụng | `project-overview.md` |
-| Công nghệ, thư mục, lưu trữ, quy tắc bất biến, chi phí | `architecture.md` |
+| Công nghệ, thành phần, đường đi của câu hỏi / dữ liệu, quy tắc bất biến | `architecture.md` |
+| Bước, state, ngữ cảnh, schema của luồng trả lời | `thanh-phan/luong-tra-loi.md` |
+| Nguồn, file, mô hình văn bản của phần dữ liệu luật | `thanh-phan/du-lieu-luat.md` |
+| Đường dẫn, API, bảo mật của web | `thanh-phan/ung-dung-web.md` |
+| Bảng, migration | `thanh-phan/co-so-du-lieu.md` |
+| Dịch vụ Docker, biến môi trường, script | `thanh-phan/trien-khai.md` |
 | Quy ước viết code | `code-standards.md` |
 | Giao diện | `ui-context.md` |
 | Phát hiện mới về nguồn dữ liệu, số liệu đo | `nguon-du-lieu.md` |
@@ -65,7 +70,7 @@ Code thay đổi điều nào thì sửa file tương ứng trong cùng lần l�
 | Thêm, đổi công đoạn, bài kiểm hoặc lịch của pipeline | `pipeline-du-lieu.md` |
 | Từ chuyên môn mới | `thuat-ngu.md` |
 | Lệnh chạy, cấu trúc thư mục | `README.md` |
-| Tiến độ, câu hỏi mở | `progress-tracker.md` |
+| Tiến độ, câu hỏi mở | `noi-bo/progress-tracker.md` |
 
 ## Trước khi sang việc tiếp theo
 
@@ -73,5 +78,5 @@ Code thay đổi điều nào thì sửa file tương ứng trong cùng lần l�
 2. Mọi module đã sửa: `python -m app.<module> --check` in `PASS`.
 3. Nếu đụng database: `python -m app.db.check_database` in `PASS`.
 4. Không quy tắc bất biến nào trong `architecture.md` bị phá.
-5. `progress-tracker.md` đã cập nhật.
+5. `noi-bo/progress-tracker.md` đã cập nhật.
 6. Báo người dùng danh sách file đã đổi để họ tự commit.
