@@ -51,7 +51,7 @@ Công đoạn rủi ro nhất: các công cụ tra cứu luật thương mại d
 
 | | Kiểm | Không đạt thì |
 |---|---|---|
-| a | Mỗi đoạn trích khớp **từng chữ** với đoạn đã lưu (chỉ khác khoảng trắng) | Bỏ đoạn trích |
+| a | Mỗi đoạn trích khớp **từng chữ** với đoạn đã lưu (chỉ khác khoảng trắng). Model chép thêm dòng nguồn của đoạn ("[1] Thông tư … — Điều …:") hoặc dòng tên Điều ("Điều 13. Xử phạt …:", kèm nhãn "1." / "a)" ngay sau) vào đầu trích dẫn thì bỏ phần đó trước khi so; phần chữ luật còn lại vẫn phải khớp từng chữ, liền một mạch | Bỏ đoạn trích |
 | b | Đoạn được dẫn phải thuộc các đoạn đã tìm cho câu hỏi; ghi nhầm số đoạn mà chữ khớp đúng một đoạn khác → đổi về đoạn đó | Bỏ trích dẫn |
 | c | **Mọi con số và ngày** trong kết luận phải có trong đoạn trích đã qua kiểm, câu hỏi, mốc thời gian, hoặc lịch do code tính. Trừ số của chỗ dẫn ("khoản 1 Điều 9", số hiệu văn bản) và số thứ tự đầu dòng. Ngày đầy đủ và câu "ngày X là thứ Y" kiểm nguyên ngày | Gắn cờ "con số chưa có căn cứ" (hiện cả khi mở lại hội thoại) |
 | d | Không tìm được đoạn nào | Không gọi model; trả "không có căn cứ" |
@@ -101,6 +101,8 @@ Temperature 0,4, top_p 0,8, top_k 20, seed cố định, không phạt lặp, gi
 | Tốc độ CPU 4 luồng (laptop, llama-bench) | Qwen3.5-4B đọc 46 / viết 5,7 token/giây · Qwen3.5-2B 127 / 16 |
 | Một câu trên CPU 4 luồng, 4B (gửi lại request thật) | 2.128 token ngữ cảnh + 584 token viết: 130 giây · 6.397 + 1.938: 487 giây |
 | RAM trên CPU | `llm` 4B (ngữ cảnh 16K) 4,5 GB · NLI 1,3 GB, đỉnh 2,0 GB · embedding 0,75 GB |
+| Đoán trước trên CPU, Qwen3.5-4B (3 request thật) | `ngram-simple`: viết +29% ở câu chép nguyên văn nhiều, −8 đến −11% ở câu khác, +0,5 GB RAM · `draft-mtp` (lớp MTP tự xuất, 804 MB): viết +15 đến +52%, đoán trúng ~75%, RAM đỉnh 5,9 GB |
+| LFM3-1.7B so với Qwen3.5-4B, CPU 4 luồng, cùng 3 request | Nhanh hơn 2–3,7 lần (31–133 giây so với 59–487 giây), RAM 2,05 GB so với 4,5 GB; nhưng trích nguyên văn 1/6 so với 10/14 (chép cả dòng tiêu đề đoạn vào trích dẫn, tóm tắt thay vì trích), `co_can_cu` mâu thuẫn với kết luận; bật suy luận thì hết 4.000 token chưa ra câu trả lời |
 
 ## Nguồn
 

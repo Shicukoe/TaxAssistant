@@ -22,30 +22,30 @@ Cập nhật: 28/11/2026
 
 ## Đang làm
 
+- **Harness cho model nhỏ trên CPU** (người dùng đồng ý 28/11/2026): khuôn đoạn `<doan>`/`<nguon>`/`<noi_dung>`, trích dẫn trước rồi mới kết luận, rút gọn ngữ cảnh theo khoản; guardrail a bỏ dòng nguồn / dòng tên Điều model chép thừa ở đầu trích dẫn. Đo LFM3-1.7B trên bộ 22 câu qua toàn bộ luồng (CPU 4 luồng): 12/22 câu có trích dẫn đạt, 35 giây trung bình, chậm nhất 52 giây; trích dẫn còn bị bỏ vì model chép kèm dòng nguồn, nối khoản bằng "…", sai số chú thích; câu 75 ngày và câu "2-11" vẫn sai vì model tự so khoảng, tự tính ngày. Hướng sửa: `ke-hoach-harness.md`.
 - **Dựng máy chủ HP** theo `dung-may-chu.md` (người dùng + Claude Code trên máy đó). Bước chưa ai thử trên Windows 10: cài Ubuntu vào E:, systemd, tự chạy khi bật máy, `tailscale serve` qua WSL.
 - **Giảm thời gian trả lời trên CPU, giữ Qwen3.5-4B:** đo trên laptop, 4 luồng CPU, gửi lại 3 request viết thật.
   - `ngram-simple`: câu chép nguyên văn nhiều viết nhanh hơn 29%, câu khác chậm hơn 8–11%, thêm ~0,5 GB RAM → không phải lợi ích chắc chắn.
-  - `draft-mtp`: file GGUF của unsloth không có lớp MTP; đã xuất lớp MTP từ trọng số gốc (`convert_hf_to_gguf.py --mtp`, 804 MB) — đang đo, cùng bản Q4_0.
+  - `draft-mtp`: file GGUF của unsloth không có lớp MTP → xuất từ trọng số gốc (`convert_hf_to_gguf.py --mtp`, 804 MB). Viết nhanh hơn 15–52%, nhưng RAM đỉnh 5,9 GB (+1,4 GB) — quá nặng cho máy 8 GB.
   - Đo chính trên máy HP bằng `scripts/measure_model_speed.ps1`.
-- **Model thay thế để so:** LFM3-1.7B (Liquid AI) — có tiếng Việt trong 16 ngôn ngữ chính thức, kiến trúc lai (tích chập + attention), 256K ngữ cảnh, GGUF chính chủ, cần llama.cpp ≥ b11960; giấy phép LFM Open License v1.0 (miễn phí dưới 10 triệu USD doanh thu/năm). Model card: IFEval 96,7 (Qwen3.5-4B 92,5), nhưng kiến thức và GPQA thấp hơn, khuyên dùng kèm truy xuất — hợp kiểu RAG. Chưa đo trên câu hỏi tiếng Việt của dự án.
+- **Model thay thế: LFM3-1.7B** (Liquid AI; tiếng Việt trong 16 ngôn ngữ chính thức; llama.cpp ≥ b11960 — đo bằng b12359; giấy phép LFM Open License v1.0, miễn phí dưới 10 triệu USD doanh thu/năm). Đo theo hướng dẫn của Liquid (tắt suy luận, T=0,1, top_k 50): nhanh hơn Qwen3.5-4B 2–3,7 lần, RAM 2 GB — nhưng trích nguyên văn kém (chép cả dòng tiêu đề đoạn, tóm tắt thay vì trích), cờ `co_can_cu` mâu thuẫn với kết luận; bật suy luận thì không kịp ra câu trả lời. Cần chỉnh harness (khuôn đoạn đưa vào, trích dẫn trước) rồi đo lại trên bộ đo 22 câu; hướng fine-tune (Liquid có sẵn notebook SFT/DPO). vLLM: cần ≥ 0.34.0, tài liệu chỉ có ví dụ GPU CUDA, không nói tới CPU → không dùng được cho máy chủ HP.
 
 ## Đề xuất chờ duyệt
 
-1. **Trích dẫn trước, kết luận sau:** đổi thứ tự schema thành `can_cu` → `ket_luan` → `co_can_cu` (và schema nhiều ý). Đổi mọi câu trả lời và cách stream (kết luận hiện sau trích dẫn) → đo trên bộ đo cả GPU và CPU trước khi đổi.
+1. **Dựng lại harness trả lời** theo `ke-hoach-harness.md`: bộ đọc biểu thức pháp lý dùng chung (thời gian, con số, khoảng, dẫn chiếu), khung câu hỏi, bảng chính sách theo ý định, trích bằng mã khoản, dữ kiện code tính, guardrail ba tầng với thang hành động, văn phong (câu đầu trả lời thẳng, căn cứ thu vào thẻ). Sáu điểm cần duyệt ở mục 11 của file đó.
 2. **Lưu request đúng từng byte:** migration đổi `model_calls.request` sang `json` hoặc thêm cột chữ gốc.
-3. **Rút gọn ngữ cảnh:** Điều dài chỉ đưa khoản khớp câu hỏi thay vì cả Điều — đòn bẩy lớn nhất cho thời gian trên CPU.
-4. **Guardrail trên máy chủ 8 GB:**
+3. **Guardrail trên máy chủ 8 GB** (chuỗi validator, kiểm đầu vào, kiểm khoảng đã gộp vào đề xuất 1):
    - NLI giữ nguyên model mDeBERTa, **cắt bớt từ vựng** (post-training vocabulary trimming [Ushio, EMNLP 2023]) chỉ giữ token có trong kho luật + câu hỏi → ước tính RAM 2,0 → 0,6–0,8 GB, điểm phải trùng tuyệt đối với bản hiện tại trên 51 cặp; dự phòng: `multilingual-MiniLMv2-L12-mnli-xnli` (XNLI tiếng Việt 0,762 so với 0,793).
    - Gom guardrail thành chuỗi validator chung, cấu hình bật/tắt, hành động khi không đạt, ghi log.
    - Kiểm đầu vào an toàn / prompt injection bằng Qwen3Guard-Gen-0.6B (Apache-2.0, chưa có số đo tiếng Việt — phải tự đo, ưu tiên không chặn nhầm câu của mẹ).
    - Thêm luật kiểm khoảng và điều kiện (câu hỏi có "75 ngày" → khung được chọn phải chứa 75).
-5. **Từ khoá đã ra loại thuế thì không nhận nhãn `ngoai_pham_vi`** từ model.
-6. **Sửa từ demo:** bộ tách cắt vùng chú thích `____ … ↩`; không đưa chữ văn bản cách ly cho model; không có căn cứ đạt thì không hiện kết luận; gộp thẻ căn cứ theo văn bản.
-7. **Áp dụng thứ bậc văn bản vào bot** — 5 đề xuất cuối `thu-bac-van-ban.md`.
+4. **Từ khoá đã ra loại thuế thì không nhận nhãn `ngoai_pham_vi`** từ model.
+5. **Sửa từ demo:** bộ tách cắt vùng chú thích `____ … ↩`; không đưa chữ văn bản cách ly cho model; không có căn cứ đạt thì không hiện kết luận; gộp thẻ căn cứ theo văn bản.
+6. **Áp dụng thứ bậc văn bản vào bot** — 5 đề xuất cuối `thu-bac-van-ban.md`.
 
 ## Tiếp theo
 
-1. Dựng xong máy chủ, đo 4B trên máy thật, chọn cấu hình (sau các đề xuất 1, 3, 4).
+1. Dựng xong máy chủ, đo 4B trên máy thật, chọn cấu hình (sau các đề xuất 2, 4, 5).
 2. Thêm câu "Ngày 2/11/2026 …" vào bộ đo rồi sửa tìm kiếm cho câu của mẹ (chuẩn hoá cách gọi quen như "thuế môn bài" → "lệ phí môn bài"; tìm theo khoản cho Điều dài).
 3. Mẹ dùng thật, gom câu hỏi thật có nhãn → thay bộ đo tạm; nút báo sai cho văn bản; lọc theo loại thuế.
 4. Xem tay hàng đợi cách ly.

@@ -29,6 +29,8 @@ REFERENCE_NUMBERS = re.compile(
     r"|\b\d+(?:/\d{4})?/[0-9]*[A-ZĐ][A-ZĐa-zđ0-9-]*|^\s*\d+\.\s", re.MULTILINE)
 # Dòng cảnh báo trong answers.text — web đọc lại khi mở cuộc hội thoại cũ (saved_unverified_numbers).
 UNVERIFIED_NUMBERS_LINE = "⚠ Con số chưa có căn cứ trong đoạn trích: "
+# Nhãn khoản / điểm ở đầu chữ: "1. ", "2a. ", "a) ", "đ) ".
+CLAUSE_LABEL = re.compile(r"^(?:\d+[a-zđ]?\.|[a-zđ]\))\s+")
 
 
 def collapse_whitespace(text: str) -> tuple[str, list[int]]:
@@ -86,6 +88,26 @@ def numbers_without_basis(conclusion: str, verified_quotes: str, known: list[str
             if n.strip().rstrip("%").strip() not in verified_quotes and n.strip() not in known_numbers]
 
 
+def strip_echoed_source(quote: str, articles: list[dict], texts: dict[int, str]) -> str:
+    """Model nhỏ hay chép phần đầu đoạn vào trước chữ luật nó trích:
+    - dòng nguồn: '[1] Thông tư 86/2026/TT-BTC — Điều QC1.2: <chữ luật>' — bỏ phần trước ':' khi có số hiệu một đoạn;
+    - dòng tên Điều rồi nhảy tới khoản: 'Điều 13. Xử phạt …: <chữ khoản 3>', 'Điều 42. … hóa đơn 1. <chữ điểm a>' —
+      bỏ dòng tên Điều của một đoạn (hoặc chỉ 'Điều 13.'), dấu ':' và nhãn '1.' / 'a)' ngay sau.
+    Chữ còn lại vẫn phải khớp từng chữ, liền một mạch (find_quote)."""
+    head, separator, rest = quote.partition(":")
+    if separator and len(head) <= 200 and any(a["so_hieu"] and a["so_hieu"] in head for a in articles):
+        quote = rest.strip()
+    collapsed = " ".join(quote.split())
+    for article in articles:
+        heading = " ".join(texts.get(article.get("chunk_id"), "").partition("\n")[0].split())
+        if not heading.startswith("Điều "):
+            continue
+        for prefix in (heading, " ".join(heading.split()[:2])):  # cả dòng tên Điều, hoặc chỉ 'Điều 13.'
+            if collapsed.startswith(prefix):
+                return CLAUSE_LABEL.sub("", collapsed[len(prefix):].lstrip(" :.;-—"), count=1)
+    return quote
+
+
 def find_passage(quote: str, number, articles: list[dict], texts: dict[int, str]) -> int | None:
     """Số đoạn chứa trích dẫn: đoạn model ghi nếu khớp; không thì đoạn khác DUY NHẤT khớp nguyên văn; không thì None."""
     if isinstance(number, int) and 1 <= number <= len(articles) and \
@@ -103,6 +125,8 @@ async def check_citations(state: dict) -> dict:
     citations = []
     async with await psycopg.AsyncConnection.connect(config.DATABASE_CONNECTION) as conn:
         for item in draft.get("can_cu", []):
+            if (cleaned := strip_echoed_source(item["trich_dan"], articles, texts)) != item["trich_dan"]:
+                item = {**item, "trich_dan": cleaned, "trich_dan_model_ghi": item["trich_dan"]}
             number = item.get("doan")
             if (found := find_passage(item["trich_dan"], number, articles, texts)) not in (None, number):
                 item = {**item, "doan": found, "doan_model_ghi": number}
@@ -208,6 +232,24 @@ def self_check() -> None:
     assert find_passage("câu không có ở đâu cả trong văn bản", 1, articles, texts) is None
     assert find_quote("Thuế suất là 20%.", "Điều 10.\n1. Thuế   suất\nlà 20%.") == 12, "khoảng trắng khác nhau vẫn khớp"
     assert find_quote("ngắn", "rất ngắn") is None
+    passages = [{"so_hieu": "86/2026/TT-BTC"}]
+    echoed = "[1] Thông tư 86/2026/TT-BTC — Điều QC1.2: Trong thời gian được gia hạn nộp thuế"
+    assert strip_echoed_source(echoed, passages, {}) == "Trong thời gian được gia hạn nộp thuế"
+    plain = "Thời hạn: chậm nhất ngày 31"
+    assert strip_echoed_source(plain, passages, {}) == plain, "không có số hiệu"
+    passages = [{"so_hieu": "27/2026/VBHN-NĐ-BTC", "chunk_id": 7}]
+    article = ("Điều 42. Tiền chậm nộp tiền phạt\n1. Tính tiền chậm nộp tiền phạt\n"
+               "a) Tổ chức chậm nộp tiền phạt thì bị tính 0,05%/ngày.")
+    echoed = "Điều 42. Tiền chậm nộp tiền phạt 1. Tổ chức chậm nộp tiền phạt thì bị tính 0,05%/ngày."
+    stripped = strip_echoed_source(echoed, passages, {7: article})
+    assert stripped == "Tổ chức chậm nộp tiền phạt thì bị tính 0,05%/ngày."
+    assert find_quote(stripped, article) is not None, "phần còn lại khớp từng chữ"
+    echoed = "Điều 42. Tiền chậm nộp tiền phạt: a) Tổ chức chậm nộp"
+    assert strip_echoed_source(echoed, passages, {7: article}) == "Tổ chức chậm nộp", "dấu ':' và nhãn điểm"
+    echoed = "Điều 42. Tổ chức chậm nộp tiền phạt"
+    assert strip_echoed_source(echoed, passages, {7: article}) == "Tổ chức chậm nộp tiền phạt", "chỉ chép 'Điều 42.'"
+    echoed = "Điều 4. Tổ chức chậm nộp"
+    assert strip_echoed_source(echoed, passages, {7: article}) == echoed, "Điều khác số thì giữ nguyên"
     saved = render_answer({"as_of_date": "2026-10-23"}, {"ket_luan": "Phạt 8–25 triệu"}, [], ["25.000.000", "90"], True)
     assert saved_unverified_numbers(saved) == ["25.000.000", "90"], "mở lại cuộc hội thoại vẫn thấy cảnh báo"
     assert saved_unverified_numbers("Áp dụng tại mốc: 2026-10-23\nPhạt 8 triệu") == []

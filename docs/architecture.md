@@ -12,7 +12,7 @@ Muốn đổi một lựa chọn ở đây thì đề xuất với người dùn
 | Tìm kiếm | Từ khoá (full-text, bỏ dấu) + theo nghĩa (vector), gộp bằng reciprocal rank fusion (k = 60) | Mỗi cách bắt được câu cách kia bỏ sót |
 | Embedding | BGE-M3 (MIT, 1.024 chiều, 8.192 token), GGUF f16 tự chuyển từ trọng số gốc, chạy trên `llama-server` thứ hai (cổng 9932) | Mỗi đoạn gắn ngữ cảnh (loại, số hiệu, tên văn bản, tên Điều) trước khi tính |
 | Model viết | Qwen3.5-4B GGUF `Q4_K_M` (unsloth, Apache-2.0) trên `llama-server` (cổng 9931), đổi bằng `LLM_MODEL_FILE` / `LLM_MODEL` | Viết câu trả lời; tách câu nhiều ý; phân loại câu hỏi khi từ khoá không ra |
-| Chạy model | llama.cpp `llama-server` (b11796 trên laptop, image b11804 trong Docker) | API kiểu OpenAI, ép đầu ra theo JSON schema, tham số là cờ lệnh rõ ràng |
+| Chạy model | llama.cpp `llama-server` (b11796 trên laptop; trong Docker: model viết image b12352, embedding image b11804) | API kiểu OpenAI, ép đầu ra theo JSON schema, tham số là cờ lệnh rõ ràng |
 | Kiểm câu kết luận | NLI đa ngôn ngữ `mDeBERTa-v3-base-xnli-multilingual-nli-2mil7`, ONNX Runtime float32 trên CPU (cách AlignScore) | Guardrail g — `danh-gia.md` |
 | Đọc file đính kèm | Apache Tika 4.1.0 (Tika Pipes) trên Java 21 | `.doc`, RTF, PDF → XHTML → dòng chữ; chữ từ PDF coi là OCR |
 | Điều phối trả lời | LangGraph `StateGraph` + checkpointer Postgres | Đồ thị cố định, hội thoại nhiều lượt, stream tiến độ và chữ |
@@ -138,7 +138,8 @@ hiểu câu hỏi ─┬─ chào hỏi → câu mẫu ────────�
   - Văn bản JSON chứa nhầm văn bản khác (`content_matches_number = false`) không bao giờ làm căn cứ.
 - **Kéo Điều dẫn chiếu:** "khoản 2 Điều 9 Luật này" trong cùng văn bản (bằng quy tắc; bỏ dẫn chiếu sang văn bản khác và trong văn bản sửa đổi), tối đa 2 Điều. Văn bản bị chấm dứt có trong ứng viên → kéo khoản tuyên bố chấm dứt vào ngữ cảnh.
 - **Thời hạn ngày nghỉ:** câu hỏi về thời hạn → thêm Điều quy tắc ngày nghỉ còn hiệu lực (hiện Điều 3 NĐ 252/2026) và lịch do code tính (thứ Bảy, Chủ nhật, lễ dương lịch cố định); kết luận nhắc ngày nghỉ mà chưa lùi ngày thì code thêm dòng lịch. Chưa tính Tết âm lịch, Giỗ Tổ, nghỉ bù.
-- **Viết:** JSON schema (kết luận + căn cứ trỏ số đoạn [1], [2]… và trích nguyên văn ≤ 400 ký tự); câu nhiều ý thì một câu trả lời cho mỗi ý. Ngữ cảnh ≤ 30.000 ký tự. Thông số: T=0,4, top_p 0,8, top_k 20, seed 42, không phạt lặp, giới hạn `max_tokens` (`danh-gia.md`).
+- **Ngữ cảnh đưa model:** mỗi đoạn là một khối `<doan so="N">` gồm `<nguon>` (loại, số hiệu, Điều/khoản, nhãn hiệu lực) và `<noi_dung>` (chỉ chữ luật) — model trích từ `<noi_dung>`, không chép dòng nguồn. Điều dài chỉ đưa phần đầu Điều và các khoản khớp câu hỏi nhất (từ chung với câu hỏi; khoản có khoảng "từ A đến B" chứa con số trong câu hỏi được ưu tiên), giữ thứ tự gốc, ghi rõ đã lược. Tổng ≤ 10.000 ký tự cho câu một ý, ≤ 16.000 cho câu nhiều ý.
+- **Viết:** JSON schema theo thứ tự **căn cứ trước** (số đoạn + trích nguyên văn ≤ 400 ký tự), rồi kết luận (câu nhiều ý: một câu trả lời cho mỗi ý), cuối cùng `co_can_cu` — model đọc lại căn cứ đã chép trước khi kết luận. Thông số: T=0,4, top_p 0,8, top_k 20, seed 42, không phạt lặp, giới hạn `max_tokens` (`danh-gia.md`).
 - **Stream:** kết luận chạy ra từng chữ, luôn mang nhãn "Đang viết — chưa kiểm căn cứ"; bản đã kiểm thay thế khi xong. Bản chính thức là bản đã kiểm trong `answers`.
 - **Quy tắc dùng LangGraph:** `answers` là bản ghi chính thức, checkpoint chỉ là trạng thái lúc chạy; `questions.thread_id` nối hai nơi; `durability="async"`; `LANGGRAPH_STRICT_MSGPACK=true`; ghim phiên bản LangGraph; xoá lịch sử phải xoá cả hai nơi; kết nối checkpointer `autocommit=True`, `row_factory=dict_row`.
 

@@ -1,6 +1,6 @@
 # Dựng máy chủ trên máy HP (Windows 10 + WSL2)
 
-Viết 28/11/2026 cho **Claude Code chạy trên máy HP** và người dùng. Làm lần lượt từ phần A tới F, ghi kết quả từng bước vào `E:\taxassistant\nhat-ky-dung-may.md` (lệnh đã chạy, kết quả, lỗi) — người dùng mang file này về laptop để cập nhật `progress-tracker.md`.
+Viết 28/11/2026 (cập nhật cùng ngày: thêm LFM3-1.7B, image llama.cpp b12352 cho model viết) cho **Claude Code chạy trên máy HP** và người dùng. Làm lần lượt từ phần A tới F, ghi kết quả từng bước vào `E:\taxassistant\nhat-ky-dung-may.md` (lệnh đã chạy, kết quả, lỗi) — người dùng mang file này về laptop để cập nhật `progress-tracker.md`.
 
 ## Đọc trước
 
@@ -20,8 +20,12 @@ Viết 28/11/2026 cho **Claude Code chạy trên máy HP** và người dùng. L
 
 **Trạng thái lúc viết:**
 - Code đã chạy bằng Docker trên laptop (chế độ CPU, 17/11/2026): restore database, web, vector khớp. Chưa chạy pipeline đầy đủ trong Docker.
-- **Model chưa chốt**: Qwen3.5-4B hay 2B tuỳ số đo ở phần D. Mốc trên laptop (4 luồng CPU): 4B đọc 46 token/giây, viết 5,7 token/giây; 2B đọc 127, viết 16. Máy HP có lẽ chậm hơn 2–2,5 lần.
-- **Lỗi đã biết, chưa sửa:** trên CPU, câu sát ngưỡng có thể ra "không có căn cứ" trong khi GPU trả lời đúng — schema bắt model kết luận trước khi trích dẫn (`progress-tracker.md`, Tiếp theo). Đừng cho mẹ dùng chính thức trước khi sửa trên laptop.
+- **Model chưa chốt** — ba ứng viên, chọn theo số đo ở phần D: **LFM3-1.7B**, **Qwen3.5-4B**, **Qwen3.5-2B**. Mốc trên laptop (4 luồng CPU):
+  - LFM3-1.7B: cả luồng trả lời trên bộ đo 22 câu trung bình 35 giây, chậm nhất 52 giây; 12/22 câu có trích dẫn đạt.
+  - Qwen3.5-4B: đọc 46 token/giây, viết 5,7 token/giây; chưa đo cả luồng trên bộ 22 câu.
+  - Qwen3.5-2B: đọc 127, viết 16 token/giây.
+  - Máy HP có lẽ chậm hơn laptop 2–2,5 lần.
+- **Chưa cho mẹ dùng chính thức:** harness trả lời đang được dựng lại trên laptop (`ke-hoach-harness.md`) — trích dẫn của model nhỏ còn bị bỏ nhiều, câu cần so khoảng / tính ngày còn sai. Dựng máy, đo, chạy thử thì được; mẹ dùng thật sau giai đoạn 2 của kế hoạch đó.
 
 ## Sơ đồ
 
@@ -31,9 +35,9 @@ Windows 10 (máy HP)
 ├─ OpenSSH Server (cổng 22, chỉ nhận từ mạng Tailscale 100.64.0.0/10)
 └─ WSL2: Ubuntu 24.04, ổ đĩa ảo ở E:\wsl\ubuntu
    ├─ ~/taxassistant   repo (git clone) + data/ + .env
-   ├─ ~/models         qwen3.5-4b/, qwen3.5-2b/, bge-m3/, nli-onnx/
+   ├─ ~/models         lfm3-1.7b/, qwen3.5-4b/, qwen3.5-2b/, bge-m3/, nli-onnx/
    ├─ ~/tika           Apache Tika 4.1.0 (cho pipeline)
-   └─ Docker Engine: db · llm · embed · web (127.0.0.1:8000 → Windows localhost:8000)
+   └─ Docker Engine: db · llm (llama.cpp b12352) · embed (b11804) · web (127.0.0.1:8000 → Windows localhost:8000)
 E:\taxassistant-backup\   bản sao database hằng đêm (Windows thấy được, còn nếu WSL hỏng)
 ```
 
@@ -44,12 +48,13 @@ Code, model, dữ liệu để **trong ổ Linux của WSL** (file `.vhdx` nằm
 ## A. Trên laptop (người dùng làm)
 
 1. **Commit và push** mọi thay đổi đang có trên laptop (máy HP lấy code bằng `git clone`).
-2. **Chép ra USB / ổ cứng ngoài**, thư mục `taxassistant-chuyen\` (~7 GB):
+2. **Chép ra USB / ổ cứng ngoài**, thư mục `taxassistant-chuyen\` (~8 GB):
 
    | Chép | Từ laptop | SHA-256 để kiểm sau khi chép |
    |---|---|---|
    | `models\qwen3.5-4b\Qwen3.5-4B-Q4_K_M.gguf` | `D:\models\qwen3.5-4b\` | `00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4` |
    | `models\qwen3.5-2b\Qwen3.5-2B-Q4_K_M.gguf` | `D:\models\qwen3.5-2b\` | `aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223` |
+   | `models\lfm3-1.7b\LFM3-1.7B-Q4_K_M.gguf` | `D:\models\lfm3-1.7b\` | `3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4` |
    | `models\bge-m3\bge-m3-f16.gguf` | `D:\models\bge-m3\` | `cc9c3b684dd859939aed417d975706c1d75dfd90afaf922333919531ea0439d8` |
    | `models\nli-onnx\mdeberta-fp32\` (cả thư mục) | `D:\models\nli-onnx\` | `model.onnx`: `af43c04cb326eec0629bb8de8ccd4d8a73db6030272047c5f03f66277d059437` |
    | `tika\` (cả thư mục: jar + `lib\` + `plugins\`) | `D:\tools\tika\` | — |
@@ -57,7 +62,7 @@ Code, model, dữ liệu để **trong ổ Linux của WSL** (file `.vhdx` nằm
    | `CLAUDE.md` | thư mục repo (bị `.gitignore` chặn) | — |
    | `taxassistant.dump` | lệnh dưới | — |
 
-   Hai file model 4B, 2B tải được thẳng trên máy HP (script ở phần D tự tải, kiểm SHA-256) — BGE-M3 và NLI thì **phải chép**: hai file tự chuyển đổi trên laptop, không có bản tải sẵn.
+   Ba file model viết (4B, 2B, LFM3) tải được thẳng trên máy HP (script ở phần D tự tải, kiểm SHA-256) — BGE-M3 và NLI thì **phải chép**: hai file tự chuyển đổi trên laptop, không có bản tải sẵn.
 
    Dump database (cmd hoặc PowerShell trên laptop; psql hỏi mật khẩu của taxassistant):
    ```
@@ -177,7 +182,7 @@ sha256sum ~/models/*/*.gguf ~/models/nli-onnx/mdeberta-fp32/model.onnx
 - `PGPASSWORD`, `POSTGRES_ADMIN_PASSWORD` (mới), `AUTH_SECRET`, `SMTP_USER`, `SMTP_PASSWORD`
 - `MODELS_DIR=/home/<user-linux>/models`, `TIKA_DIR=/home/<user-linux>/tika`
 - `WEB_PUBLIC_ORIGIN=https://<tên-máy-hp>.<tailnet>.ts.net`
-- `LLM_MODEL_FILE` + `LLM_MODEL`: để mặc định 4B tới khi có số đo phần D
+- `LLM_MODEL_FILE` + `LLM_MODEL`: để mặc định 4B tới khi có số đo phần D. Đổi sang LFM3 thì đổi cả lấy mẫu — xem chú thích trong `.env.example` (`LLM_ANSWER_TEMPERATURE=0.1`, `LLM_TOP_K=50`, `LLM_TOP_P=1.0`)
 - Các dòng `D:/...` của laptop không ảnh hưởng: Docker ghi đè đường dẫn trong container.
 
 **C4. Dựng database từ bản dump** (restore **trước** khi bật web — web tự tạo bảng khi khởi động, restore sau sẽ trùng):
@@ -211,14 +216,14 @@ Dòng đầu phải ra `200` (WSL chuyển tiếp `localhost` sang Windows). **K
 
 ## D. Đo và chọn model
 
-1. **Đo tốc độ** (PowerShell trên Windows, trong thư mục repo — đường dẫn Windows của repo: `\\wsl$\Ubuntu-24.04\home\<user>\taxassistant`; hoặc chép riêng file script ra `E:\taxassistant-bench\`):
+1. **Đo tốc độ** cả ba model (PowerShell trên Windows, trong thư mục repo — đường dẫn Windows của repo: `\\wsl$\Ubuntu-24.04\home\<user>\taxassistant`; hoặc chép riêng file script ra `E:\taxassistant-bench\`):
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts\measure_model_speed.ps1
    ```
-   Chép trước hai file `.gguf` từ USB vào `E:\taxassistant-bench\` để khỏi tải lại. Tạm dừng app (`docker compose stop llm embed web`) để số đo không bị chia CPU; xong thì `docker compose start`.
-2. **Ước tính thời gian một câu** từ `ket_qua.txt`: `số token ngữ cảnh / pp2048 + 300 / tg128` giây. Ngữ cảnh hiện nay ~7.400 token (câu môn bài); sau khi rút gọn (việc trên laptop) ~2.500 token.
-3. **Đo thật qua web:** đổi model trong `.env` nếu cần, `docker compose up -d llm web`, hỏi 3 câu (môn bài, chậm nộp 75 ngày, một câu ngắn) — dòng "Đã kiểm qua 9 bước · X giây" là tổng thời gian. Ghi cả `docker stats --no-stream` (RAM).
-4. **Chọn:** 4B nếu ≤ 120 giây; nếu chỉ 2B đạt thì chọn 2B **sau khi** laptop so chất lượng 2B trên bộ đo; không cái nào đạt → ghi số đo, chờ việc rút gọn ngữ cảnh trên laptop. Ghi tất cả vào nhật ký.
+   Chép trước ba file `.gguf` model viết từ USB vào `E:\taxassistant-bench\` để khỏi tải lại. Script dùng llama.cpp b12359 (LFM3 cần ≥ b11960). Tạm dừng app (`docker compose stop llm embed web`) để số đo không bị chia CPU; xong thì `docker compose start`.
+2. **Ước tính thời gian một câu** từ `ket_qua.txt`: `số token ngữ cảnh / pp2048 + 500 / tg128` giây. Ngữ cảnh đã rút gọn theo khoản: 2.500–4.100 token mỗi câu (bộ đo 22 câu); model viết 300–1.000 token.
+3. **Đo thật qua web** với từng model đạt ở bước 2: đổi `LLM_MODEL_FILE`, `LLM_MODEL` (và lấy mẫu, nếu là LFM3) trong `.env`, `docker compose up -d llm web`, hỏi 3 câu (môn bài, chậm nộp 75 ngày, một câu ngắn) — dòng "Đã kiểm qua 9 bước · X giây" là tổng thời gian. Ghi cả `docker stats --no-stream` (RAM).
+4. **Chưa chốt model trên máy HP.** Ghi số đo cả ba vào nhật ký; laptop chọn bằng hai số: thời gian trên máy HP (≤ 120 giây) và chất lượng trên bộ đo 22 câu (`ke-hoach-harness.md`, giai đoạn 2). Trong lúc chờ, để chạy model nhanh nhất mà ≤ 120 giây.
 
 ## E. Vận hành
 

@@ -312,7 +312,7 @@ Versions are the ones installed and running.
 | HTTP client | httpx 0.28 (model servers) |
 | Document conversion | Apache Tika 4.1 on Java 21, outside Python |
 | Accounts | argon2-cffi 25.1, standard-library `smtplib` (Gmail SMTP), Tailscale `serve` for HTTPS |
-| Packaging | Docker Compose: `pgvector/pgvector:0.8.7-pg18-trixie`, `ghcr.io/ggml-org/llama.cpp:server-b11804` (CPU) or `server-cuda-b11804` (GPU), `python:3.12-slim-trixie` |
+| Packaging | Docker Compose: `pgvector/pgvector:0.8.7-pg18-trixie`, `ghcr.io/ggml-org/llama.cpp:server-b12352` for the answer model and `server-b11804` for embeddings (CPU), or the `server-cuda-*` builds of the same versions (GPU), `python:3.12-slim-trixie` |
 
 ---
 
@@ -471,7 +471,7 @@ Every server listens on `127.0.0.1`. Other devices reach the web app through **T
 These are cases found by testing on the real laptop, not hypothetical ones:
 
 - **Retrieval depends on phrasing.** The user's wording *"Ngày 2-11 là hạn cuối…"* is answered correctly. The rephrased *"Ngày 2/11/2026 có phải hạn cuối…"* does not retrieve Decree 252/2026, Art. 21, so the answer quotes a filing deadline instead of the payment deadline and concludes wrongly. The citations are genuine; the conclusion is not. This is the main open problem.
-- **Verdict before evidence.** The answer schema asks the model for *has legal basis: yes/no* before its quotes. On a close case that first token flips between GPU and CPU: the same request gave "basis found" on the GPU and "no basis" on the CPU, both with llama.cpp b11796 and in Docker with b11804. With the quotes first, all three found the clause. The fix (quotes first) changes every answer, so it waits for a measurement on the evaluation set.
+- **Small models on CPU drop many quotes.** The answer schema now asks for quotes before the verdict. With LFM3-1.7B on 4 CPU threads, a full answer takes 35 s on average, but only 12 of the 22 evaluation questions keep a verbatim quote: the model copies source headers or joins clauses with "…". It also gets range and date questions wrong (75 days late → picks the 31–60-day fine). The planned fix is in `docs/ke-hoach-harness.md`: cite by clause ID and let code insert the text, and compute ranges and dates in code.
 - **Answers can go beyond their quotes.** The guardrails flag unsupported numbers, but they do not remove the sentence.
 - **Lunar holidays** (Tết, Hùng Kings' day) and substitute days off are not in the deadline calendar yet. Only weekends and the four fixed solar holidays are.
 - **The entailment guardrail runs in shadow mode.** Scores are logged, but the threshold has not been calibrated, so no warning is shown.
@@ -563,6 +563,7 @@ The design documents are in [`docs/`](docs/), in Vietnamese:
 | [code-standards.md](docs/code-standards.md) | Coding conventions |
 | [ai-workflow-rules.md](docs/ai-workflow-rules.md) | How AI assistants work on this repository |
 | [dung-may-chu.md](docs/dung-may-chu.md) | Setting up the always-on host: Windows 10 + WSL2 + Docker, model choice, backups, schedule |
+| [ke-hoach-harness.md](docs/ke-hoach-harness.md) | Proposed rework of the answer harness: shared parser for dates, amounts, ranges and legal references; intent policies; clause-ID citations; layered guardrails; answer style |
 | [progress-tracker.md](docs/progress-tracker.md) | Current state, proposals awaiting approval, next steps, open questions, decisions |
 
 ---
