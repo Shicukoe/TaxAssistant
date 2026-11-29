@@ -73,6 +73,7 @@ Các ngưỡng trên là tạm, sẽ chỉnh sau vài lần chạy thật.
 | Công văn | gdt.gov.vn (đang chặn script) → vanban.chinhphu.vn (công văn Bộ Tài chính) — làm ở bước Công văn |
 
 - Nhánh `other_source_documents` **không phụ thuộc** nhánh Bộ Tư pháp: cổng Bộ Tư pháp sập thì văn bản mới vẫn được tải về từ congbao và chinhphu.vn.
+- vanban.chinhphu.vn dò tối đa 400 docid mỗi lượt; trang không trả lời 5 lần liên tiếp thì dừng nguồn ở lượt đó, lượt sau dò tiếp từ docid cuối đã thấy. Bước nạp database phải chờ bước này — không dừng thì một trang chập chờn giữ cả pipeline hàng giờ.
 - Bản gốc của nguồn khác chỉ được **lưu** (`data/raw/congbao/new/`, `data/raw/vanban_chinhphu/`); nạp database khi đã có bước đọc file đính kèm.
 - Văn bản thuế có trên nguồn khác mà Bộ Tư pháp chưa có → liệt kê trong báo cáo (`chua_co_tren_bo_tu_phap`). Danh sách dài ra theo thời gian là dấu hiệu cổng Bộ Tư pháp chậm hoặc hỏng.
 - **Giới hạn:** nhiều nguồn giúp pipeline không dừng khi một trang hỏng, nhưng trang **đổi định dạng / API** thì vẫn phải sửa code đọc trang đó. `source_health` kiểm cả nội dung nên phát hiện được sớm.

@@ -39,6 +39,10 @@ VANBAN_LAST_DOCID_FILE = VANBAN_DIR / "last_docid.txt"
 VANBAN_HOME = "https://vanban.chinhphu.vn/"
 VANBAN_MAX_DOCIDS_PER_RUN = 400  # 400 × 2 giây ≈ 13 phút
 VANBAN_STOP_AFTER_EMPTY = 25  # docid có thể không liên tục — 25 docid trống liên tiếp mới coi là hết
+# Trang không trả lời (hết giờ bắt tay TLS từ máy chủ HP, 29/11/2026): mỗi docid lỗi mất ~3 phút vì thử lại, 400 docid
+# → 11 tiếng, các bước nạp database phải chờ. Lỗi liên tiếp chừng này thì dừng nguồn ở lượt này; lượt sau dò tiếp từ
+# docid cuối đã thấy (không nhảy qua docid chưa dò).
+VANBAN_STOP_AFTER_FAILURES = 5
 TAX_WORDS = moj.TAX_WORDS_IN_TITLE
 VANBAN_FIELDS = re.compile(
     r"Số ký hiệu\s+(?P<so_hieu>.*?)\s+Ngày ban hành\s+(?P<ngay>\S+)\s+Loại văn bản\s+(?P<loai>.*?)\s+"
@@ -128,7 +132,7 @@ def discover_from_vanban_chinhphu(report: StageReport, known_numbers: set[str], 
         log.info("[vanban_chinhphu] lần đầu: bắt đầu dò từ docid %d", newest)
         return
     last = int(VANBAN_LAST_DOCID_FILE.read_text(encoding="utf-8").strip())
-    docid, empty_in_a_row, highest_found = last, 0, last
+    docid, empty_in_a_row, failures_in_a_row, highest_found = last, 0, 0, last
     while docid < last + VANBAN_MAX_DOCIDS_PER_RUN and empty_in_a_row < VANBAN_STOP_AFTER_EMPTY:
         docid += 1
         time.sleep(config.FETCH_DELAY_SECONDS)
@@ -137,7 +141,14 @@ def discover_from_vanban_chinhphu(report: StageReport, known_numbers: set[str], 
         except Exception as e:
             report.fail(f"[vanban_chinhphu] docid {docid}", e, log)
             empty_in_a_row += 1
+            failures_in_a_row += 1
+            if failures_in_a_row >= VANBAN_STOP_AFTER_FAILURES:
+                log.warning("[vanban_chinhphu] %d lỗi liên tiếp — dừng nguồn ở lượt này, lượt sau dò tiếp từ docid %d",
+                            failures_in_a_row, highest_found)
+                report.count("vanban_dung_vi_loi_lien_tiep")
+                break
             continue
+        failures_in_a_row = 0
         document = parse_vanban_page(page)
         if document is None:
             empty_in_a_row += 1
@@ -188,7 +199,33 @@ def self_check() -> None:
     assert document["files"] == ["https://datafiles.chinhphu.vn/cpp/files/vbpq/2026/10/a.pdf"], document
     assert parse_vanban_page("<html>Trang không có văn bản</html>") is None
     assert TAX_WORDS.search(document["trich_yeu"])
+    check_stop_after_failures()
     print("PASS")
+
+
+def check_stop_after_failures() -> None:
+    """Trang không trả lời: dừng sau VANBAN_STOP_AFTER_FAILURES lỗi liên tiếp, docid cuối đã thấy giữ nguyên."""
+    import tempfile
+    global VANBAN_DIR, VANBAN_LAST_DOCID_FILE
+    saved = VANBAN_DIR, VANBAN_LAST_DOCID_FILE, moj.http_get, config.FETCH_DELAY_SECONDS
+    calls = []
+
+    def timed_out(url, *args, **kwargs):
+        calls.append(url)
+        raise TimeoutError("handshake timed out")
+
+    with tempfile.TemporaryDirectory() as folder:
+        VANBAN_DIR = Path(folder)
+        VANBAN_LAST_DOCID_FILE = VANBAN_DIR / "last_docid.txt"
+        VANBAN_LAST_DOCID_FILE.write_text("100", encoding="utf-8")
+        moj.http_get, config.FETCH_DELAY_SECONDS = timed_out, 0
+        try:
+            report = StageReport("thu")
+            discover_from_vanban_chinhphu(report, set(), [])
+            assert len(calls) == VANBAN_STOP_AFTER_FAILURES, len(calls)
+            assert VANBAN_LAST_DOCID_FILE.read_text(encoding="utf-8") == "100", "không nhảy qua docid chưa dò"
+        finally:
+            VANBAN_DIR, VANBAN_LAST_DOCID_FILE, moj.http_get, config.FETCH_DELAY_SECONDS = saved
 
 
 def main() -> None:
