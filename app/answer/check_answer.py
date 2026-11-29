@@ -38,7 +38,19 @@ from app.answer.read_legal_expressions import (
 
 MAX_QUOTE_CHARS = 1500  # khối rất dài (Điều không chia khoản): hiện phần đầu — vẫn là chữ gốc liền một mạch
 SOURCE_MARK = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
-MENTION_PREFIX = r"(?:(?:theo|tại|ở)\s+)?(?:quy định tại\s+)?(?:khoản|điểm|khối|mã|đoạn)\s+"
+MENTION_PREFIX = r"(?:(?:theo|tại|ở)\s+)?(?:quy định tại\s+)?(?:khoản|điểm|khối|mã|đoạn|điều)\s+"
+# Dấu giữ chỗ model chép nguyên từ hướng dẫn ("[n]", "[N]") — không trỏ tới căn cứ nào
+PLACEHOLDER_MARK = re.compile(r"\s*\[[nN]\]")
+# Chữ ngoài bảng chữ Latin (có dấu tiếng Việt), số, dấu câu thường gặp: model nhỏ đôi khi sinh một ký tự chữ Hán,
+# Kirin… lạc vào câu ("thu nhập宅") — không phải chữ của câu trả lời
+FOREIGN_SCRIPT = re.compile(r"[Ͱ-ϿЀ-ӿ֐-ۿ฀-๿ᄀ-ᇿ぀-ヿ"
+                            r"㐀-䶿一-鿿가-힯豈-﫿]+")
+
+
+def clean_model_text(text: str) -> tuple[str, list[str]]:
+    """Bỏ dấu giữ chỗ [n] và ký tự ngoài chữ Latin / tiếng Việt. Trả (chữ đã sạch, các ký tự lạ đã bỏ)."""
+    foreign = FOREIGN_SCRIPT.findall(text)
+    return FOREIGN_SCRIPT.sub("", PLACEHOLDER_MARK.sub("", text)), foreign
 
 
 def guardrail_result(layer: int, name: str, passed: bool, action: str = "", detail=None) -> dict:
@@ -199,7 +211,14 @@ def resolve_items(draft: dict, table: dict, articles: list[dict], texts: dict[in
 async def check_citations(state: dict) -> dict:
     """Node LangGraph. Chỉ đọc database, không ghi."""
     table = state.get("passage_units") or {}
-    draft, mentioned = cite_mentioned_codes(dict(state["draft"]), table)
+    draft, foreign = dict(state["draft"]), []
+    for key in ("tra_loi", "giai_thich", "ket_luan"):
+        if draft.get(key):
+            draft[key], removed = clean_model_text(draft[key])
+            foreign += removed if key == "ket_luan" else []
+    if draft.get("tung_y"):
+        draft["tung_y"] = [{**part, "tra_loi": clean_model_text(part["tra_loi"])[0]} for part in draft["tung_y"]]
+    draft, mentioned = cite_mentioned_codes(draft, table)
     articles = state.get("articles") or []
     texts = await load_chunk_texts([a["chunk_id"] for a in articles])
     citations, mapping, shown = [], {}, 0
@@ -276,6 +295,7 @@ async def check_citations(state: dict) -> dict:
         guardrail_result(3, "b5_ma_khoi_trong_chu", not mentioned, "doi_thanh_dau", mentioned),
         guardrail_result(3, "c_con_so_co_can_cu", not unverified_numbers, "gan_co", unverified_numbers),
         guardrail_result(3, "c2_thu_trong_tuan", not weekday_fixes, "sua", weekday_fixes),
+        guardrail_result(3, "c3_chu_la", not foreign, "bo_ky_tu", foreign),
     ]
     if intent in BY_INTENT and has_cause:
         checks.append(guardrail_result(1, "b3_cau_dau_thang", BY_INTENT[intent].answers_directly(first), "chi_do",
@@ -329,6 +349,11 @@ def self_check() -> None:
     assert lead_in("1.4.a", spans_table, [{"chunk_id": 7}], {7: article}) == \
         ["Điều 13. Xử phạt", "4. Phạt tiền từ 8.000.000 đồng đối với:"], "điểm đọc cùng câu dẫn của khoản"
     assert guardrail_result(3, "x", True, "bo")["hanh_dong"] == "", "đạt thì không có hành động"
+    assert clean_model_text("TNCN (thu nhập宅 tạm nộp) là 20% [n].") == ("TNCN (thu nhập tạm nộp) là 20%.", ["宅"])
+    assert clean_model_text("Phạt 8 triệu [1].") == ("Phạt 8 triệu [1].", []), "dấu thật giữ nguyên"
+    assert clean_model_text("Thuế thu nhập cá nhân đ ư ơ ă â ê ô") [1] == [], "chữ tiếng Việt không phải chữ lạ"
+    updated, _ = cite_mentioned_codes({"can_cu": [], "giai_thich": "Theo Điều 1.4.a, phạt 8 triệu."}, table)
+    assert updated["giai_thich"] == "[1], phạt 8 triệu.", updated["giai_thich"]
     text = "Điều 13.\n1. Phạt cảnh cáo.\n4. Phạt tiền từ 8.000.000 đồng.\n"
     articles = [{"chunk_id": 7}]
     table = {"1.4": [1, text.index("4. "), len(text)]}

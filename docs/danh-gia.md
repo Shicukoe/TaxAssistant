@@ -58,6 +58,7 @@ Công đoạn rủi ro nhất: các công cụ tra cứu luật thương mại d
 | b4 | Có dữ kiện khoảng (`<du_kien>`) mà câu trả lời không dẫn khối khớp khoảng | Chế độ đo |
 | b5 | Model ghi mã khối vào chữ ("theo khoản 1.4.a") | Đổi thành dấu `[n]`; mã chưa có trong căn cứ thì thêm vào. Mã chỉ là một số chỉ nhận khi đứng sau "khoản / điểm / khối / mã / đoạn" |
 | c | **Mọi con số và ngày** trong câu trả lời phải có trong đoạn trích đã qua kiểm, câu hỏi, mốc thời gian, hoặc dữ kiện code tính. So chuỗi, rồi so **theo giá trị** các con số có đơn vị ("8 triệu" = "8.000.000 đồng"; hai đầu của "từ 5 đến 8 triệu"). Căn cứ của một điểm gồm cả câu dẫn của khoản chứa nó và phần đầu Điều (mức phạt thường nằm ở câu dẫn). Trừ dấu `[n]`, số của chỗ dẫn ("khoản 1 Điều 9", số hiệu văn bản), số thứ tự đầu dòng. Ngày đầy đủ và câu "ngày X là thứ Y" kiểm nguyên ngày | Gắn cờ "con số chưa có căn cứ" (hiện cả khi mở lại hội thoại); thứ trong tuần ghi sai cạnh một ngày đủ năm → code sửa |
+| c3 | Ký tự ngoài chữ Latin / tiếng Việt (chữ Hán, Kirin…) lọt vào câu trả lời; dấu giữ chỗ `[n]` chép nguyên từ hướng dẫn | Bỏ ký tự / dấu đó, ghi lại |
 | d | Không tìm được đoạn nào | Không gọi model; trả "không có căn cứ" |
 | e | Nhãn hết hiệu lực, bị thay / chấm dứt, công văn, OCR, cách ly lấy theo dữ liệu, không theo lời model | — |
 | f | `llama-server` quá giờ (`LLM_TIMEOUT_SECONDS`) hoặc lỗi | Báo lỗi rõ, không trả câu dở |
@@ -108,7 +109,8 @@ Theo model (`config.SAMPLING_BY_MODEL`, chọn theo `LLM_MODEL`): Qwen3.5 temper
 | Quan hệ thay thế đọc từ chữ, so với ngày hết hiệu lực của cổng | Khớp ngày 108/113 (96%) |
 | Kéo Điều dẫn chiếu (mẫu 300 đoạn) | Tìm được Điều đích 98% |
 | Tìm kiếm, 22 câu (recall@5 / MRR@10 / recall@20) | Từ khoá 0,364 / 0,297 / 0,455 · theo nghĩa 0,909 / 0,786 / 0,909 · **kết hợp 0,909 / 0,683 / 0,909** |
-| Cả luồng, 22 câu, LFM3-1.7B, CPU 4 luồng (`measure_answers`) | Có trích dẫn đạt 12–13/22 · dẫn đúng văn bản 11–12/22 · link căn cứ sai 0 · trung bình 35 giây, chậm nhất 52 giây khi chạy một mình |
+| Cả luồng, 22 câu, LFM3-1.7B, CPU 4 luồng (`measure_answers`) | Trích bằng mã khối: có trích dẫn đạt **22/22** · dẫn đúng văn bản 19/22 · trích dẫn bị bỏ 0 · câu đầu trả lời thẳng 20/20 · link căn cứ sai 0 · trung bình 58 giây, chậm nhất 79 giây. Lỗi theo tầng: g 15 câu (chưa có ngưỡng), b5 11 câu (mã khối trong chữ — đã đổi thành `[n]`), c 6 câu. Trước khi trích bằng mã: 12–13/22, 11–12/22, 62 trích dẫn bị bỏ, 35 giây |
+| Cả luồng, 22 câu, Qwen3.5-4B, GPU (`measure_answers`) | Trích bằng mã khối: có trích dẫn đạt 22/22 · dẫn đúng văn bản **21/22** · trích dẫn bị bỏ 0 · câu đầu trả lời thẳng 18/20 · 10 giây trung bình. Trước khi trích bằng mã: 18/22, 16/22, 25 trích dẫn bị bỏ |
 | Guardrail g, ONNX float32 so với PyTorch (51 cặp thật) | Lệch 0,0000; int8 đổi kết quả 17–35/51 cặp → không dùng |
 | Guardrail g, câu đúng so với câu sai đối tượng | 0,806 so với 0,780 — chồng nhau, chưa đặt được ngưỡng |
 | Tốc độ CPU 4 luồng (laptop, llama-bench) | Qwen3.5-4B đọc 46 / viết 5,7 token/giây · Qwen3.5-2B 127 / 16 |
