@@ -26,33 +26,41 @@ from app.answer.compute_facts import match_ranges
 from app.answer.load_articles import (
     Unit, clean_text, expiry_note, load_chunk_texts, load_provision_spans, provision_label, split_into_units,
 )
-from app.answer.read_legal_expressions import remove_diacritics
+from app.answer.read_legal_expressions import ARTICLE_HEADING, CLAUSE_LABEL, remove_diacritics
 
 MAX_CHARS_PER_ARTICLE = 6000
 MAX_REFERENCED_CHARS = 3000  # Điều được dẫn chiếu: chỉ để model thấy nửa còn lại của quy định
-# Tổng chữ luật đưa model. Trên CPU, thời gian chủ yếu là đọc ngữ cảnh (docs/danh-gia.md, Số đo) → Điều dài chỉ đưa
-# phần đầu và các khối khớp câu hỏi nhất (select_units). Câu nhiều ý cần nhiều mảng luật hơn.
-CONTEXT_CHAR_BUDGET = 10000
-MULTI_PART_CONTEXT_CHAR_BUDGET = 16000
+# Tổng chữ luật đưa model. Trên CPU, thời gian chủ yếu là đọc ngữ cảnh (máy chủ HP: 48 token/giây) → Điều dài chỉ đưa
+# phần đầu và các khối khớp câu hỏi nhất (select_units); ngân sách chia kiểu rót nước (share_budget). Câu nhiều ý cần
+# nhiều mảng luật hơn.
+CONTEXT_CHAR_BUDGET = 6500
+MULTI_PART_CONTEXT_CHAR_BUDGET = 11000
 MAX_UNIT_CHARS = 2500  # một khối dài hơn (Điều không chia khoản) chỉ đưa phần đầu
 WORD = re.compile(r"[a-z0-9]+")
 RANGE_MATCH_BONUS = 10
 MAX_SOURCES = 6
+# can_cu viết trước tra_loi: mỗi token ở đây là thời gian người hỏi chưa thấy kết luận → `y` chỉ là một cụm ngắn
+SOURCE_NOTE_CHARS = 60
+EXPLANATION_CHARS = 500  # 1–2 câu, tối đa 3 khi nhiều trường hợp (văn phong tra nhanh)
 SYSTEM_PROMPT = (
     "Bạn là trợ lý tra cứu pháp luật thuế Việt Nam cho một kế toán đang cần tra nhanh trong lúc làm việc. Chỉ dùng các "
-    "khối luật bên dưới; không dùng hiểu biết riêng. Mỗi đoạn <doan so=\"N\"> có <nguon> (văn bản, Điều) và các khối "
-    "<khoan ma=\"…\"> là chữ của luật.\n"
+    "khối luật bên dưới; không dùng hiểu biết riêng. Mỗi đoạn <doan> là một Điều luật: thuộc tính van_ban, dieu cho "
+    "biết văn bản và Điều (ghi_chu, hieu_luc nếu có); các khối <khoan ma=\"…\"> là chữ của luật.\n"
     "Viết theo thứ tự:\n"
-    "- can_cu: các khối dùng để trả lời, mỗi khối ghi ma = đúng mã trong ma=\"…\" và y = một câu ngắn nói khối đó quy "
-    "định gì. Chỉ chọn khối áp dụng đúng đối tượng và đúng trường hợp của câu hỏi. Khối đầu tiên là khối trả lời "
-    "trực tiếp.\n"
+    "- can_cu: các khối dùng để trả lời, mỗi khối ghi ma = đúng mã trong ma=\"…\" và y = vài từ nói khối đó quy định "
+    "gì (như \"chậm 61–90 ngày: phạt 8–15 triệu\"). Chỉ chọn khối áp dụng đúng đối tượng và đúng trường hợp của câu "
+    "hỏi. Khối đầu tiên là khối trả lời trực tiếp.\n"
     "- tra_loi: MỘT câu trả lời thẳng câu hỏi. {intent_hint}\n"
-    "- giai_thich: 1–3 câu ngắn nói vì sao. Câu nào có con số, thời hạn hay quy định thì ghi [n] ở cuối câu, n là thứ tự "
-    "của khối trong can_cu (bắt đầu từ 1). Nhiều trường hợp thì viết nếu–thì, trường hợp khớp câu hỏi trước.\n"
+    "- giai_thich: 1–2 câu ngắn nói vì sao (nhiều trường hợp thì tối đa 3). Câu nào có con số, thời hạn hay quy định "
+    "thì ghi [n] ở cuối câu, n là thứ tự của khối trong can_cu (bắt đầu từ 1). Nhiều trường hợp thì viết nếu–thì, "
+    "trường hợp khớp câu hỏi trước.\n"
     "- co_can_cu = true khi có khối trả lời được câu hỏi.\n"
     "Quy tắc:\n"
-    "- Không mở đầu bằng \"Theo\" hay \"Căn cứ\". Không viết mã khối (như 1.4.a) vào tra_loi, giai_thich — chỉ dùng "
-    "dấu [n]. Viết số dễ đọc: \"8 đến 15 triệu đồng\", \"thứ Hai, 02/11/2026\".\n"
+    "- tra_loi và giai_thich viết bằng lời của bạn, như kế toán trả lời đồng nghiệp: câu ngắn, tự nhiên. Không chép "
+    "nguyên câu luật; không chép van_ban, dieu hay mã khối vào câu — nguồn đã có trong can_cu, trong câu chỉ dùng dấu "
+    "[n]. Không mở đầu bằng \"Theo\" hay \"Căn cứ\". Viết số dễ đọc: \"8 đến 15 triệu đồng\", \"thứ Hai, 02/11/2026\".\n"
+    "- Ví dụ cách viết (không phải dữ kiện): hỏi \"Nộp tờ khai chậm 75 ngày phạt bao nhiêu?\" → tra_loi \"Bị phạt từ 8 "
+    "đến 15 triệu đồng.\", giai_thich \"Mức này áp dụng khi nộp chậm từ 61 đến 90 ngày [1].\"\n"
     "- Có <du_kien> thì dùng nguyên dữ kiện đó, không tự so khoảng, không tự tính lại ngày.\n"
     "- Đoạn ghi ĐÃ HẾT HIỆU LỰC: chỉ dùng khi không có đoạn nào khác, và nói rõ văn bản đó đã hết hiệu lực.\n"
     "- Khối chỉ dẫn sang văn bản không có trong các đoạn: nói rõ cần xem văn bản đó.\n"
@@ -69,7 +77,8 @@ def answer_schema(codes: list[str], part_count: int) -> dict:
     cho mỗi ý — chỉ dặn bằng lời thì model nhỏ thường gộp thành một câu chung chung."""
     sources = {"type": "array", "maxItems": MAX_SOURCES, "items": {
         "type": "object",
-        "properties": {"ma": {"enum": codes} if codes else {"type": "string"}, "y": {"type": "string", "maxLength": 200}},
+        "properties": {"ma": {"enum": codes} if codes else {"type": "string"},
+                       "y": {"type": "string", "maxLength": SOURCE_NOTE_CHARS}},
         "required": ["ma", "y"], "additionalProperties": False}}
     flag = {"type": "boolean"}
     if part_count > 1:
@@ -79,7 +88,7 @@ def answer_schema(codes: list[str], part_count: int) -> dict:
         properties = {"can_cu": sources, "tung_y": each_part, "co_can_cu": flag}
     else:
         properties = {"can_cu": sources, "tra_loi": {"type": "string", "maxLength": 400},
-                      "giai_thich": {"type": "string", "maxLength": 900}, "co_can_cu": flag}
+                      "giai_thich": {"type": "string", "maxLength": EXPLANATION_CHARS}, "co_can_cu": flag}
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
 
 
@@ -108,11 +117,27 @@ def select_units(units: list[Unit], texts: dict[str, str], query: str, limit: in
     return [u for u in units if u.code in picked]
 
 
+def share_budget(wants: list[int], budget: int) -> list[int]:
+    """Chia `budget` ký tự cho các Điều kiểu rót nước: Điều cần ít lấy đủ, phần dư dồn đều cho các Điều còn lại.
+    Chia đều cứng thì Điều ngắn bỏ phí phần của nó còn Điều dài bị cắt mất khối cần."""
+    limits, left = [0] * len(wants), budget
+    for position, index in enumerate(sorted(range(len(wants)), key=lambda i: wants[i])):
+        limits[index] = min(wants[index], left // (len(wants) - position))
+        left -= limits[index]
+    return limits
+
+
+def unit_for_model(unit: Unit, text: str) -> str:
+    """Chữ của khối không kèm nhãn đầu ("4.", "a)", "Điều 13.") — mã đã nói vị trí; nhãn là thứ model hay chép vào câu
+    trả lời. Chỉ đổi chữ đưa model; trích dẫn hiện ra cắt từ chữ gốc theo bảng mã."""
+    label = ARTICLE_HEADING if unit.level == "dau" else CLAUSE_LABEL
+    return label.sub("", text, count=1) or text
+
+
 def build_context(articles: list[dict], texts: dict[int, str], spans: dict[int, list], query: str,
                   question: str, budget: int) -> tuple[str, dict[str, list[int]], list[dict]]:
     """Ngữ cảnh đưa model, bảng mã khối → [số đoạn, đầu, cuối] (check_answer chèn nguyên văn theo bảng này), dữ kiện
     khoảng (compute_facts.match_ranges)."""
-    per_article = budget // max(len(articles), 1)
     all_units, unit_texts = {}, {}
     for number, article in enumerate(articles, start=1):
         text = texts[article["chunk_id"]]
@@ -125,25 +150,28 @@ def build_context(articles: list[dict], texts: dict[int, str], spans: dict[int, 
             unit_texts[unit.code] = clean_text(text[unit.start:unit.end])[:MAX_UNIT_CHARS]
     facts, dropped = match_ranges(question, unit_texts)
     matched = {fact["ma"] for fact in facts}
+    kept_units = {number: [u for u in all_units[number] if u.code not in dropped] for number in all_units}
+    wants = [min(MAX_REFERENCED_CHARS if article.get("dan_chieu") else MAX_CHARS_PER_ARTICLE,
+                 sum(len(unit_texts[u.code]) for u in kept_units[number]))
+             for number, article in enumerate(articles, start=1)]
+    limits = share_budget(wants, budget)
     blocks, table = [], {}
     for number, article in enumerate(articles, start=1):
-        limit = min(MAX_CHARS_PER_ARTICLE, per_article)
-        note = ""
+        limit = limits[number - 1]
+        # Nguồn đi trong thuộc tính, không viết thành câu, không có dấu [n] — model nhỏ chép nguyên chữ ở gần chỗ nó viết
+        attributes = {"so": number, "van_ban": f"{article['loai']} {article['so_hieu']}",
+                      "dieu": provision_label(article["dieu_level"], article["dieu_so"])}
         if reference := article.get("dan_chieu"):
-            limit = min(MAX_REFERENCED_CHARS, per_article)
-            note += (f", khoản {reference['khoan']}" if reference["vi_tri"] else "")
-            note += (f", được dẫn chiếu từ đoạn [{reference['tu_doan']}]" if reference["tu_doan"]
-                     else ", quy định chấm dứt khoản thu — văn bản về khoản thu đó không còn áp dụng")
+            attributes["dieu"] += f", khoản {reference['khoan']}" if reference["vi_tri"] else ""
+            attributes["ghi_chu"] = (f"được dẫn chiếu từ đoạn {reference['tu_doan']}" if reference["tu_doan"]
+                                     else "quy định chấm dứt khoản thu: văn bản về khoản thu đó không còn áp dụng")
         if article.get("het_hieu_luc"):
-            note += f". ĐÃ HẾT HIỆU LỰC: {expiry_note(article['het_hieu_luc'])}"
-        units = [u for u in all_units[number] if u.code not in dropped]
-        kept = select_units(units, unit_texts, query, limit, matched)
-        trimmed = len(kept) < len(all_units[number])
-        source = (f"{article['loai']} {article['so_hieu']} — {provision_label(article['dieu_level'], article['dieu_so'])}"
-                  f". {article['dieu_ten'] or ''}{note}{' (chỉ đưa các khối liên quan)' if trimmed else ''}")
-        lines = [f'<doan so="{number}">', f"<nguon>{source.strip()}</nguon>"]
+            attributes["hieu_luc"] = f"ĐÃ HẾT HIỆU LỰC: {expiry_note(article['het_hieu_luc'])}"
+        kept = select_units(kept_units[number], unit_texts, query, limit, matched)
+        lines = ["<doan " + " ".join(f'{key}="{str(value).replace(chr(34), chr(39))}"'
+                                     for key, value in attributes.items()) + ">"]
         for unit in kept:
-            lines.append(f'<khoan ma="{unit.code}">{unit_texts[unit.code]}</khoan>')
+            lines.append(f'<khoan ma="{unit.code}">{unit_for_model(unit, unit_texts[unit.code])}</khoan>')
             table[unit.code] = [number, unit.start, unit.end]
         blocks.append("\n".join(lines + ["</doan>"]))
     return "\n\n".join(blocks), table, facts
@@ -272,6 +300,9 @@ def self_check() -> None:
     raw = '{"can_cu": [], "tung_y": [{"tra_loi": "Được trừ."}, {"tra_loi": "Phạt 2'
     assert live_conclusion(raw, ["Chi phí", "Xử phạt"]) == "1. Chi phí: Được trừ.\n\n2. Xử phạt: Phạt 2"
     assert join_parts(["A"], ["x"]) == "1. A: x"
+    assert share_budget([500, 4000, 4000], 6500) == [500, 3000, 3000], "Điều ngắn lấy đủ, phần dư dồn cho Điều dài"
+    assert share_budget([100, 200], 6500) == [100, 200] and share_budget([], 6500) == []
+    assert sum(share_budget([3000, 3000, 3000], 6500)) <= 6500
     schema = answer_schema(["1", "1.2"], 1)
     assert list(schema["properties"]) == ["can_cu", "tra_loi", "giai_thich", "co_can_cu"], "căn cứ trước, cờ sau cùng"
     assert schema["properties"]["can_cu"]["items"]["properties"]["ma"] == {"enum": ["1", "1.2"]}, "mã bị grammar ép"
@@ -285,7 +316,7 @@ def self_check() -> None:
                "4. Phạt tiền từ 8.000.000 đồng đến 15.000.000 đồng đối với một trong các hành vi sau:\n"
                "a) Nộp hồ sơ khai thuế quá thời hạn từ 61 ngày đến 90 ngày;\n"
                "b) Nộp hồ sơ khai thuế quá thời hạn từ 91 ngày trở lên nhưng không phát sinh số thuế phải nộp;\n")
-    starts = {key: article.index(key) for key in ("1. ", "3. ", "4. ", "a) ", "b) ")}
+    starts = {key: article.index("\n" + key) + 1 for key in ("1. ", "3. ", "4. ", "a) ", "b) ")}  # nhãn đầu dòng
     spans = [("khoan", "1", starts["1. "], starts["3. "]), ("khoan", "3", starts["3. "], starts["4. "]),
              ("khoan", "4", starts["4. "], len(article)), ("diem", "a", starts["a) "], starts["b) "]),
              ("diem", "b", starts["b) "], len(article))]
@@ -294,13 +325,15 @@ def self_check() -> None:
     question = "Nộp hồ sơ khai thuế chậm 75 ngày thì bị phạt bao nhiêu?"
     context, table, facts = build_context(articles, {7: article}, {7: spans}, question, question, 10_000)
     assert [f["ma"] for f in facts] == ["1.4.a"], facts
-    assert '<khoan ma="1.4.a">a) Nộp hồ sơ khai thuế quá thời hạn từ 61 ngày đến 90 ngày;</khoan>' in context, context
+    assert '<khoan ma="1.4.a">Nộp hồ sơ khai thuế quá thời hạn từ 61 ngày đến 90 ngày;</khoan>' in context, context
+    assert '<doan so="1" van_ban="Văn bản hợp nhất 27/2026/VBHN-NĐ-BTC" dieu="Điều 13">' in context, context
+    assert '<khoan ma="1">Xử phạt hành vi vi phạm' in context and "[" not in context, "không nhãn Điều, không dấu [n]"
     assert 'ma="1.3"' not in context and 'ma="1.4.b"' not in context, "khối có khoảng ngày không chứa 75 bị rút"
     assert 'ma="1.4"' in context, "câu dẫn có mức tiền của khoản 4 giữ lại"
     assert article[table["1.4.a"][1]:table["1.4.a"][2]].startswith("a) Nộp hồ sơ"), "bảng mã → vị trí chữ gốc"
     assert "75 ngày trong câu hỏi thuộc khối 1.4.a" in facts_block(facts, [])
     small, _, _ = build_context(articles, {7: article}, {7: spans}, question, "Thuế suất?", 250)
-    assert 'ma="1"' in small and "chỉ đưa các khối liên quan" in small, "Điều dài: phần đầu + khối khớp câu hỏi"
+    assert 'ma="1"' in small and 'ma="1.4.a"' not in small, "Điều dài: phần đầu + khối khớp câu hỏi"
     print("PASS")
 
 

@@ -7,7 +7,11 @@ nhớ, bước cuối không lưu (answer_graph.skip_saving). Chỉ số:
   - trích dẫn bị bỏ;
   - link căn cứ trỏ đúng chỗ: link của mỗi trích dẫn đạt (present_answer.citation_view) phải mở đúng văn bản chứa
     đoạn trích, và chỗ nó trỏ tới (khoản / điểm) phải có trên trang văn bản (read_library.load_document);
-  - thời gian từng câu (trung bình, chậm nhất), câu lỗi.
+  - thời gian từng câu (trung bình, chậm nhất), câu lỗi;
+  - tốc độ: token vào / ra của lần gọi viết câu trả lời, giây tới khi kết luận bắt đầu hiện (chữ đầu tiên của tra_loi
+    chạy ra giao diện). Trên CPU, thời gian ≈ token vào / tốc độ đọc + token ra / tốc độ sinh (docs/danh-gia.md);
+  - văn phong: số từ của câu trả lời, số câu mở đầu bằng "Theo" / "Căn cứ", số câu mà đoạn đầu còn chép dòng nguồn /
+    chỗ dẫn sau mọi guardrail (COPIED_SOURCE_LEFT).
 
 Chạy (cần llama-server model viết, server embedding, Postgres; mất 15–30 phút trên CPU):
     python -m app.answer.measure_answers                          in từng câu và bảng tổng
@@ -20,6 +24,7 @@ Bài tự kiểm: python -m app.answer.measure_answers --check
 import argparse
 import asyncio
 import json
+import re
 import sys
 import time
 import uuid
@@ -36,6 +41,10 @@ from app.answer.present_answer import citation_view, is_dropped
 from app.web import read_library
 
 DEFAULT_FILE = Path(__file__).with_name("search_eval_questions.json")
+OPENS_WITH_SOURCE = re.compile(r"\s*(Theo|Căn cứ)\b")  # quy tắc văn phong: không mở đầu bằng tên văn bản
+# Đoạn đầu câu trả lời (sau mọi guardrail) còn dấu vết chép dòng nguồn / chỗ dẫn — đo, độc lập với cách b6 sửa
+COPIED_SOURCE_LEFT = re.compile(r"—|Văn bản hợp nhất|^(?:Nghị định|Thông tư|Luật|Quyết định)\b|dẫn chiếu từ đoạn"
+                                r"|^\s*\[\d|^\s*Gồm \[|Điều \d+\.\s|chỉ đưa các khối|ĐÃ HẾT HIỆU LỰC", re.MULTILINE)
 CHUNK_DOCUMENTS_SQL = "select id, document_id::text from chunks where id = any(%s)"
 
 
@@ -67,17 +76,22 @@ async def anchors_of_pages(document_ids: set[str]) -> dict[str, set[str]]:
     return anchors
 
 
-def question_row(item: dict, state: dict, seconds: float, error: str | None, link_problems: list[str]) -> dict:
+def question_row(item: dict, state: dict, seconds: float, error: str | None, link_problems: list[str],
+                 first_text_seconds: float | None = None) -> dict:
     """Kết quả một câu — đủ để so giữa hai lần đo (kết luận, từng trích dẫn)."""
     citations = state.get("citations") or []
     verified = [c for c in citations if c.get("trang_thai") == "dat"]
     expected = {reference.split("|")[0] for reference in item.get("dung", [])}
     write = next(iter(state.get("write_usage") or []), {})
     checks = {c["ten"]: c["dat"] for c in state.get("guardrail_checks") or []}
+    conclusion = (state.get("draft") or {}).get("ket_luan") or ""
     return {
         "hoi": item["hoi"], "nguon": item.get("nguon"), "dap_an": item.get("dap_an"), "loi": error,
         "giay": round(seconds, 1), "giay_viet": round(write.get("duration_ms", 0) / 1000, 1),
+        "giay_thay_ket_luan": round(first_text_seconds, 1) if first_text_seconds is not None else None,
         "token_vao": write.get("input_tokens"), "token_ra": write.get("output_tokens"),
+        "so_tu": len(conclusion.split()), "mo_dau_theo": bool(OPENS_WITH_SOURCE.match(conclusion)),
+        "cau_dau_chep_nguon": bool(COPIED_SOURCE_LEFT.search(conclusion.split("\n\n")[0])),
         "trich_dan_dat": len(verified), "trich_dan_bo": sum(is_dropped(c) for c in citations),
         "dan_dung_van_ban": bool(expected & {c.get("so_hieu") for c in verified}),
         "co_can_cu": state.get("has_cause"), "link_sai": link_problems,
@@ -87,14 +101,20 @@ def question_row(item: dict, state: dict, seconds: float, error: str | None, lin
         # tên phép kiểm không đạt — đếm theo tầng ở summarize
         "guardrail_khong_dat": [f"{c['tang']}:{c['ten']}" for c in state.get("guardrail_checks") or [] if not c["dat"]],
         "con_so_chua_can_cu": state.get("unverified_numbers"),
-        "ket_luan": (state.get("draft") or {}).get("ket_luan"),
+        "ket_luan": conclusion or None,
         "trich_dan": [{key: c.get(key) for key in ("ma", "doan", "trang_thai", "so_hieu", "vi_tri", "y", "trich_dan")}
                       for c in citations],
     }
 
 
+def average(values: list) -> float | None:
+    values = [value for value in values if value is not None]
+    return round(sum(values) / len(values), 1) if values else None
+
+
 def summarize(rows: list[dict]) -> dict:
     seconds = [row["giay"] for row in rows if not row["loi"]]
+    written = [row for row in rows if not row["loi"] and row.get("token_ra")]  # câu có gọi model viết
     return {
         "so_cau": len(rows),
         "co_trich_dan_dat": sum(row["trich_dan_dat"] > 0 for row in rows),
@@ -112,6 +132,12 @@ def summarize(rows: list[dict]) -> dict:
         "cau_loi": sum(bool(row["loi"]) for row in rows),
         "giay_trung_binh": round(sum(seconds) / len(seconds), 1) if seconds else None,
         "giay_cham_nhat": max(seconds, default=None),
+        "giay_thay_ket_luan": average([row.get("giay_thay_ket_luan") for row in written]),
+        "token_vao": average([row["token_vao"] for row in written]),
+        "token_ra": average([row["token_ra"] for row in written]),
+        "so_tu": average([row.get("so_tu") for row in written]),
+        "mo_dau_theo": sum(bool(row.get("mo_dau_theo")) for row in rows),
+        "cau_dau_chep_nguon": sum(bool(row.get("cau_dau_chep_nguon")) for row in rows),
     }
 
 
@@ -129,10 +155,16 @@ async def measure(path: Path, out: Path | None) -> dict:
     graph = build_answer_graph(InMemorySaver(), save_answers=False)
     rows = []
     for item in questions:
-        thread_id, started, state = str(uuid.uuid4()), time.perf_counter(), {}
+        thread_id, started, state, first_text = str(uuid.uuid4()), time.perf_counter(), {}, None
         try:
-            async for chunk in graph.astream({"question": item["hoi"], "thread_id": thread_id, "started_at": time.time()},
-                                             {"configurable": {"thread_id": thread_id}}, stream_mode="updates"):
+            # "custom": bản đang viết mà giao diện nhận (write_answer.show_progress) — đo lúc kết luận bắt đầu hiện
+            async for mode, chunk in graph.astream(
+                    {"question": item["hoi"], "thread_id": thread_id, "started_at": time.time()},
+                    {"configurable": {"thread_id": thread_id}}, stream_mode=["updates", "custom"]):
+                if mode == "custom":
+                    if first_text is None and (chunk or {}).get("dang_viet"):
+                        first_text = time.perf_counter() - started
+                    continue
                 for update in chunk.values():
                     state.update(update or {})
             error = None
@@ -142,10 +174,12 @@ async def measure(path: Path, out: Path | None) -> dict:
         citations = state.get("citations") or []
         chunk_documents = await chunk_documents_of([state])
         anchors = await anchors_of_pages({c["document_id"] for c in citations if c.get("trang_thai") == "dat"})
-        row = question_row(item, state, seconds, error, citation_link_problems(citations, chunk_documents, anchors))
+        row = question_row(item, state, seconds, error, citation_link_problems(citations, chunk_documents, anchors),
+                           first_text)
         rows.append(row)
-        print(json.dumps({key: row[key] for key in ("hoi", "giay", "trich_dan_dat", "trich_dan_bo", "dan_dung_van_ban",
-                                                     "y_dinh", "cau_dau_thang", "link_sai", "loi")},
+        print(json.dumps({key: row[key] for key in ("hoi", "giay", "giay_thay_ket_luan", "token_vao", "token_ra",
+                                                     "trich_dan_dat", "trich_dan_bo", "dan_dung_van_ban", "y_dinh",
+                                                     "cau_dau_thang", "link_sai", "loi")},
                          ensure_ascii=False), flush=True)
         if out:
             out.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -168,7 +202,13 @@ def self_check() -> None:
     total = summarize([row, failed])
     assert total == {"so_cau": 2, "co_trich_dan_dat": 1, "dan_dung_van_ban": 1, "trich_dan_bo": 1, "link_sai": 0,
                      "cau_dau_thang": "0/0", "dan_khoi_khop_khoang": "0/0", "guardrail_khong_dat": {},
-                     "cau_loi": 1, "giay_trung_binh": 30.0, "giay_cham_nhat": 30.0}, total
+                     "cau_loi": 1, "giay_trung_binh": 30.0, "giay_cham_nhat": 30.0, "giay_thay_ket_luan": None,
+                     "token_vao": None, "token_ra": None, "so_tu": None, "mo_dau_theo": 0,
+                     "cau_dau_chep_nguon": 0}, total
+    written = question_row(item, {**state, "write_usage": [{"input_tokens": 3000, "output_tokens": 200}],
+                                  "draft": {"ket_luan": "Theo Điều 13, phạt 8 triệu."}}, 40, None, [], 12.34)
+    assert written["giay_thay_ket_luan"] == 12.3 and written["so_tu"] == 6 and written["mo_dau_theo"]
+    assert summarize([written])["token_ra"] == 200
     print("PASS")
 
 

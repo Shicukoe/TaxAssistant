@@ -70,14 +70,16 @@ State là `AnswerState` (TypedDict) trong `answer_graph.py`. State chỉ giữ t
 
 - **Khối có mã** (`load_articles.split_into_units`): phần đầu Điều `N`, khoản `N.k`, câu dẫn của khoản có điểm `N.k`, điểm `N.k.d` (điểm nằm thẳng trong Điều: `N.d`). `N` là số đoạn trong ngữ cảnh.
 - **Chữ sạch:** bỏ số chú thích của văn bản hợp nhất ("b)[85]"), gộp khoảng trắng — chỉ để model đọc. Trích dẫn hiện ra là chữ gốc.
-- **Ngân sách:** tổng ≤ 10.000 ký tự (câu nhiều ý ≤ 16.000). Điều dài: phần đầu Điều + khối có nhiều từ chung với câu hỏi + khối khớp dữ kiện khoảng; điểm được chọn kéo theo câu dẫn của khoản chứa nó.
+- **Ngân sách:** tổng ≤ 6.500 ký tự (câu nhiều ý ≤ 11.000). Trên CPU, đọc ngữ cảnh chiếm phần lớn thời gian. Ngân sách chia kiểu "rót nước": Điều ngắn lấy đủ, phần dư dồn cho Điều dài — không chia đều rồi bỏ phí. Điều dài: phần đầu Điều + khối có nhiều từ chung với câu hỏi + khối khớp dữ kiện khoảng; điểm được chọn kéo theo câu dẫn của khoản chứa nó. Không bớt số Điều: model dẫn từ mọi thứ hạng tìm kiếm.
 - **Dữ kiện code tính** (`compute_facts.py`, khối `<du_kien>`): con số trong câu hỏi thuộc khoảng của khối nào (so theo giá trị và đơn vị, `read_legal_expressions.find_ranges`); khi khớp, các khối khác cùng Điều có khoảng cùng đơn vị mà không chứa con số bị rút khỏi ngữ cảnh. Thời hạn rơi vào ngày nghỉ: lịch đã lùi sang ngày làm việc.
 
+- **Không để mồi chép:** model nhỏ hay chép nguyên chữ ở gần chỗ nó đang viết. Nguồn đi trong thuộc tính của thẻ (`van_ban`, `dieu`, `ghi_chu`, `hieu_luc`), không viết thành câu; không có dấu `[n]` nào trong ngữ cảnh; chữ của khối bỏ nhãn đầu ("4.", "a)", "Điều 13.") vì mã đã nói vị trí. Trích dẫn hiện ra vẫn là chữ gốc cắt từ Điều đã lưu.
+
 ```
-<doan so="1">
-<nguon>Văn bản hợp nhất 27/2026/VBHN-NĐ-BTC — Điều 13. Xử phạt hành vi vi phạm về thời hạn nộp hồ sơ khai thuế</nguon>
-<khoan ma="1.4">4. Phạt tiền từ 8.000.000 đồng đến 15.000.000 đồng đối với một trong các hành vi sau:</khoan>
-<khoan ma="1.4.a">a) Nộp hồ sơ khai thuế quá thời hạn từ 61 ngày đến 90 ngày;</khoan>
+<doan so="1" van_ban="Văn bản hợp nhất 27/2026/VBHN-NĐ-BTC" dieu="Điều 13">
+<khoan ma="1">Xử phạt hành vi vi phạm về thời hạn nộp hồ sơ khai thuế</khoan>
+<khoan ma="1.4">Phạt tiền từ 8.000.000 đồng đến 15.000.000 đồng đối với một trong các hành vi sau:</khoan>
+<khoan ma="1.4.a">Nộp hồ sơ khai thuế quá thời hạn từ 61 ngày đến 90 ngày;</khoan>
 </doan>
 
 <du_kien>
@@ -94,16 +96,17 @@ State là `AnswerState` (TypedDict) trong `answer_graph.py`. State chỉ giữ t
    "giai_thich": "Mức này áp dụng khi nộp chậm từ 61 đến 90 ngày [1].",
    "co_can_cu": true}
   ```
-- `ma` là `enum` các mã đã đưa: model không ghi được chỗ trích không có. `y` không hiện cho người đọc.
+- `ma` là `enum` các mã đã đưa: model không ghi được chỗ trích không có. `y` không hiện cho người đọc — chỉ là một cụm ngắn (≤ 60 ký tự) để model ghi khối nói gì trước khi trả lời; dài hơn thì kết luận hiện muộn (mỗi token trước `tra_loi` là thời gian người hỏi nhìn màn hình trống).
+- Độ dài: `tra_loi` một câu; `giai_thich` 1–2 câu, tối đa 3 khi có nhiều trường hợp (≤ 500 ký tự).
 - Câu nhiều ý: `tung_y` (một câu trả lời cho mỗi ý) thay cho `tra_loi` + `giai_thich`.
-- Prompt hệ thống chung + một dòng hướng dẫn theo ý định. Thông số lấy mẫu theo model (`config.SAMPLING_BY_MODEL`).
+- Prompt hệ thống chung + một dòng hướng dẫn theo ý định + một ví dụ ngắn về cách viết (lời của model, câu tự nhiên, không chép câu luật). Văn phong do prompt dẫn, không do khuôn trong code; guardrail chỉ sửa lỗi chép theo loại (b6). Thông số lấy mẫu theo model (`config.SAMPLING_BY_MODEL`).
 - Câu trả lời chạy ra từng chữ qua `get_stream_writer` của LangGraph, luôn mang nhãn "Đang viết — chưa kiểm căn cứ"; bản đã kiểm thay thế khi xong.
 
 ## Kiểm
 
 Chi tiết từng guardrail: `../danh-gia.md`, mục 5. Thứ tự trong `check_answer.py`:
 
-1. Mã khối model ghi vào chữ → dấu `[n]` (b5).
+1. Mã khối model ghi vào chữ → dấu `[n]` (b5); đầu câu chép dòng nguồn / chỗ dẫn → bỏ, dấu `[n]` về cuối câu (b6).
 2. Mỗi căn cứ: mã → chữ gốc của khối (code cắt từ Điều đã lưu) → kiểm lại khớp từng chữ (a); mã không có (b); chữ OCR, văn bản cách ly → chỉ số hiệu + link (e).
 3. Đánh lại dấu `[n]` theo thứ tự căn cứ hiện ra, bỏ dấu trỏ tới căn cứ không có (b2).
 4. Sửa thứ trong tuần ghi sai cạnh một ngày đủ năm.

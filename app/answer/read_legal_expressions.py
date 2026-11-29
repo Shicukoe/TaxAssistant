@@ -44,9 +44,28 @@ REFERENCE = re.compile(r"(?:\bkhoản\s+(\d+)\s+(?:của\s+)?)?\bĐiều\s+(\d+[
 SOURCE_LABEL = re.compile(r"(?:khoản (?P<khoan>\S+) )?Điều (?P<dieu>\S+)")
 # Nhãn khoản / điểm ở đầu chữ: "1. ", "2a. ", "a) ", "đ) ".
 CLAUSE_LABEL = re.compile(r"^(?:\d+[a-zđ]?\.|[a-zđ]\))\s+")
+# Nhãn Điều ở đầu chữ của phần đầu Điều: "Điều 13. ", "Điều 5a. "
+ARTICLE_HEADING = re.compile(r"^Điều\s+\d+[a-zđ]?\.?\s+")
 # Nhãn đầu khoản / điểm rộng hơn, kể cả "1.2.", "a/", "a.": bỏ khi lấy chữ định nghĩa
 NUMBER_PREFIX = re.compile(r"^\s*(?:\d+(?:\.\d+)*[.)]|[a-zđ][)/.])\s*")
 
+
+# --- Dòng nguồn model chép vào đầu câu trả lời (check_answer.strip_copied_source, guardrail b6) ---
+DOCUMENT_TYPES = (r"(?:Văn bản hợp nhất|Bộ luật|Luật|Nghị định|Nghị quyết|Thông tư liên tịch|Thông tư|Quyết định"
+                  r"|Công văn|Pháp lệnh)")
+DOCUMENT_NUMBER = r"\d+(?:/\d{4})?/[0-9]*[A-ZĐ][A-ZĐa-zđ0-9-]*"  # cùng dạng số hiệu với REFERENCE_NUMBERS
+# Mỗi mẫu là một mẩu chép thừa có thể đứng đầu câu; bỏ lần lượt tới khi đầu câu không còn mẩu nào
+COPIED_SOURCE_PIECES = [
+    re.compile(rf"{DOCUMENT_TYPES}\s+(?:số\s+)?{DOCUMENT_NUMBER}"),            # "Nghị định 252/2026/NĐ-CP"
+    re.compile(rf"{DOCUMENT_TYPES}(?=\s*[—–:\[])"),                              # "Nghị định [3]:"
+    re.compile(r"\[\d+(?:\s*,\s*\d+)*\]"),                                       # dấu căn cứ đứng đầu
+    re.compile(r"(?:[Đđ]iều|[Kk]hoản|[Đđ]iểm|[Mm]ục)\s+\d+[a-zđ]?(?=[\s.,:;—–\[]|$)"),  # "Điều 13", "khoản 3"
+    re.compile(r"(?:\d+[a-zđ]?\.|[a-zđ]\))(?=\s)"),                              # nhãn khoản / điểm "3.", "a)"
+    re.compile(r"(?:[—–:;,.…]|-(?=\s))+"),                                       # dấu nối, dấu câu thừa
+]
+# "Theo / Căn cứ … ," — chỉ bỏ khi phần trước dấu phẩy là chỗ dẫn (có loại văn bản, Điều, khoản, dấu [n])
+SOURCE_OPENING = re.compile(r"(?:Theo|Căn cứ(?:\s+vào)?)\s+[^,:;]{0,150}?[,:;]\s*")
+REFERENCE_WORDS = re.compile(rf"{DOCUMENT_TYPES}|[Đđ]iều\s+\d|[Kk]hoản\s+\d|[Đđ]iểm\s+[a-zđ\d]|quy định|\[\d")
 
 # Số chú thích của văn bản hợp nhất dính vào chữ: "b)[85]", "01 tỷ đồng[3]" — bỏ trong chữ đưa model (chữ sạch)
 FOOTNOTE_MARK = re.compile(r"\[\d{1,3}\]")

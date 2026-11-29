@@ -8,6 +8,9 @@ b. mã khối phải thuộc bảng mã của câu hỏi này (grammar đã ép,
 b3. câu đầu trả lời thẳng theo ý định (answer_policies) — chế độ đo;
 b4. có dữ kiện khoảng mà câu trả lời không dẫn khối khớp khoảng — chế độ đo;
 b5. model ghi mã khối vào chữ ("theo khoản 1.4.a") → đổi thành dấu [n], mã chưa có trong căn cứ thì thêm vào;
+b6. đầu câu trả lời / giải thích chép dòng nguồn hoặc chỗ dẫn ("Nghị định 252/2026/NĐ-CP — 3. …", "[1], phạt …" do
+    b5 đổi "Theo Điều 1.4.a, phạt …") → bỏ phần chép, dấu [n] về cuối câu đầu. Nhận diện bằng mẫu chung
+    (read_legal_expressions.COPIED_SOURCE_PIECES) và tên Điều có trong ngữ cảnh của chính câu hỏi;
 c. con số trong câu trả lời phải có trong đoạn trích đã kiểm (so chuỗi, và so theo giá trị với con số có đơn vị: "8 triệu"
    = "8.000.000 đồng") — không thì gắn cờ; trừ số trong câu hỏi, năm của mốc, số hiệu văn bản, số của chỗ dẫn ("khoản 1
    Điều 9"), số thứ tự đầu dòng, dữ kiện code tính. Căn cứ của một điểm gồm cả câu dẫn của khoản chứa nó và phần đầu
@@ -33,8 +36,10 @@ from app.answer.compute_facts import dates_without_basis, fix_weekdays, with_cal
 from app.answer.load_articles import expiry_note, label_position, load_chunk_texts
 from app.answer.present_answer import SHOWN_STATES, render_answer
 from app.answer.read_legal_expressions import (
-    NUMBER_PATTERN, REFERENCE_NUMBERS, Quantity, find_quantities, find_ranges, readable_number,
+    COPIED_SOURCE_PIECES, NUMBER_PATTERN, REFERENCE_NUMBERS, REFERENCE_WORDS, SOURCE_OPENING, Quantity,
+    find_quantities, find_ranges, readable_number,
 )
+from app.answer.write_answer import conclusion_text
 
 MAX_QUOTE_CHARS = 1500  # khối rất dài (Điều không chia khoản): hiện phần đầu — vẫn là chữ gốc liền một mạch
 SOURCE_MARK = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
@@ -95,6 +100,55 @@ def cite_mentioned_codes(draft: dict, table: dict) -> tuple[dict, list[str]]:
         updated["tung_y"] = [{**part, "tra_loi": rewrite(part["tra_loi"])} for part in updated["tung_y"]]
     updated["can_cu"] = sources
     return updated, list(dict.fromkeys(mentioned))
+
+
+MIN_REMAINING_WORDS = 3  # bỏ xong mà còn ít hơn thì không sửa — câu đó chỉ là dòng nguồn, để b3 / người đọc thấy
+SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
+
+
+def strip_copied_source(text: str, titles: list[str]) -> tuple[str, str]:
+    """Bỏ phần chép dòng nguồn / chỗ dẫn ở đầu `text`; dấu [n] bị bỏ chuyển về cuối câu đầu. `titles`: tên các Điều
+    trong ngữ cảnh (model chép "Thời hạn nộp hồ sơ khai thuế —"). Trả (chữ đã sửa, phần đã bỏ — rỗng nếu không sửa)."""
+    rest, marks = text.lstrip(), []
+    while True:
+        before = rest
+        if (opening := SOURCE_OPENING.match(rest)) and REFERENCE_WORDS.search(opening.group()):
+            rest = rest[opening.end():]
+        for piece in COPIED_SOURCE_PIECES:
+            if match := piece.match(rest):
+                marks += re.findall(r"\[\d+(?:\s*,\s*\d+)*\]", match.group())
+                rest = rest[match.end():]
+        for title in titles:
+            if title and rest.lower().startswith(title.lower()) and re.match(r"\s*(?:[—–:\[(]|$)", rest[len(title):]):
+                rest = rest[len(title):]
+        rest = rest.lstrip()
+        if rest == before:
+            break
+    removed = text[:len(text) - len(rest)].strip() if text.endswith(rest) else ""
+    if not removed or len(rest.split()) < MIN_REMAINING_WORDS:
+        return text, ""
+    rest = rest[0].upper() + rest[1:]
+    if marks:
+        end = SENTENCE_END.search(rest)
+        position = end.start() if end else len(rest)
+        rest = f"{rest[:position]} {' '.join(dict.fromkeys(marks))}{rest[position:]}"
+    return rest, removed
+
+
+def strip_copied_sources(draft: dict, titles: list[str], parts: list[str]) -> tuple[dict, list[str]]:
+    """b6 cho mọi phần chữ của câu trả lời; có sửa thì dựng lại ket_luan (write_answer.conclusion_text)."""
+    updated, removed = dict(draft), []
+    for key in ("tra_loi", "giai_thich"):
+        if updated.get(key):
+            updated[key], cut = strip_copied_source(updated[key], titles)
+            removed += [cut] if cut else []
+    if updated.get("tung_y"):
+        answers = [strip_copied_source(part["tra_loi"], titles) for part in updated["tung_y"]]
+        updated["tung_y"] = [{**part, "tra_loi": text} for part, (text, _) in zip(updated["tung_y"], answers)]
+        removed += [cut for _, cut in answers if cut]
+    if removed:
+        updated["ket_luan"] = conclusion_text(updated, parts)
+    return updated, removed
 
 
 def lead_in(code: str, table: dict, articles: list[dict], texts: dict[int, str]) -> list[str]:
@@ -220,6 +274,8 @@ async def check_citations(state: dict) -> dict:
         draft["tung_y"] = [{**part, "tra_loi": clean_model_text(part["tra_loi"])[0]} for part in draft["tung_y"]]
     draft, mentioned = cite_mentioned_codes(draft, table)
     articles = state.get("articles") or []
+    draft, copied = strip_copied_sources(draft, [a.get("dieu_ten") or "" for a in articles],
+                                         state.get("search_parts") or [])
     texts = await load_chunk_texts([a["chunk_id"] for a in articles])
     citations, mapping, shown = [], {}, 0
     async with await psycopg.AsyncConnection.connect(config.DATABASE_CONNECTION) as conn:
@@ -293,6 +349,7 @@ async def check_citations(state: dict) -> dict:
                          states.count("bo_doan_khong_ton_tai")),
         guardrail_result(3, "b2_dau_tro_can_cu", dropped_marks == 0, "bo_dau", dropped_marks),
         guardrail_result(3, "b5_ma_khoi_trong_chu", not mentioned, "doi_thanh_dau", mentioned),
+        guardrail_result(1, "b6_khong_chep_nguon", not copied, "bo_phan_chep", copied),
         guardrail_result(3, "c_con_so_co_can_cu", not unverified_numbers, "gan_co", unverified_numbers),
         guardrail_result(3, "c2_thu_trong_tuan", not weekday_fixes, "sua", weekday_fixes),
         guardrail_result(3, "c3_chu_la", not foreign, "bo_ky_tu", foreign),
@@ -361,6 +418,28 @@ def self_check() -> None:
     assert items[0]["trich_dan"] == "4. Phạt tiền từ 8.000.000 đồng." and items[0]["doan"] == 1, "chữ gốc theo mã"
     assert items[1]["doan"] is None, "mã không có trong bảng"
     assert find_quote(items[0]["trich_dan"], text) is not None
+    titles = ["Thời hạn nộp hồ sơ khai thuế, nộp thuế", "Xử phạt"]
+    cases = {  # câu model đã viết thật (bộ đo 22 câu) → câu sau khi sửa
+        "Nghị định [3]: 3. Đối với loại thuế khai theo quý, thời hạn chậm nhất là ngày cuối cùng của tháng đầu.":
+            "Đối với loại thuế khai theo quý, thời hạn chậm nhất là ngày cuối cùng của tháng đầu [3].",
+        "Theo Nghị định 252/2026/NĐ-CP, đối với thuế khai theo quý, thời hạn là ngày cuối cùng.":
+            "Đối với thuế khai theo quý, thời hạn là ngày cuối cùng.",
+        "[1], phạt 8 triệu đồng. Nếu chậm hơn thì phạt nặng hơn.": "Phạt 8 triệu đồng [1]. Nếu chậm hơn thì phạt nặng hơn.",
+        "Văn bản hợp nhất 25/2026/VBHN-BTC — Thời hạn nộp hồ sơ khai thuế, nộp thuế — 3. Chậm nhất ngày 30 tháng sau.":
+            "Chậm nhất ngày 30 tháng sau.",
+        "[2], mục 1 quy định thuế suất 2% cho chuyển nhượng bất động sản.":
+            "Quy định thuế suất 2% cho chuyển nhượng bất động sản [2].",  # "mục 1" cũng là chỗ dẫn
+    }
+    for written, expected in cases.items():
+        assert strip_copied_source(written, titles)[0] == expected, strip_copied_source(written, titles)
+    unchanged = ["Phạt từ 8 đến 15 triệu đồng [1].", "Theo đó, mức phạt là 5 triệu đồng.", "Xử phạt từ 5 triệu đồng.",
+                 "Luật Quản lý thuế quy định thời hạn 30 ngày.", "Nghị định 252/2026/NĐ-CP — [3]",
+                 "Gồm: tờ khai, hoá đơn [1]."]
+    for written in unchanged:
+        assert strip_copied_source(written, titles) == (written, ""), (written, strip_copied_source(written, titles))
+    draft = {"tra_loi": "[1], phạt 8 triệu đồng.", "giai_thich": "Chậm 61–90 ngày [1].", "ket_luan": "cũ"}
+    fixed, cut = strip_copied_sources(draft, titles, [])
+    assert fixed["ket_luan"] == "Phạt 8 triệu đồng [1].\n\nChậm 61–90 ngày [1]." and cut == ["[1],"], (fixed, cut)
     long_text = "Câu một dài. " * 200
     assert len(unit_quote(long_text, 0, len(long_text))) <= MAX_QUOTE_CHARS
     assert long_text.startswith(unit_quote(long_text, 0, len(long_text))), "phần đầu vẫn là chữ gốc liền mạch"
