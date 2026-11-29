@@ -34,7 +34,7 @@ Chatbot tra cứu pháp luật thuế Việt Nam, tự host. Người dùng hỏ
 
 ## Một câu hỏi đi qua hệ thống
 
-1. Trình duyệt gửi `POST /api/hoi` (đã đăng nhập, có mã CSRF). `web` nhận chủ cuộc hội thoại, chờ khoá (mỗi lúc một câu).
+1. Trình duyệt gửi `POST /api/hoi` (đã đăng nhập, có mã CSRF). `web` nhận chủ cuộc hội thoại, xếp câu hỏi vào hàng đợi (mỗi lúc một câu; việc chạy tách khỏi kết nối của trình duyệt, F5 không huỷ).
 2. **Hiểu câu hỏi:** mốc thời gian, loại thuế, loại câu hỏi, ý định — quy tắc trước, model khi quy tắc không ra.
 3. **Tìm:** từ khoá + theo nghĩa (vector từ `embed`), gộp RRF, lọc theo hiệu lực tại mốc → tối đa 5 Điều; kéo thêm Điều được dẫn chiếu.
 4. **Dữ kiện code tính:** con số trong câu hỏi thuộc khoảng nào của luật; thời hạn rơi vào ngày nghỉ.

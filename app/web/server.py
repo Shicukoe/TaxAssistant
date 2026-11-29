@@ -9,10 +9,8 @@ Route chỉ kiểm đầu vào và gọi xuống app/answer, app/web — không 
 
 import asyncio
 import hmac
-import json
 import logging
 import sys
-import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -28,9 +26,9 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from app import config
 from app.answer.answer_graph import build_answer_graph
-from app.answer.load_articles import provision_label
-from app.answer.present_answer import answer_view, turn_view
+from app.answer.present_answer import turn_view
 from app.web import authenticate_users, manage_conversations, read_library, read_performance, send_email_codes
+from app.web.run_answer_jobs import AnswerJobs, ndjson_line
 
 log = logging.getLogger(__name__)
 
@@ -49,18 +47,6 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "same-origin",
 }
 CODE_SENT = "Nếu email hợp lệ, mã xác nhận đã được gửi — xem hộp thư (cả mục Spam). Mã hết hạn sau 10 phút."
-STEP_NAMES = {  # tên bước hiện cho người dùng trong lúc chờ
-    "understand_question": "Đọc câu hỏi, lấy mốc thời gian",
-    "reply_small_talk": "Trả lời tin nhắn không phải câu hỏi thuế",
-    "look_up_definition": "Tra định nghĩa trong Điều \"Giải thích từ ngữ\"",
-    "split_question": "Tách câu hỏi thành từng ý",
-    "search_articles": "Tìm Điều luật liên quan",
-    "add_referenced_articles": "Kéo thêm Điều được dẫn chiếu",
-    "add_deadline_rule": "Kiểm thời hạn rơi vào ngày nghỉ",
-    "write_answer": "Viết câu trả lời",
-    "check_citations": "Kiểm từng trích dẫn với văn bản gốc",
-    "save_answer": "Lưu câu trả lời",
-}
 # Câu hỏi mẫu trên màn hình trống — bấm là hỏi.
 SAMPLE_QUESTIONS = [
     "Nộp hồ sơ khai thuế quá thời hạn từ 61 đến 90 ngày thì bị phạt bao nhiêu?",
@@ -68,20 +54,6 @@ SAMPLE_QUESTIONS = [
     "Hộ kinh doanh có doanh thu bao nhiêu thì không phải nộp thuế?",
     "Năm 2026 còn phải nộp lệ phí môn bài không?",
 ]
-# Khung debug (chỉ tài khoản quản trị): ô nào của state sau mỗi bước — giống bản terminal.
-DEBUG_FIELDS = {
-    "understand_question": ["as_of_date", "as_of_source", "tax_types", "question_kind", "concept_term", "label_source",
-                            "search_text"],
-    "look_up_definition": ["articles"],
-    "split_question": ["search_parts"],
-    "search_articles": ["articles", "search_warning"],
-    "add_referenced_articles": ["articles"],
-    "add_deadline_rule": ["calendar_notes", "articles"],
-    "write_answer": ["answer_intent", "range_facts", "draft", "write_usage"],
-    "check_citations": ["citations", "unverified_numbers", "has_cause", "guardrail_checks"],
-    "save_answer": ["question_id"],
-}
-
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -90,11 +62,13 @@ async def lifespan(app: FastAPI):
         config.require_env(name)
     async with AsyncPostgresSaver.from_conn_string(config.DATABASE_CONNECTION) as checkpointer:
         await checkpointer.setup()
-        app.state.graph = build_answer_graph(checkpointer)
-        # Mỗi lúc một câu hỏi: llama-server chạy -np 1, checkpointer dùng một kết nối (docs/code-standards.md).
-        app.state.answer_lock = asyncio.Lock()
+        # Mỗi lúc một câu hỏi: llama-server chạy -np 1, checkpointer dùng một kết nối (docs/code-standards.md) —
+        # hàng đợi chạy lần lượt, tách khỏi kết nối của trình duyệt (run_answer_jobs)
+        app.state.jobs = AnswerJobs(build_answer_graph(checkpointer))
+        app.state.jobs.start()
         log.info("Sẵn sàng.")
         yield
+        await app.state.jobs.stop()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -303,25 +277,16 @@ async def hide_conversation(request: Request):
     return response
 
 
-def debug_view(node: str, update: dict) -> dict:
-    view = {}
-    for field in DEBUG_FIELDS.get(node, []):
-        value = update.get(field)
-        if field == "articles":
-            value = [f"{a['score']}  {a['loai']} {a['so_hieu']} — {provision_label(a['dieu_level'], a['dieu_so'])}. "
-                     f"{(a['dieu_ten'] or '')[:60]}  [{', '.join(a.get('nguon', []))}]" for a in value or []]
-        elif field == "write_usage":  # request (cả ngữ cảnh gửi model) và output quá dài cho khung debug
-            value = [{k: v for k, v in usage.items() if k not in ("request", "output")} for usage in value or []]
-        view[field] = value
-    return view
-
-
 async def model_is_running() -> bool:
     try:
         async with httpx.AsyncClient(timeout=3) as client:
             return (await client.get(config.LLM_BASE_URL.removesuffix("/v1") + "/health")).status_code == 200
     except httpx.HTTPError:
         return False
+
+
+def one_line_stream(payload: dict) -> StreamingResponse:
+    return StreamingResponse(iter([ndjson_line(payload)]), media_type="application/x-ndjson")
 
 
 @app.post("/api/hoi")
@@ -331,60 +296,53 @@ async def ask(request: Request):
         question = str(body.get("cau_hoi", "")).strip()[:MAX_QUESTION_CHARS]
     except (ValueError, AttributeError):  # không phải JSON UTF-8 hợp lệ — trình duyệt luôn gửi đúng
         question = ""
+    if not question:
+        return one_line_stream({"loi": "Câu hỏi trống."})
+    if not await model_is_running():
+        # người đọc là người hỏi, không phải người quản trị: nói việc họ làm được (đợi, hỏi lại, báo)
+        return one_line_stream({"loi": "Máy chủ chưa sẵn sàng trả lời — model đang khởi động hoặc đang tắt. "
+                                       "Đợi 1–2 phút rồi hỏi lại; vẫn lỗi thì báo người quản trị."})
     user = current_user(request)
+    jobs: AnswerJobs = request.app.state.jobs
+    if jobs.unfinished_job(user.id):  # trang thường đã khoá nút Gửi; còn lại: hai thẻ trình duyệt cùng lúc
+        return one_line_stream({"loi": "Câu hỏi trước của bạn chưa xong — chờ xong hoặc bấm Dừng rồi hỏi tiếp."})
     thread_id = thread_id_of(request) or str(uuid.uuid4())
     new_thread = not await manage_conversations.claim_conversation(thread_id, user.id)
     if new_thread:  # cuộc hội thoại của người khác, không chủ, hoặc đã ẩn → hỏi trong cuộc mới
         thread_id = str(uuid.uuid4())
         await manage_conversations.claim_conversation(thread_id, user.id)
-    show_debug = user.is_admin
-
-    async def events():
-        def line(payload: dict) -> str:
-            return json.dumps(payload, ensure_ascii=False, default=str) + "\n"
-
-        if not question:
-            yield line({"loi": "Câu hỏi trống."})
-            return
-        if not await model_is_running():
-            # người đọc là người hỏi, không phải người quản trị: nói việc họ làm được (đợi, hỏi lại, báo)
-            yield line({"loi": "Máy chủ chưa sẵn sàng trả lời — model đang khởi động hoặc đang tắt. "
-                               "Đợi 1–2 phút rồi hỏi lại; vẫn lỗi thì báo người quản trị."})
-            return
-        lock = request.app.state.answer_lock
-        if lock.locked():
-            yield line({"buoc": "cho", "ten": "Đang trả lời câu hỏi khác, chờ một chút…"})
-        async with lock:
-            state, started, written = {}, time.perf_counter(), ""
-            run_config = {"configurable": {"thread_id": thread_id}}
-            try:
-                # "updates": xong từng bước; "custom": kết luận đang viết (write_answer) — chỉ gửi phần chữ mới thêm
-                async for mode, chunk in request.app.state.graph.astream(
-                        {"question": question, "thread_id": thread_id, "started_at": time.time()}, run_config,
-                        stream_mode=["updates", "custom"], durability="async"):
-                    if mode == "custom":
-                        text = chunk.get("dang_viet", "")
-                        yield line({"viet_them": text[len(written):]} if text.startswith(written)
-                                   else {"dang_viet": text})
-                        written = text
-                        continue
-                    for node, update in chunk.items():
-                        state.update(update or {})
-                        event = {"buoc": node, "ten": STEP_NAMES.get(node, node),
-                                 "ms": round((time.perf_counter() - started) * 1000)}
-                        if show_debug:
-                            event["debug"] = debug_view(node, update or {})
-                        yield line(event)
-            except Exception as e:  # lỗi một câu hỏi không làm sập app
-                log.exception("Lỗi khi trả lời")
-                yield line({"loi": f"Lỗi khi trả lời: {type(e).__name__}. Thử hỏi lại."})
-                return
-            yield line({"ket_qua": answer_view(state), "giay": round(time.perf_counter() - started, 1)})
-
-    response = StreamingResponse(events(), media_type="application/x-ndjson")
+    job = await jobs.submit(user.id, thread_id, question, show_debug=user.is_admin)
+    # trình duyệt ngắt kết nối chỉ dừng theo dõi, việc vẫn chạy (GET /api/hoi/{việc}/theo-doi để nối lại)
+    response = StreamingResponse(jobs.follow(job), media_type="application/x-ndjson")
     if new_thread:
         set_thread_cookie(response, thread_id)
     return response
+
+
+@app.get("/api/hoi/dang-chay")
+async def running_question(request: Request):
+    """Việc mới nhất của người này trong cuộc hội thoại đang mở — trang Hỏi đáp nối lại khi tải."""
+    job = request.app.state.jobs.latest_job(current_user(request).id, thread_id_of(request))
+    return JSONResponse(job.view() if job else {})
+
+
+@app.get("/api/hoi/{job_id}/theo-doi")
+async def follow_question(request: Request, job_id: str):
+    jobs: AnswerJobs = request.app.state.jobs
+    job = jobs.job_of(job_id, current_user(request).id)
+    if job is None:
+        return JSONResponse({"loi": "Không còn câu hỏi này."}, status_code=404)
+    return StreamingResponse(jobs.follow(job), media_type="application/x-ndjson")
+
+
+@app.post("/api/hoi/{job_id}/dung")
+async def stop_question(request: Request, job_id: str):
+    jobs: AnswerJobs = request.app.state.jobs
+    job = jobs.job_of(job_id, current_user(request).id)
+    if job is None:
+        return JSONResponse({"loi": "Không còn câu hỏi này."}, status_code=404)
+    await jobs.cancel(job)
+    return JSONResponse({"da_dung": True})
 
 
 @app.post("/api/danh-gia")

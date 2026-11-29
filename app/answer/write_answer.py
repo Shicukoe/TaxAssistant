@@ -155,7 +155,9 @@ def build_context(articles: list[dict], texts: dict[int, str], spans: dict[int, 
         all_units[number] = units
         for unit in units:
             unit_texts[unit.code] = clean_text(text[unit.start:unit.end])[:MAX_UNIT_CHARS]
-    facts, dropped = match_ranges(question, unit_texts)
+    titles = {str(number): f"{provision_label(a['dieu_level'], a['dieu_so'])}. {a.get('dieu_ten') or ''}".strip(". ")
+              for number, a in enumerate(articles, start=1)}
+    facts, dropped = match_ranges(question, unit_texts, titles)
     matched = {fact["ma"] for fact in facts}
     kept_units = {number: [u for u in all_units[number] if u.code not in dropped] for number in all_units}
     wants = [min(MAX_REFERENCED_CHARS if article.get("dan_chieu") else MAX_CHARS_PER_ARTICLE,

@@ -279,7 +279,8 @@ function renderAnswer(body, result) {
 }
 
 // Các lượt đã lưu (bản ghi chính thức) — dựng bằng đúng hàm dùng cho câu trả lời trực tiếp.
-for (const turn of JSON.parse(document.getElementById("turns-data").textContent)) {
+const savedTurns = JSON.parse(document.getElementById("turns-data").textContent);
+for (const turn of savedTurns) {
   messages.append(userMessage(turn.cau_hoi));
   const { wrap, body } = botShell();
   renderResult(body, turn.ket_qua);
@@ -306,28 +307,47 @@ function autoGrow() {
   input.style.height = `${Math.min(input.scrollHeight, 200)}px`;
 }
 
+// Đang trả lời (như ChatGPT / Claude): nút Gửi thành nút Dừng; việc chạy trên server, F5 hay chuyển trang không huỷ.
+let currentJob = null;
+const RECONNECT_TRIES = 5;
+
 function setBusy(value) {
   busy = value;
-  sendButton.disabled = value || !input.value.trim();
+  sendButton.replaceChildren(icon(value ? "stop" : "send"));
+  sendButton.setAttribute("aria-label", value ? "Dừng trả lời" : "Gửi câu hỏi");
+  sendButton.title = value ? "Dừng" : "Gửi (Enter)";
+  sendButton.disabled = !value && !input.value.trim();
 }
 
-async function ask(question) {
-  if (busy || !question) return;
+async function stopAnswer() {
+  if (!currentJob) return;
+  sendButton.disabled = true;
+  try {
+    await fetch(`/api/hoi/${currentJob}/dung`, { method: "POST", headers: { "X-CSRF-Token": csrfToken } });
+  } catch (error) { /* mất kết nối: lần theo dõi sau vẫn thấy việc còn chạy */ }
+}
+
+// Một lượt hỏi trên màn hình: bong bóng câu hỏi + khung trả lời.
+function startTurn(question) {
   chat.classList.remove("is-empty");  // ô nhập từ giữa màn hình xuống đáy
-  setBusy(true);
-  input.value = "";
-  autoGrow();
   messages.append(userMessage(question));
   const { wrap, body } = botShell();
-  const typing = el("div");
+  messages.append(wrap);
+  scrollToEnd();
+  return { question, wrap, body };
+}
+
+// Đọc các dòng NDJSON của một việc, dựng lên khung trả lời. Mỗi lần theo dõi server phát lại từ đầu → dựng lại khung.
+// Trả true khi việc đã xong (kết quả, lỗi, đã dừng); false khi kết nối đứt giữa chừng.
+async function showJob(response, turn) {
+  const { body, question } = turn;
+  body.replaceChildren();
+  const typing = el("div", null, "typing-row");
   const dots = el("span", null, "typing");
   dots.append(el("span"), el("span"), el("span"));
   const status = el("span", "Đang đọc câu hỏi…", "status");
   typing.append(dots, status);
   body.append(typing);
-  messages.append(wrap);
-  scrollToEnd();
-
   const steps = [];
   const debug = [];
   let stepsNode = null;
@@ -338,6 +358,91 @@ async function ask(question) {
     if (stepsNode) stepsNode.replaceWith(next); else body.append(next);
     stepsNode = next;
   };
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return false;
+    buffer += decoder.decode(value, { stream: true });
+    let newline;
+    while ((newline = buffer.indexOf("\n")) >= 0) {
+      const message = JSON.parse(buffer.slice(0, newline));
+      buffer = buffer.slice(newline + 1);
+      if (message.viec !== undefined) { currentJob = message.viec; continue; }
+      if (message.cho !== undefined) {
+        status.textContent = `Đang chờ — còn ${message.cho} câu trước`;
+        continue;
+      }
+      if (message.viet_them !== undefined || message.dang_viet !== undefined) {
+        // kết luận đang viết — luôn ghi rõ chưa kiểm căn cứ; bản đã kiểm thay thế khi xong
+        if (!draft) {
+          draft = el("div", null, "draft");
+          draft.append(el("span", "Đang viết — chưa kiểm căn cứ", "label label-check"));
+          draftText = el("p", "", "conclusion drafting");
+          draft.append(draftText);
+          body.append(draft);
+          status.textContent = "Đang viết câu trả lời…";
+        }
+        draftText.textContent = message.dang_viet !== undefined
+          ? message.dang_viet : draftText.textContent + message.viet_them;
+        followIfNearBottom();
+        continue;
+      }
+      if (message.loi || message.da_dung) {
+        typing.remove();
+        draft?.remove();  // chữ chưa kiểm không được ở lại khi lỗi hay khi dừng
+        body.append(message.loi ? el("p", message.loi, "callout callout-no-basis") : el("p", "Đã dừng.", "footnote"));
+        return true;
+      }
+      if (message.ket_qua) {
+        addCurrentThreadToSidebar(question);
+        typing.remove();
+        draft?.remove();
+        if (stepsNode) stepsNode.remove();
+        renderResult(body, message.ket_qua);
+        for (const step of steps) step.running = false;
+        stepsNode = stepsBlock(steps, message.giay, debug.join("\n\n"), false);
+        body.prepend(stepsNode);  // "Đã kiểm căn cứ · … giây" nằm trên câu trả lời, như ChatGPT
+        return true;
+      }
+      for (const step of steps) step.running = false;
+      steps.push({ text: message.ms !== undefined ? `${message.ten} — ${message.ms} ms` : message.ten, running: true });
+      status.textContent = `${message.ten}…`;
+      if (message.debug) debug.push(`[${message.buoc}] ${message.ms} ms\n${JSON.stringify(message.debug, null, 1)}`);
+      redrawSteps(null, false);
+    }
+  }
+}
+
+// Theo dõi việc tới khi xong; mất kết nối giữa chừng (mạng chập chờn, điện thoại khoá màn hình) thì nối lại.
+async function followJob(firstResponse, turn) {
+  let response = firstResponse;
+  for (let attempt = 0; ; attempt += 1) {
+    if (response) {
+      try {
+        if (await showJob(response, turn)) return;
+      } catch (error) { /* đứt giữa chừng → nối lại bên dưới */ }
+    }
+    if (!currentJob || attempt >= RECONNECT_TRIES) break;
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    try {
+      response = await fetch(`/api/hoi/${currentJob}/theo-doi`);
+      if (!response.ok) break;  // việc không còn (web vừa khởi động lại)
+    } catch (error) {
+      response = null;  // vẫn mất mạng — thử lần sau
+    }
+  }
+  turn.body.querySelector(".typing-row")?.remove();
+  turn.body.append(el("p", "Mất kết nối tới máy chủ. Kiểm Tailscale đang bật rồi tải lại trang.", "callout callout-no-basis"));
+}
+
+async function ask(question) {
+  if (busy || !question) return;
+  setBusy(true);
+  input.value = "";
+  autoGrow();
+  const turn = startTurn(question);
   try {
     const response = await fetch("/api/hoi", {
       method: "POST",
@@ -345,79 +450,52 @@ async function ask(question) {
       body: JSON.stringify({ cau_hoi: question }),
     });
     if (!response.ok) {  // 401: phiên hết hạn; 403: mã CSRF không khớp (trang mở từ phiên cũ)
-      typing.remove();
-      body.append(el("p", "Phiên đăng nhập đã hết — tải lại trang để đăng nhập rồi hỏi lại.", "callout callout-no-basis"));
+      turn.body.append(el("p", "Phiên đăng nhập đã hết — tải lại trang để đăng nhập rồi hỏi lại.", "callout callout-no-basis"));
       return;
     }
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let newline;
-      while ((newline = buffer.indexOf("\n")) >= 0) {
-        const message = JSON.parse(buffer.slice(0, newline));
-        buffer = buffer.slice(newline + 1);
-        if (message.viet_them !== undefined || message.dang_viet !== undefined) {
-          // kết luận đang viết — luôn ghi rõ chưa kiểm căn cứ; bản đã kiểm thay thế khi xong
-          if (!draft) {
-            draft = el("div", null, "draft");
-            draft.append(el("span", "Đang viết — chưa kiểm căn cứ", "label label-check"));
-            draftText = el("p", "", "conclusion drafting");
-            draft.append(draftText);
-            body.append(draft);
-            status.textContent = "Đang viết câu trả lời…";
-          }
-          draftText.textContent = message.dang_viet !== undefined
-            ? message.dang_viet : draftText.textContent + message.viet_them;
-          followIfNearBottom();
-          continue;
-        }
-        if (message.loi) {
-          typing.remove();
-          draft?.remove();  // chữ chưa kiểm không được ở lại khi lỗi
-          body.append(el("p", message.loi, "callout callout-no-basis"));
-          continue;
-        }
-        if (message.ket_qua) {
-          addCurrentThreadToSidebar(question);
-          typing.remove();
-          draft?.remove();
-          draft = null;
-          if (stepsNode) stepsNode.remove();
-          renderResult(body, message.ket_qua);
-          for (const step of steps) step.running = false;
-          stepsNode = stepsBlock(steps, message.giay, debug.join("\n\n"), false);
-          body.prepend(stepsNode);  // "Đã kiểm căn cứ · … giây" nằm trên câu trả lời, như ChatGPT
-          continue;
-        }
-        for (const step of steps) step.running = false;
-        steps.push({ text: message.ms !== undefined ? `${message.ten} — ${message.ms} ms` : message.ten, running: true });
-        status.textContent = `${message.ten}…`;
-        if (message.debug) debug.push(`[${message.buoc}] ${message.ms} ms\n${JSON.stringify(message.debug, null, 1)}`);
-        redrawSteps(null, false);
-      }
-    }
+    await followJob(response, turn);
   } catch (error) {
-    typing.remove();
-    body.append(el("p", "Mất kết nối tới máy chủ. Kiểm Tailscale đang bật rồi hỏi lại.", "callout callout-no-basis"));
+    turn.body.append(el("p", "Mất kết nối tới máy chủ. Kiểm Tailscale đang bật rồi hỏi lại.", "callout callout-no-basis"));
   } finally {
+    currentJob = null;
     setBusy(false);
     input.focus();
     scrollToEnd();
   }
 }
 
+// Tải trang (F5, quay lại từ Tra cứu): còn câu đang chờ / đang chạy trong cuộc hội thoại này → hiện tiếp.
+// Câu vừa xong mà chưa có trong các lượt đã dựng (xong đúng lúc tải trang) → hiện kết quả.
+async function resumeRunningQuestion() {
+  let job;
+  try {
+    job = await (await fetch("/api/hoi/dang-chay")).json();
+  } catch (error) { return; }
+  if (!job.viec) return;
+  const shown = new Set(savedTurns.map((turn) => turn.ket_qua.answer_id).filter(Boolean));
+  if (job.xong && (!job.answer_id || shown.has(job.answer_id))) return;
+  currentJob = job.viec;
+  setBusy(true);
+  const turn = startTurn(job.cau_hoi);
+  try {
+    const response = await fetch(`/api/hoi/${job.viec}/theo-doi`);
+    if (response.ok) await followJob(response, turn); else turn.wrap.remove();
+  } catch (error) {
+    turn.wrap.remove();
+  } finally {
+    currentJob = null;
+    setBusy(false);
+  }
+}
+
 form.addEventListener("submit", (event) => {
   event.preventDefault();
-  ask(input.value.trim());
+  if (busy) stopAnswer(); else ask(input.value.trim());
 });
 input.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {  // isComposing: đang gõ dấu (Telex/VNI)
     event.preventDefault();
-    ask(input.value.trim());
+    ask(input.value.trim());  // đang trả lời thì Enter không làm gì — muốn dừng phải bấm nút
   }
 });
 input.addEventListener("input", () => { autoGrow(); setBusy(busy); });
@@ -429,3 +507,4 @@ window.addEventListener("scroll", () => {
   toBottom.hidden = window.innerHeight + window.scrollY >= document.body.scrollHeight - 120;
 });
 setBusy(false);
+resumeRunningQuestion();

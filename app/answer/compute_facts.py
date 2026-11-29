@@ -141,12 +141,16 @@ def with_calendar_notes(conclusion: str, question: str, notes: list[dict], year:
     return conclusion + "".join(f"\n\nLịch: {line}." for line in lines)
 
 
-def match_ranges(question: str, unit_texts: dict[str, str]) -> tuple[list[dict], set[str]]:
+def match_ranges(question: str, unit_texts: dict[str, str],
+                 article_titles: dict[str, str] | None = None) -> tuple[list[dict], set[str]]:
     """Con số trong câu hỏi thuộc khoảng của khối nào (cùng đơn vị). Trả (dữ kiện, mã khối bị rút).
 
     Model nhỏ tự so khoảng thì sai ("75 ngày nằm trong 61–90" rồi vẫn ghi mức của 31–60) → code so. Trong một Điều,
     khi đã có khối chứa con số, các khối khác có khoảng cùng đơn vị mà không chứa con số bị rút khỏi ngữ cảnh. Khối có
-    khoảng khác đơn vị (mức tiền phạt của khoản) giữ nguyên. unit_texts: mã khối → chữ của khối."""
+    khoảng khác đơn vị (mức tiền phạt của khoản) giữ nguyên. unit_texts: mã khối → chữ của khối. article_titles: số
+    đoạn → "Điều 13. Xử phạt …" — nhiều Điều cùng có khoảng 61–90 ngày (chậm nộp hồ sơ khai thuế, chậm đăng ký thuế)
+    thì dữ kiện ghi tên Điều để model chọn đúng đối tượng (đo 29/11/2026: thiếu tên Điều → chọn nhầm mức 3–5 triệu)."""
+    article_titles = article_titles or {}
     facts, dropped = [], set()
     ranges = {code: find_ranges(text) for code, text in unit_texts.items()}
     for quantity in dict.fromkeys(find_quantities(question)):
@@ -158,8 +162,10 @@ def match_ranges(question: str, unit_texts: dict[str, str]) -> tuple[list[dict],
                 continue
             for code in matched:
                 where = next(r for r in same_unit[code] if r.contains(quantity))
+                title = f" ({article_titles[article]})" if article in article_titles else ""
                 facts.append({"ma": code, "chu": f"{readable_number(quantity.value, quantity.unit)} "
-                              f"{where.describe().rsplit(' ', 1)[-1]} trong câu hỏi thuộc khối {code}: {where.describe()}"})
+                              f"{where.describe().rsplit(' ', 1)[-1]} trong câu hỏi thuộc khối {code}{title}: "
+                              f"{where.describe()}"})
             dropped |= set(same_unit) - set(matched)
     return facts, dropped
 
@@ -190,6 +196,9 @@ def self_check() -> None:
     facts, dropped = match_ranges("Nộp hồ sơ khai thuế chậm 75 ngày thì bị phạt bao nhiêu?", units)
     assert [f["ma"] for f in facts] == ["2.4.a"] and "từ 61 đến 90 ngày" in facts[0]["chu"], facts
     assert dropped == {"2.3", "2.4.b"}, dropped  # câu dẫn 2.4 (mức tiền) giữ; Điều khác không đụng
+    titled, _ = match_ranges("chậm 75 ngày", units, {"2": "Điều 13. Xử phạt chậm nộp hồ sơ khai thuế"})
+    assert titled[0]["chu"].startswith("75 ngày trong câu hỏi thuộc khối 2.4.a (Điều 13. Xử phạt chậm nộp hồ sơ khai "
+                                       "thuế): "), titled
     assert match_ranges("Thuế suất là bao nhiêu?", units) == ([], set()), "không có con số → không dữ kiện"
     assert match_ranges("chậm 200 tháng", units) == ([], set()), "khác đơn vị → không so"
     fixed, fixes = fix_weekdays("Hạn là 02/11/2026 (thứ Bảy), không phải 31/10/2026 là thứ Bảy.")

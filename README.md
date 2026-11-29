@@ -61,6 +61,7 @@ The deadline screenshot at the top shows both sides of the system. The date is r
 | **Multi-part questions** | Long analytical questions are split into focused sub-queries. Each is retrieved separately and answered point by point. |
 | **Guardrails in layers** | Behaviour by question intent, edge cases (verbatim text, numbers compared by value, dates, stray scripts, OCR, quarantine), and an honest fallback when nothing in the law fits. Every check writes one record with its layer, so a failure points to the step that caused it. |
 | **Streaming UI** | Answers stream token by token, marked *"not yet verified"* until the checks finish and the verified version replaces the draft. |
+| **Answers survive a refresh** | Questions run in a server-side queue, detached from the browser connection: refreshing the page or switching tabs resumes the answer where it is, a dropped connection reconnects, and a Stop button replaces Send while an answer is running. Several users are served one at a time, with their place in the queue shown. |
 | **Training data, collected safely** | The exact request and raw output of every model call are stored, together with the asker's rating. Only answers rated correct can become training targets. |
 | **Understands loose questions** | A short routing call reads the message (and the previous question) and rewrites it in legal terms: abbreviations spelled out, follow-ups merged. Greetings, comments about the assistant and off-topic messages get a short fixed reply instead of a forced legal answer. |
 | **Fully local** | llama.cpp for generation and embeddings. No external API at runtime. |
@@ -542,6 +543,7 @@ app/
     measure_routes.py             routing evaluation (message kind, rewritten query)
   web/                          FastAPI app, templates, static assets
     server.py                     routes; login + CSRF middleware; security headers
+    run_answer_jobs.py            question queue: one worker; follow, resume, stop
     authenticate_users.py         passwords (Argon2id), sessions, login lockout
     send_email_codes.py           one-time email codes for registration and password reset
     manage_conversations.py       per-owner conversations, hide, answer ratings

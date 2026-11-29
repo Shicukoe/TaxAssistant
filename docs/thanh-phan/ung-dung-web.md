@@ -5,14 +5,15 @@ FastAPI + uvicorn, HTML render bằng Jinja2 từ server, JS thuần chỉ ở c
 ## Ranh giới
 
 - Route chỉ nhận yêu cầu, kiểm đầu vào, gọi xuống `app/answer/` hoặc các file đọc / ghi của `app/web/`, rồi render. Route không gọi model, không viết SQL.
-- Mỗi lúc chỉ trả lời một câu hỏi (`asyncio.Lock`): `llama-server` chạy một slot, checkpointer dùng một kết nối.
+- **Hàng đợi câu hỏi** (`run_answer_jobs.py`): mỗi câu hỏi là một việc; một worker chạy lần lượt từng việc (`llama-server` chạy một slot, checkpointer dùng một kết nối). Việc chạy tách khỏi kết nối của trình duyệt: F5, chuyển trang, điện thoại khoá màn hình không huỷ việc; trình duyệt chỉ theo dõi. Mỗi người tối đa một việc đang chờ / đang chạy (như ChatGPT, Claude: đang trả lời thì nút Gửi thành nút Dừng). Hàng đợi nằm trong bộ nhớ của web: khởi động lại web thì mất việc đang chờ; việc xong giữ 10 phút để trình duyệt nối lại lấy kết quả.
 - Server nghe `127.0.0.1`; máy khác vào qua `tailscale serve` (HTTPS). Không mở cổng ra internet.
 
 ## Các file
 
 | File | Việc |
 |---|---|
-| `server.py` | Route, middleware đăng nhập + CSRF, header bảo mật; dựng đồ thị trả lời lúc khởi động |
+| `server.py` | Route, middleware đăng nhập + CSRF, header bảo mật; dựng đồ thị trả lời và hàng đợi lúc khởi động |
+| `run_answer_jobs.py` | Hàng đợi câu hỏi: việc, worker chạy đồ thị trả lời, ghi lại các dòng NDJSON để trình duyệt theo dõi / nối lại, dừng việc |
 | `authenticate_users.py` | Mật khẩu (Argon2id), phiên, khoá sau nhiều lần sai |
 | `send_email_codes.py` | Mã OTP qua email (đăng ký, quên mật khẩu); hàm gửi email dùng chung (cả email báo lỗi pipeline) |
 | `manage_conversations.py` | Nhận chủ cuộc hội thoại, ẩn, lưu đánh giá |
@@ -30,7 +31,10 @@ FastAPI + uvicorn, HTML render bằng Jinja2 từ server, JS thuần chỉ ở c
 | `GET/POST /quen-mat-khau`, `POST /quen-mat-khau/xac-nhan` | Đặt lại mật khẩu bằng mã OTP |
 | `GET /hoi` | Trang Hỏi đáp: các lượt của cuộc hội thoại đang mở (`?hoi_thoai=` chọn cuộc khác) |
 | `POST /hoi/moi`, `POST /hoi/an` | Cuộc hội thoại mới; ẩn một cuộc |
-| `POST /api/hoi` | Hỏi — trả NDJSON từng dòng (dưới đây) |
+| `POST /api/hoi` | Hỏi — tạo việc, trả NDJSON từng dòng (dưới đây) |
+| `GET /api/hoi/dang-chay` | Việc của người này trong cuộc hội thoại đang mở (đang chờ, đang chạy, hoặc vừa xong) — trang Hỏi đáp gọi khi tải để nối lại |
+| `GET /api/hoi/{việc}/theo-doi` | Theo dõi một việc: phát lại mọi dòng từ đầu rồi chạy tiếp tới khi xong |
+| `POST /api/hoi/{việc}/dung` | Dừng: việc đang chờ bị bỏ khỏi hàng, việc đang chạy bị huỷ; không lưu gì |
 | `POST /api/danh-gia` | Chấm Đúng / Sai / Chưa đủ + ghi chú |
 | `GET /tra-cuu` | Danh sách văn bản theo thứ bậc; tìm theo số hiệu / tên; lọc còn hiệu lực |
 | `GET /van-ban/{mã}` | Trang văn bản; mã không còn (văn bản đã nạp lại) mà có `?so_hieu=` → chuyển sang văn bản cùng số hiệu |
@@ -45,9 +49,12 @@ Gửi `{"cau_hoi": "…"}` kèm header `X-CSRF-Token`. Trả về `application/x
 
 | Dòng | Khi nào |
 |---|---|
+| `{"viec": "<mã việc>"}` | Dòng đầu: mã việc (để dừng, để nối lại) |
+| `{"cho": 2}` | Đang chờ — còn 2 câu của người khác trước |
 | `{"buoc": "<node>", "ten": "<tên bước>", "ms": 1234, "debug": {…}}` | Xong một bước; `debug` chỉ cho tài khoản quản trị |
 | `{"viet_them": "…"}` / `{"dang_viet": "…"}` | Câu trả lời đang viết — phần chữ mới thêm / cả bản (chưa kiểm căn cứ) |
-| `{"loi": "…"}` | Câu hỏi trống, model chưa chạy, lỗi khi trả lời |
+| `{"loi": "…"}` | Câu hỏi trống, model chưa chạy, đang có câu khác của người này, lỗi khi trả lời |
+| `{"da_dung": true}` | Người hỏi bấm Dừng |
 | `{"ket_qua": {…}, "giay": 12.3}` | Bản đã kiểm — dạng của `present_answer.answer_view` |
 
 `ket_qua`: `moc`, `ngu_canh` (ô mang từ câu trước), `co_can_cu`, `ket_luan` (có dấu `[n]`), `con_so_chua_can_cu`, `can_cu` (mỗi căn cứ: `trang_thai`, `vi_tri`, `loai`, `so_hieu`, `tieu_de`, `trich_dan`, `cau_dan`, `link`, nhãn hiệu lực), `so_trich_dan_bi_bo`, `answer_id`, `danh_gia`. Trang Hỏi đáp dựng lượt đã lưu bằng đúng dạng này (`present_answer.turn_view`).
