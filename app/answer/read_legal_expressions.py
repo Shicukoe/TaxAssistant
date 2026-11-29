@@ -35,9 +35,10 @@ NUMBER_RANGE = re.compile(r"tu\s+(?:tren\s+)?(\d[\d.]*)\D{0,20}?\s+(?:den|toi)\s
 # --- Dẫn chiếu và nhãn khoản ---
 # Số của chỗ dẫn, không phải dữ kiện: "khoản 1 Điều 9", "điểm a", "19/VBHN-BTC", "252/2026/NĐ-CP", "1. " đầu dòng.
 # Số hiệu phải có chữ in hoa sau dấu "/" — ngày "1/7/2026" vẫn phải có căn cứ.
+# Số thứ tự ý model tự đánh giữa đoạn ("… thuế [3]. 4. Ngày …") cũng là số đầu dòng, không phải dữ kiện.
 REFERENCE_NUMBERS = re.compile(
     r"\b(?:[Đđ]iều|[Kk]hoản|[Đđ]iểm|[Cc]hương|[Mm]ục|[Pp]hụ lục)\s+[0-9IVXL]+[a-zđ]?\b"
-    r"|\b\d+(?:/\d{4})?/[0-9]*[A-ZĐ][A-ZĐa-zđ0-9-]*|^\s*\d+\.\s", re.MULTILINE)
+    r"|\b\d+(?:/\d{4})?/[0-9]*[A-ZĐ][A-ZĐa-zđ0-9-]*|^\s*\d+\.\s|(?<=[.!?:;] )\d{1,2}\.(?=\s|$)", re.MULTILINE)
 # Dẫn chiếu trong chữ luật: "Điều 9", "khoản 2 Điều 9", "khoản 2 của Điều 9"; bỏ "Điều 9.1", "Điều 9/2020"
 REFERENCE = re.compile(r"(?:\bkhoản\s+(\d+)\s+(?:của\s+)?)?\bĐiều\s+(\d+[a-zđ]?)\b(?![./]\d)")
 # Chỗ tuyên bố trong document_relations.source_label: 'khoản 7 Điều 10', 'Điều 52'

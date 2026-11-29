@@ -19,7 +19,6 @@ import logging
 import sys
 from datetime import datetime
 from email.message import EmailMessage
-from pathlib import Path
 
 import dagster as dg
 import psycopg

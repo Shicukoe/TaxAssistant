@@ -39,7 +39,7 @@ Chatbot tra cứu pháp luật thuế Việt Nam, tự host. Người dùng hỏ
 3. **Tìm:** từ khoá + theo nghĩa (vector từ `embed`), gộp RRF, lọc theo hiệu lực tại mốc → tối đa 5 Điều; kéo thêm Điều được dẫn chiếu.
 4. **Dữ kiện code tính:** con số trong câu hỏi thuộc khoảng nào của luật; thời hạn rơi vào ngày nghỉ.
 5. **Viết:** mỗi Điều chia thành khối có mã; model (`llm`) ghi mã khối làm căn cứ rồi viết câu trả lời có dấu `[n]`. Chữ chạy ra trình duyệt từng phần, mang nhãn "chưa kiểm căn cứ".
-6. **Kiểm:** code chèn nguyên văn theo mã và kiểm khớp từng chữ, kiểm con số theo giá trị, câu đầu theo ý định; NLI chấm câu với khoản nó dẫn. Mỗi phép kiểm ghi một dòng theo tầng.
+6. **Kiểm:** code chèn nguyên văn theo mã và kiểm khớp từng chữ, bỏ phần model chép dòng nguồn vào đầu câu, kiểm con số theo giá trị, câu đầu theo ý định; NLI chấm câu với khoản nó dẫn. Mỗi phép kiểm ghi một dòng theo tầng.
 7. **Lưu** bản đã kiểm (`answers`) cùng request và chữ của mọi lời gọi model; trả bản đã kiểm về trình duyệt.
 
 ## Dữ liệu đi qua hệ thống
@@ -59,8 +59,8 @@ Chatbot tra cứu pháp luật thuế Việt Nam, tự host. Người dùng hỏ
 | Database | PostgreSQL 18 + `pgvector`, `unaccent`; psycopg 3, SQL viết tay | Chữ, vị trí trích dẫn, quan hệ văn bản, vector, lịch sử hỏi đáp ở một chỗ |
 | Tìm kiếm | Từ khoá (full-text, bỏ dấu) + theo nghĩa (vector), gộp bằng reciprocal rank fusion (k = 60) | Mỗi cách bắt được câu cách kia bỏ sót |
 | Embedding | BGE-M3 (MIT, 1.024 chiều, 8.192 token), GGUF f16 tự chuyển từ trọng số gốc, `llama-server` riêng | Mỗi đoạn gắn ngữ cảnh (loại, số hiệu, tên văn bản, tên Điều) trước khi tính |
-| Model viết | GGUF `Q4_K_M` trên `llama-server`, chọn bằng `LLM_MODEL_FILE` / `LLM_MODEL`: Qwen3.5-4B (Apache-2.0) hoặc LFM3-1.7B (LFM Open License) | Viết câu trả lời; tách câu nhiều ý; phân loại câu hỏi khi từ khoá không ra |
-| Chạy model | llama.cpp `llama-server` | API kiểu OpenAI, ép đầu ra theo JSON schema (grammar), tham số là cờ lệnh rõ ràng |
+| Model viết | Qwen3.5-2B (Apache-2.0), GGUF `Q4_K_M` trên `llama-server` | Viết câu trả lời; tách câu nhiều ý; phân loại câu hỏi khi từ khoá không ra |
+| Chạy model | llama.cpp `llama-server` | API kiểu OpenAI, ép đầu ra theo JSON schema (grammar), tham số là cờ lệnh rõ ràng. Trên CPU nhanh hơn OpenVINO GenAI; ONNX Runtime GenAI chưa chạy được Qwen3.5 (`danh-gia.md`, Số đo) |
 | Kiểm câu kết luận | NLI đa ngôn ngữ `mDeBERTa-v3-base-xnli-multilingual-nli-2mil7`, ONNX Runtime float32 trên CPU (cách AlignScore) | Guardrail g |
 | Đọc file đính kèm | Apache Tika 4.1.0 trên Java 21 | `.doc`, RTF, PDF → XHTML → dòng chữ |
 | Điều phối trả lời | LangGraph `StateGraph` + checkpointer Postgres | Đồ thị cố định, hội thoại nhiều lượt, stream tiến độ và chữ |
@@ -119,4 +119,5 @@ Code không bao giờ được phá các quy tắc này. Thấy cần phá → d
 3. **Luật bị sửa tới từng cụm từ** — theo dõi theo Điều/khoản chỉ là gần đúng.
 4. **Người dùng có thể đọc "cách xử lý" như kết luận** dù bot trình bày nếu–thì.
 5. **Bộ tách có giới hạn:** ngoặc kép không đóng trong văn bản sửa đổi làm các Điều sau nhập vào Điều đang mở; một số Điều rất dài (`nguon-du-lieu.md`).
-6. **Máy chủ chạy CPU, 8 GB RAM:** model 4B mất vài phút mỗi câu và chiếm phần lớn RAM; model trên CPU không cho cùng chữ giữa hai lần chạy (`danh-gia.md`, Bài đo cả luồng).
+6. **Máy chủ chạy CPU, 8 GB RAM (một thanh, kênh đơn):** đọc ngữ cảnh chiếm phần lớn thời gian một câu, sinh chữ chạm trần băng thông RAM → ngữ cảnh giữ gọn, kết luận chạy ra trước giải thích. Model trên CPU không cho cùng chữ giữa hai lần chạy (`danh-gia.md`, Bài đo cả luồng).
+7. **Model nhỏ đôi khi chọn sai trường hợp** (hỏi khai theo quý, trả lời mốc khai theo tháng) dù căn cứ đúng có trong ngữ cảnh — trích dẫn vẫn là nguyên văn và kiểm được, nhưng người đọc phải xem thẻ căn cứ.

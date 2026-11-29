@@ -43,5 +43,6 @@
   <span>Trang {{ page }}</span>
   {% if has_next %}<a href="?q={{ q|urlencode }}&cap={{ cap if cap is not none else '' }}&con_hieu_luc={{ 1 if con_hieu_luc else 0 }}&trang={{ page + 1 }}">Trang sau →</a>{% endif %}
 </nav>
+<p class="source-credit">Dữ liệu từ cổng Bộ Tư pháp, congbao.chinhphu.vn, chinhphu.vn</p>
 </div>
 {% endblock %}

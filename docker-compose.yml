@@ -7,7 +7,7 @@
 #   docker compose --profile pipeline run --rm pipeline                     cập nhật dữ liệu một lần
 #
 # Cần trong .env (cạnh file này): PGPASSWORD, POSTGRES_ADMIN_PASSWORD, MODELS_DIR, AUTH_SECRET, SMTP_*,
-# WEB_PUBLIC_ORIGIN; chạy pipeline thì thêm TIKA_DIR. MODELS_DIR chứa qwen3.5-4b/ (hoặc lfm3-1.7b/), bge-m3/, nli-onnx/ — chép từ máy
+# WEB_PUBLIC_ORIGIN; chạy pipeline thì thêm TIKA_DIR. MODELS_DIR chứa qwen3.5-2b/, bge-m3/, nli-onnx/ — chép từ máy
 # đang chạy, không nằm trong git.
 # Chỉ web mở cổng ra máy chủ, và chỉ trên 127.0.0.1; máy khác vào qua `tailscale serve --bg 8000` trên máy chủ.
 name: taxassistant
@@ -41,18 +41,18 @@ services:
     restart: unless-stopped
 
   # Cờ giống scripts/run_model_server.sh; số lớp đưa lên GPU đặt bằng biến môi trường để file GPU ghi đè.
-  # Đổi model (Qwen3.5-4B / 2B, LFM3-1.7B) bằng LLM_MODEL_FILE (đường dẫn trong MODELS_DIR) + LLM_MODEL (tên trong API,
-  # app cũng đọc). b12352: LFM3 cần llama.cpp ≥ b11960; đã chạy thử LFM3 và Qwen3.5-4B (JSON schema) trên image này.
+  # Model viết: Qwen3.5-2B. Đổi model bằng LLM_MODEL_FILE (đường dẫn trong MODELS_DIR) + LLM_MODEL (tên trong API, app
+  # cũng đọc để chọn thông số lấy mẫu). Đã chạy thử Qwen3.5 (JSON schema) trên image b12352.
   llm:
     image: ghcr.io/ggml-org/llama.cpp:server-b12352
     command: [
-      "-m", "/models/${LLM_MODEL_FILE:-qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf}",
+      "-m", "/models/${LLM_MODEL_FILE:-qwen3.5-2b/Qwen3.5-2B-Q4_K_M.gguf}",
       "-c", "16384", "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-np", "1",
       "--host", "0.0.0.0", "--port", "9931",
       "--cors-origins", "localhost", "--no-cors-credentials",
       "--temp", "0.4", "--top-p", "0.8", "--top-k", "20", "--min-p", "0", "--seed", "42",
       "--repeat-penalty", "1.0", "--presence-penalty", "0",
-      "-a", "${LLM_MODEL:-qwen3.5-4b}", "--metrics", "-rea", "off",
+      "-a", "${LLM_MODEL:-qwen3.5-2b}", "--metrics", "-rea", "off",
     ]
     environment:
       LLAMA_ARG_N_GPU_LAYERS: "0"

@@ -19,7 +19,7 @@ x-gpu: &gpu
 services:
   llm:
     <<: *gpu
-    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b12352  # cùng bản với file CPU (LFM3 cần ≥ b11960)
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda-b12352  # cùng bản với file CPU
   embed: *gpu
   web:
     environment:

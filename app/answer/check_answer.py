@@ -46,6 +46,7 @@ SOURCE_MARK = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 MENTION_PREFIX = r"(?:(?:theo|tại|ở)\s+)?(?:quy định tại\s+)?(?:khoản|điểm|khối|mã|đoạn|điều)\s+"
 # Dấu giữ chỗ model chép nguyên từ hướng dẫn ("[n]", "[N]") — không trỏ tới căn cứ nào
 PLACEHOLDER_MARK = re.compile(r"\s*\[[nN]\]")
+NESTED_MARK = re.compile(r"\[\s*(\[\d+(?:\s*,\s*\d+)*\])\s*\]")  # "[[2]]" → "[2]"
 # Chữ ngoài bảng chữ Latin (có dấu tiếng Việt), số, dấu câu thường gặp: model nhỏ đôi khi sinh một ký tự chữ Hán,
 # Kirin… lạc vào câu ("thu nhập宅") — không phải chữ của câu trả lời
 FOREIGN_SCRIPT = re.compile(r"[Ͱ-ϿЀ-ӿ֐-ۿ฀-๿ᄀ-ᇿ぀-ヿ"
@@ -53,9 +54,11 @@ FOREIGN_SCRIPT = re.compile(r"[Ͱ-ϿЀ-ӿ֐-ۿ฀-๿ᄀ-ᇿ぀-ヿ"
 
 
 def clean_model_text(text: str) -> tuple[str, list[str]]:
-    """Bỏ dấu giữ chỗ [n] và ký tự ngoài chữ Latin / tiếng Việt. Trả (chữ đã sạch, các ký tự lạ đã bỏ)."""
+    """Bỏ dấu giữ chỗ [n] và ký tự ngoài chữ Latin / tiếng Việt; dấu căn cứ trong ngoặc lồng ("[[2]]") thành "[2]".
+    Trả (chữ đã sạch, các ký tự lạ đã bỏ)."""
     foreign = FOREIGN_SCRIPT.findall(text)
-    return FOREIGN_SCRIPT.sub("", PLACEHOLDER_MARK.sub("", text)), foreign
+    text = NESTED_MARK.sub(r"\1", PLACEHOLDER_MARK.sub("", text))
+    return FOREIGN_SCRIPT.sub("", text), foreign
 
 
 def guardrail_result(layer: int, name: str, passed: bool, action: str = "", detail=None) -> dict:
@@ -89,8 +92,8 @@ def cite_mentioned_codes(draft: dict, table: dict) -> tuple[dict, list[str]]:
             positions = [len(sources)]
         return f"[{positions[0]}]"
 
-    def rewrite(text: str) -> str:
-        return re.sub(r"(\[\d+\])(?:\s*\1)+", r"\1", pattern.sub(replace, text))
+    def rewrite(text: str) -> str:  # mã trong ngoặc ("[1.4.a]") → "[[1]]" → gộp ngoặc lồng; dấu lặp liền nhau → một
+        return re.sub(r"(\[\d+\])(?:\s*\1)+", r"\1", NESTED_MARK.sub(r"\1", pattern.sub(replace, text)))
 
     updated = dict(draft)
     for key in ("tra_loi", "giai_thich", "ket_luan"):
@@ -384,6 +387,9 @@ def self_check() -> None:
     assert numbers_without_basis("Phạt 15 triệu", "phạt 5 triệu", ["khoản 1"]) == ["15", "15 triệu đồng"]
     conclusion = "1. Chi phí: theo khoản 1 Điều 9 của 19/VBHN-BTC và Điều 12 Nghị định 252/2026/NĐ-CP, phạt 20%"
     assert numbers_without_basis(conclusion, "Phạt 20% số tiền thuế", []) == [], "số của chỗ dẫn không cần căn cứ"
+    assert numbers_without_basis("Hạn là 30 ngày . 4. Ngày làm việc liền kề.", "chậm nhất 30 ngày", []) == [], \
+        "số thứ tự ý model đánh giữa đoạn không phải dữ kiện"
+    assert numbers_without_basis("Hạn là 30 ngày, phạt 4 triệu.", "chậm nhất 30 ngày", []) != [], "số thật vẫn kiểm"
     source = "Phạt tiền từ 8.000.000 đồng đến 15.000.000 đồng đối với hành vi quá thời hạn từ 61 ngày đến 90 ngày"
     assert numbers_without_basis("Bị phạt từ 8 đến 15 triệu đồng.", source, []) == [], "so theo giá trị"
     assert numbers_without_basis("Bị phạt từ 5 đến 8 triệu đồng.", source, []) == ["5 triệu đồng"], \
@@ -399,6 +405,8 @@ def self_check() -> None:
     updated, mentioned = cite_mentioned_codes(draft, table)
     assert updated["giai_thich"] == "Chậm 61 đến 90 ngày [1]. Xem thêm [2]. Mức 5 triệu [3].", updated["giai_thich"]
     assert [s["ma"] for s in updated["can_cu"]] == ["1.4.a", "2.1", "5"] and mentioned == ["1.4.a", "2.1", "5"]
+    assert cite_mentioned_codes({"can_cu": [], "giai_thich": "Hạn 30 ngày [1.4.a]."}, table)[0]["giai_thich"] == \
+        "Hạn 30 ngày [1].", "mã trong ngoặc → một dấu, không ngoặc lồng"
     assert cite_mentioned_codes({"can_cu": [], "tra_loi": "Phạt 1.400.000 đồng, 5 triệu"}, table)[1] == [], \
         "số tiền, số trần không phải mã"
     article = "Điều 13. Xử phạt\n4. Phạt tiền từ 8.000.000 đồng đối với:\na) Nộp hồ sơ chậm 61 ngày;\n"
@@ -408,6 +416,8 @@ def self_check() -> None:
     assert guardrail_result(3, "x", True, "bo")["hanh_dong"] == "", "đạt thì không có hành động"
     assert clean_model_text("TNCN (thu nhập宅 tạm nộp) là 20% [n].") == ("TNCN (thu nhập tạm nộp) là 20%.", ["宅"])
     assert clean_model_text("Phạt 8 triệu [1].") == ("Phạt 8 triệu [1].", []), "dấu thật giữ nguyên"
+    assert clean_model_text("Hạn 30 ngày [[2]]. Xem [[1, 3]].")[0] == "Hạn 30 ngày [2]. Xem [1, 3].", "ngoặc lồng"
+    assert numbers_without_basis("Hạn là 30 ngày . 4.", "chậm nhất 30 ngày", []) == [], "số thứ tự cuối đoạn"
     assert clean_model_text("Thuế thu nhập cá nhân đ ư ơ ă â ê ô") [1] == [], "chữ tiếng Việt không phải chữ lạ"
     updated, _ = cite_mentioned_codes({"can_cu": [], "giai_thich": "Theo Điều 1.4.a, phạt 8 triệu."}, table)
     assert updated["giai_thich"] == "[1], phạt 8 triệu.", updated["giai_thich"]

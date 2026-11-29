@@ -3,7 +3,7 @@
   - thời hạn rơi vào ngày nghỉ (dưới đây); fix_weekdays sửa thứ trong tuần model ghi sai.
 
 Văn bản ghi "chậm nhất là ngày 31 tháng 10"; năm 2026 ngày đó là thứ Bảy, nên theo quy tắc ngày nghỉ (Điều 3 Nghị định
-252/2026/NĐ-CP) hạn là thứ Hai 02/11/2026. Model 4B không tự tính thứ trong tuần → code tính (quy tắc bất biến số 12):
+252/2026/NĐ-CP) hạn là thứ Hai 02/11/2026. Model nhỏ không tự tính thứ trong tuần → code tính (quy tắc bất biến số 12):
   - add_deadline_rule (node, trước khi viết): câu hỏi về thời hạn → thêm Điều quy tắc ngày nghỉ còn hiệu lực tại mốc vào
     ngữ cảnh, tính sẵn lịch cho ngày "D tháng M" trong các đoạn tìm được (và ngày trong câu hỏi) ở năm của mốc;
   - with_calendar_notes (gọi trong check_answer): kết luận nhắc một ngày nghỉ mà chưa nêu ngày lùi → thêm dòng lịch.
@@ -81,7 +81,7 @@ def calendar_note(day: date) -> dict | None:
 
 def calendar_notes(question: str, passages: list[str], year: int) -> list[dict]:
     """Ngày nghỉ trong câu hỏi (cả dạng "2-11") và trong các đoạn luật (chỉ dạng "ngày D tháng M" không ghi năm).
-    Câu hỏi nêu ngày → chỉ giữ ghi chú có ngày đó (là ngày nghỉ, hoặc là ngày lùi tới): ghi chú thừa làm model 4B lấy
+    Câu hỏi nêu ngày → chỉ giữ ghi chú có ngày đó (là ngày nghỉ, hoặc là ngày lùi tới): ghi chú thừa làm model lấy
     nhầm thứ của ngày khác."""
     asked = find_dates(question, year, (LONG_DATE, SHORT_DATE))
     days = list(asked)

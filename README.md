@@ -2,7 +2,7 @@
 
 **A self-hosted, citation-grounded RAG assistant for Vietnamese tax law.** Every answer quotes the law verbatim, every quote is checked against the stored text, and every answer is resolved *as of a date*, so the assistant knows which law was in force when.
 
-Everything runs on one laptop (RTX 3060, 6 GB): the answer model, embeddings and guardrails are local, and questions never leave the machine. Built for a practising accountant who advises household businesses and small companies.
+Everything runs on one small home server with no GPU (4-core CPU, 8 GB RAM, Docker in WSL2): the answer model, embeddings and guardrails are local, and questions never leave the machine. Built for a practising accountant who advises household businesses and small companies and looks things up quickly while she works.
 
 <p align="center">
   <img src="docs/images/answer-ceased-light.png" width="49%" alt="Answer: the business licence fee was abolished from 2026, citing the resolution clause">
@@ -20,7 +20,7 @@ Everything runs on one laptop (RTX 3060, 6 GB): the answer model, embeddings and
 - [AI](#ai) — answer graph, retrieval, models, guardrails, evaluation
 - [Software](#software) — runtime, web app, tech stack
 - [Deploy with Docker](#deploy-with-docker)
-- [Getting started](#getting-started) — running directly on the laptop
+- [Getting started](#getting-started) — running directly on a development machine
 - [Accounts and remote access](#accounts-and-remote-access)
 - [Known limitations](#known-limitations)
 - [Repository layout](#repository-layout)
@@ -36,14 +36,16 @@ The first user, a practising accountant, asked the first two questions below. Th
 | Question (Vietnamese, as asked) | First answer | Why it failed | Fix |
 |---|---|---|---|
 | *"2026 còn phải nộp thuế môn bài ko"* (is the business licence fee still due in 2026?) | Cited a "Law on Licence Tax" that does not exist | Resolution 198/2025/QH15, which abolished the fee from 1 Jan 2026, was not in the corpus, and the collector skipped fee and land documents | Wider collection filter (+166 documents); a new **`cham_dut` (ceased)** relation read from *"Chấm dứt việc thu, nộp lệ phí môn bài từ ngày 01 tháng 01 năm 2026"*; the declaring clause is pulled into context automatically |
-| *"Ngày 2-11 là hạn cuối nộp thuế sử dụng đất phi nông nghiệp"* (is 2 November the deadline for non-agricultural land tax?) | "No legal basis found" | The law says *31 October*. In 2026 that is a Saturday, so the deadline moves to Monday, and a 4B model does not work out weekdays reliably | **Deterministic deadline rule**: when a question is about a deadline, code adds the holiday rule (Decree 252/2026, Art. 3(7)) and a computed calendar line. A date or weekday the model writes in the conclusion must match that line |
+| *"Ngày 2-11 là hạn cuối nộp thuế sử dụng đất phi nông nghiệp"* (is 2 November the deadline for non-agricultural land tax?) | "No legal basis found" | The law says *31 October*. In 2026 that is a Saturday, so the deadline moves to Monday, and a small model does not work out weekdays reliably | **Deterministic deadline rule**: when a question is about a deadline, code adds the holiday rule (Decree 252/2026, Art. 3(7)) and a computed calendar line. A date or weekday the model writes in the conclusion must match that line |
 | *"Nộp hồ sơ khai thuế chậm 75 ngày thì bị phạt bao nhiêu?"* (filed 75 days late: what is the fine?) | 5–8 million (the 31–60-day bracket) | The 61–90-day clause ranked 5th, but only 4 articles were sent to the model | 5 articles sent, to match the recall@5 the search is measured on. The conclusion is now 8–15 million |
 
 <p align="center">
-  <img src="docs/images/answer-penalty-light.png" width="80%" alt="Penalty answer with an unverified number flagged and a 'Chưa đủ' rating with a note">
+  <img src="docs/images/answer-penalty-light.png" width="80%" alt="Penalty answer: fined 8 to 15 million, with point a, clause 4, Article 13 quoted under it">
 </p>
 
-The screenshot shows the guardrails at work on the third question. The model also stated a fine for *more than* 90 days (15–25 million), which none of its verified quotes supports, so **25.000.000** is flagged in amber. One quote did not match the stored text and was dropped ("1 trích dẫn bị bỏ…"). The rating row is shown with *Chưa đủ* (incomplete) and a note, clicked here from a demo account. Ratings and notes are stored for evaluation, and the note box closes on save.
+The third question today. The first sentence is the answer (*"Bị phạt từ 8 đến 15 triệu đồng."*), the next one says why, and its **[1]** links to the quoted clause. The quote is the original text, inserted by code from the block code the model wrote: point a holds the 61–90-day case, and the fine sits in the lead-in of clause 4, which is shown above it. Under each answer, *Đúng / Sai / Chưa đủ* (correct / wrong / incomplete) with an optional note are stored for evaluation.
+
+The deadline screenshot at the top shows both sides of the system. The date is right (Saturday 31/10 → Monday 2/11), and the calendar line under the answer is computed by code. The model still ties that date to the wrong case: it names *adjusted declarations*, while the 31 October deadline is for the yearly payment. The quotes underneath show the reader which case applies. See [Known limitations](#known-limitations).
 
 ---
 
@@ -51,12 +53,13 @@ The screenshot shows the guardrails at work on the third question. The model als
 
 | | |
 |---|---|
-| **Verified citations** | A quote must match the stored article text character for character (whitespace aside). A quote that does not match is dropped, never shown. |
+| **Verified citations** | Each article is split into coded blocks (`1.4.a` = point a, clause 4 of passage 1). The model only writes block codes (a JSON-schema `enum`, so it cannot invent one); code inserts the original text and still checks it character for character before showing it. |
+| **Short, direct answers** | One direct first sentence (the fine, the date, the number, or Yes / No), then 1–2 sentences of why with `[n]` marks pointing to the quoted clauses. The model writes in its own words; the context it reads carries no copyable source lines. |
 | **Point-in-time answers** | Each answer is resolved at an as-of date read from the question by rules ("năm 2025", "1/7/2026", "hiện nay"; questions about the current year use today). Laws repealed by a newer law, and charges that have ceased, are labelled with the exact clause that ended them. |
 | **Hybrid retrieval** | PostgreSQL full-text search and BGE-M3 vectors (pgvector), fused with reciprocal rank fusion and filtered by validity at the as-of date. |
 | **Deterministic where it matters** | As-of date, cross-references, deadline calendar, numbers and dates in the conclusion: all checked by code, not by the model. |
 | **Multi-part questions** | Long analytical questions are split into focused sub-queries. Each is retrieved separately and answered point by point. |
-| **Guardrails** | Verbatim quotes, number and date check, entailment score (multilingual NLI), OCR text never quoted, quarantine for documents that fail data-quality checks. |
+| **Guardrails in layers** | Behaviour by question intent, meaning (multilingual NLI per cited clause), edge cases (verbatim text, numbers compared by value, dates, copied source lines, stray scripts, OCR, quarantine). Every check writes one record with its layer, so a failure points to the step that caused it. |
 | **Streaming UI** | Answers stream token by token, marked *"not yet verified"* until the checks finish and the verified version replaces the draft. |
 | **Training data, collected safely** | The exact request and raw output of every model call are stored, together with the asker's rating. Only answers rated correct can become training targets. |
 | **Fully local** | llama.cpp for generation and embeddings, ONNX Runtime for NLI. No external API at runtime. |
@@ -77,7 +80,7 @@ flowchart LR
     subgraph AI["② AI"]
         direction TB
         G["LangGraph answer graph"]
-        LLM["Qwen3.5-4B<br/>llama-server"]
+        LLM["Qwen3.5-2B<br/>llama-server"]
         EMB["BGE-M3<br/>llama-server"]
         NLI["mDeBERTa NLI<br/>ONNX Runtime"]
         G --- LLM
@@ -192,9 +195,9 @@ flowchart TD
     SP --> SA["search_articles<br/>hybrid search per sub-query"]
     SA --> RA["add_referenced_articles<br/>follow 'khoản 2 Điều 9' · ceasing clause"]
     RA --> DL["add_deadline_rule<br/>holiday rule + computed calendar"]
-    DL --> WA["write_answer<br/>Qwen3.5-4B · JSON schema · streamed"]
+    DL --> WA["write_answer<br/>Qwen3.5-2B · cites block codes · JSON schema · streamed"]
     DEF -->|found| CC
-    WA --> CC["check_citations<br/>verbatim · numbers & dates · OCR · quarantine"]
+    WA --> CC["check_citations<br/>code → verbatim text · numbers & dates · copied sources · OCR · quarantine"]
     CC --> CS["check_claim_support<br/>NLI entailment per sentence"]
     CS --> SV["save_answer<br/>answer · model calls · usage"]
     ST --> SV
@@ -217,21 +220,30 @@ Administrators can open every answer's steps: time per step and the state each s
 
 | Role | Model | Runtime | Licence |
 |---|---|---|---|
-| Answer generation, question splitting | Qwen3.5-4B, Q4_K_M | llama.cpp `llama-server`, GPU | Apache-2.0 |
-| Embeddings | BGE-M3, f16 GGUF (converted locally from the BAAI weights) | second `llama-server`, GPU | MIT |
+| Answer generation, question splitting | Qwen3.5-2B, Q4_K_M | llama.cpp `llama-server`, CPU | Apache-2.0 |
+| Embeddings | BGE-M3, f16 GGUF (converted locally from the BAAI weights) | second `llama-server`, CPU | MIT |
 | Entailment guardrail | mDeBERTa-v3-base-xnli-multilingual-nli-2mil7, ONNX float32 | ONNX Runtime, CPU | MIT |
 
 ### Guardrails
 
-| | Check | On failure |
-|---|---|---|
-| a | Every quote matches the stored text verbatim | Quote dropped |
-| b | The quote belongs to a passage retrieved for this question (a mis-numbered passage is re-attributed only when the text matches exactly one other passage) | Quote dropped |
-| c | Every number in the conclusion appears in a verified quote (except numbers from the question, the as-of date and citation labels). Full dates and weekday claims are checked as whole dates against quotes and the computed calendar. | Number flagged |
-| d | No passage retrieved → no model call | "No legal basis found" |
-| e | OCR text is never quoted | Document number + link only |
-| f | Quarantined documents are never quoted | Document number + link only |
-| g | Each conclusion sentence is entailed by the cited clause (AlignScore-style, NLI) | Scored and logged; warnings stay hidden until the threshold is calibrated |
+Each check writes `{layer, name, passed, action, detail}`. Layer 1 is behaviour by question intent, layer 2 is meaning, layer 3 is edge cases.
+
+| | Layer | Check | On failure |
+|---|---|---|---|
+| a | 3 | The text inserted for a block code matches the stored article verbatim | Quote dropped |
+| b | 3 | The block code belongs to this question's context (the JSON-schema `enum` already forces it) | Quote dropped |
+| b2 | 3 | Every `[n]` mark points to a shown citation; marks are renumbered in display order | Mark removed |
+| b3 | 1 | The first sentence answers directly for the intent (a fine, a date, a number, Yes / No) | Measured |
+| b4 | 1 | When code computed which clause a number falls in ("75 days → 61–90 days"), that clause is cited | Measured |
+| b5 | 3 | Block codes written into the text ("under 1.4.a") | Turned into `[n]` marks |
+| b6 | 1 | The answer starts by copying a source line ("Decree 252/2026/NĐ-CP — 3. …", "[1], …") | Copied part removed, the mark moved to the end of the sentence |
+| c | 3 | Every number in the answer is in a verified quote, compared by value ("8 triệu" = "8.000.000 đồng"), except numbers from the question, the as-of date and citation labels; full dates and weekdays against quotes and the computed calendar | Number flagged |
+| c2 | 3 | A weekday written next to a full date is wrong | Fixed by code |
+| c3 | 3 | Stray characters from another script (Chinese, Cyrillic…) or a literal `[n]` placeholder | Removed, logged |
+| d | — | No passage retrieved → no model call | "No legal basis found" |
+| e | 3 | OCR text is never quoted | Document number + link only |
+| f | 3 | Quarantined documents are never quoted | Document number + link only |
+| g | 2 | Each sentence is entailed by the clause its `[n]` mark cites (AlignScore-style, NLI) | Scored and logged; warnings stay hidden until the threshold is calibrated |
 
 ### Evaluation
 
@@ -245,10 +257,22 @@ Search is measured on 22 questions with labelled correct articles: 20 written to
 
 recall@5 equals recall@20, so a reranker would not recover any missed article on this set, and none is used yet. Hybrid ranks the right article lower than semantic search alone (MRR 0.68 vs 0.79): the user's real questions find the right article at rank 4–5.
 
+The **full pipeline** is measured on the same 22 questions with the real model and guardrails, without writing to the database (`python -m app.answer.measure_answers`; Qwen3.5-2B, 4 CPU threads):
+
+| Metric | Result |
+|---|---|
+| Questions with at least one verified citation | 21/22 |
+| Questions citing the expected document | 20/22 |
+| Dropped quotes · broken citation links | 0 · 0 |
+| First sentence answers directly | 18/18 |
+| First sentence copies a source line | 1/22 |
+| Tokens per answer (context in / written out) | ~3,060 / ~320 |
+
 Other measurements:
 - **Cross-references**: 98% of in-document references resolve to the target article.
 - **NLI on ONNX float32**: scores identical to PyTorch on 51 real pairs. int8 quantisation was rejected because it flips pass/fail on 17–35 of the 51 pairs.
-- **Latency** on the laptop: about 8 s for a typical question (first streamed text after 4–5 s), and 60–90 s for a five-part analytical question. Generation runs at about 68 tokens/s and prompt reading at about 2,450 tokens/s.
+- **Speed on CPU (4 threads)**: Qwen3.5-2B reads the context at about 130 tokens/s and writes at 16–18 tokens/s with llama.cpp. Reading the context is most of the time, so the context is kept to about 6,500 characters of law, shared between articles so that short ones take only what they need. OpenVINO GenAI (int4) was 2.6–3× slower on the same requests, its MTP speculative decoding only works with greedy decoding (the small model then loops and breaks the JSON), and ONNX Runtime GenAI does not support Qwen3.5 yet.
+- **CPU runs are not repeatable token for token**: the same code gives different wording between runs, so runs are compared by these metrics, not by text.
 
 The evaluation method, with sources for every metric, is in [`docs/danh-gia.md`](docs/danh-gia.md).
 
@@ -260,33 +284,36 @@ The evaluation method, with sources for every metric, is in [`docs/danh-gia.md`]
 
 ```mermaid
 flowchart LR
-    subgraph Laptop["Laptop · Windows · RTX 3060 6 GB"]
+    subgraph Server["Home server · Windows 10 + WSL2 (Ubuntu) · 4-core CPU, 8 GB, no GPU"]
         direction LR
-        W["FastAPI + uvicorn<br/>127.0.0.1:8000"]
-        TS["tailscale serve<br/>HTTPS"]
+        TS["tailscale serve<br/>HTTPS (on Windows)"]
+        subgraph Docker["Docker Compose"]
+            W["web · FastAPI + uvicorn<br/>NLI in-process (ONNX Runtime)<br/>127.0.0.1:8000"]
+            L1["llm · llama-server<br/>Qwen3.5-2B"]
+            L2["embed · llama-server<br/>BGE-M3"]
+            PG[("db · PostgreSQL 18<br/>+ pgvector")]
+            Dag["pipeline · Dagster<br/>weekly, by cron"]
+        end
         TS --> W
-        L1["llama-server · Qwen3.5-4B<br/>127.0.0.1:9931"]
-        L2["llama-server · BGE-M3<br/>127.0.0.1:9932"]
-        PG[("PostgreSQL 18<br/>+ pgvector")]
-        ONNX["ONNX Runtime<br/>NLI, in-process"]
         W --> L1
         W --> L2
         W --> PG
-        W --> ONNX
+        Dag --> PG
+        Dag --> L2
     end
     Phone["Phone / PC<br/>in the tailnet"] -->|"https://machine.tailnet.ts.net"| TS
-    Dag["Dagster<br/>weekly pipeline"] --> PG
+    Dev["Development laptop<br/>(GPU, SSH over Tailscale)"] -.->|ssh| Server
 ```
 
-Every server listens on `127.0.0.1`. Other devices reach the web app only through `tailscale serve` (HTTPS, private tailnet).
+Only the web app publishes a port, and only on `127.0.0.1`. Other devices reach it through `tailscale serve` (HTTPS, private tailnet). The server is administered over SSH inside the tailnet; the database is backed up every night to a Windows drive, and the data pipeline runs every Monday.
 
 ### Web app
 
 - **Accounts**: email and password. Registration and password reset are confirmed with a 6-digit email code. Each person sees only their own conversations.
 - **Ask** (*Hỏi đáp*): ChatGPT-style layout with conversation history and streamed answers. Each answer has its as-of date, verified citations linking to the exact article, a copy button, and a *Correct / Wrong / Incomplete* rating with an optional note.
 - **Library** (*Tra cứu*): browse and search documents by number, title and legal rank. Each document page shows its articles, validity labels, related documents (consolidated, amended, replaced, ceased) and the original file.
-- **Performance** (*Hiệu năng*): questions asked, answer time by question type, GPU memory, model throughput, and the viewer's own recent questions.
-- **Design**: light and dark themes (dark uses a synthwave palette), and it works on phones. Pages are plain HTML, CSS and JS rendered by Jinja2, with no frontend build step and no inline script, so a strict CSP is possible.
+- **Performance** (*Hiệu năng*): questions asked, answer time by question type, model throughput, GPU memory when there is a GPU, the last data update, and the viewer's own recent questions.
+- **Design**: light and dark themes (dark uses a synthwave palette), and it works on phones. Answers are set in Source Serif 4 and the interface in Inter, both self-hosted (SIL OFL) with full Vietnamese glyphs. Pages are plain HTML, CSS and JS rendered by Jinja2, with no frontend build step and no inline script, so a strict CSP is possible.
 
 <p align="center">
   <img src="docs/images/library-light.png" width="49%" alt="Library search for 'lệ phí môn bài' with ceased labels">
@@ -308,7 +335,7 @@ Versions are the ones installed and running.
 | Answer orchestration | LangGraph 1.2.16 with `langgraph-checkpoint-postgres` 3.2.0 (pinned exactly, since checkpoints are stored serialised) |
 | Data orchestration | Dagster 1.13 |
 | Database | PostgreSQL 18.3, pgvector 0.8.7, `unaccent`; psycopg 3.3 |
-| Model serving | llama.cpp `llama-server` build b11796 (CUDA); ONNX Runtime 1.31 + `tokenizers` 0.23 (CPU) |
+| Model serving | llama.cpp `llama-server` (Docker images below; a CUDA build on the development laptop); ONNX Runtime 1.31 + `tokenizers` 0.23 (CPU) |
 | HTTP client | httpx 0.28 (model servers) |
 | Document conversion | Apache Tika 4.1 on Java 21, outside Python |
 | Accounts | argon2-cffi 25.1, standard-library `smtplib` (Gmail SMTP), Tailscale `serve` for HTTPS |
@@ -323,20 +350,18 @@ One command starts the database, both model servers and the web app on any machi
 | | CPU (default) | GPU (NVIDIA ≥ 6 GB VRAM) |
 |---|---|---|
 | Start | `docker compose up -d` | `docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d` |
-| Answer time (measured) | 2–3.5 min per question (8 threads) | 5–10 s |
+| Answer time (Qwen3.5-2B, measured) | 40–50 s per question on a recent laptop CPU (4 threads); slower on the 2016 server CPU | a few seconds |
 | Needs | Docker | Docker, NVIDIA driver, NVIDIA Container Toolkit (Linux) or Docker Desktop with WSL2 (Windows) |
-
-> **CPU answers are not yet equivalent to GPU answers.** On the same request, the CPU concluded "no legal basis" where the GPU found the clause: the answer schema makes the model decide before it quotes, and that close decision flips with CPU arithmetic. See [Known limitations](#known-limitations).
 
 **What the new machine needs besides the code** (none of it is in git or in the images):
 
 | Item | From | Size |
 |---|---|---|
-| `MODELS_DIR` with `qwen3.5-4b/Qwen3.5-4B-Q4_K_M.gguf`, `bge-m3/bge-m3-f16.gguf`, `nli-onnx/mdeberta-fp32/` | copy from the running machine | ~4.8 GB |
+| `MODELS_DIR` with `qwen3.5-2b/Qwen3.5-2B-Q4_K_M.gguf`, `bge-m3/bge-m3-f16.gguf`, `nli-onnx/mdeberta-fp32/` | copy from the running machine (check SHA-256 after copying) | ~3.5 GB |
 | `data/raw`, `data/converted` (original documents) | copy; needed when the pipeline re-parses | ~1.1 GB |
 | Database (documents, vectors, accounts, history) | `pg_dump` / `pg_restore`, below | ~120 MB dump |
 | `TIKA_DIR`: unzipped `tika-app-4.1.0.zip` (jar + `lib/` + `plugins/`) | copy; only for the pipeline | ~60 MB |
-| `.env` | write on the machine from `.env.example`; set `POSTGRES_ADMIN_PASSWORD`, `MODELS_DIR`, `WEB_PUBLIC_ORIGIN` | — |
+| `.env` | write on the machine from `.env.example`; generate new secrets there; set `MODELS_DIR`, `WEB_PUBLIC_ORIGIN`, `SMTP_USER` / `SMTP_PASSWORD` (the web app does not start without them) | — |
 
 **First start, moving the database from the old machine:**
 
@@ -351,14 +376,16 @@ docker compose exec db pg_restore -U taxassistant -d taxassistant --no-owner --n
 docker compose exec db rm /tmp/taxassistant.dump
 docker compose run --rm web python -m app.db.setup_database   # applies migrations newer than the dump
 docker compose up -d
-tailscale serve --bg 8000                                       # on the host, as on the laptop
+tailscale serve --bg 8000                                       # on the host (Windows side when Docker runs in WSL2)
 ```
 
 On Git Bash, prefix the `docker compose exec` lines with `MSYS_NO_PATHCONV=1` so `/tmp/...` is not rewritten to a Windows path. The vectors in the dump were computed by llama.cpp b11796; the image is b11804 (the nearest build published as an image), and the two give cosine similarity ≥ 0.99998 on the same passages, so they are reused as they are.
 
 Fresh start instead of a dump: `docker compose up -d`, then `docker compose run --rm web python -m app.db.setup_database`, then load data with `docker compose --profile pipeline run --rm pipeline` (needs `TIKA_DIR`; the first full download takes hours).
 
-Only the web app publishes a port, and only on `127.0.0.1`. The database and model servers talk over the Compose network. Accounts and mom's device sharing in Tailscale are per machine: share the new machine again, and everyone signs in once more because the address changes.
+Only the web app publishes a port, and only on `127.0.0.1`. The database and model servers talk over the Compose network. Tailscale sharing is per machine: share the new machine with other people's Tailscale accounts, and everyone signs in once more because the address changes. Renaming the machine in Tailscale changes the address too, so `WEB_PUBLIC_ORIGIN` must follow (the web app rejects requests from any other origin).
+
+If Docker created `data/` before you copied the original documents into it, it belongs to `root`; give it back to uid 1000 (the app user in the image) before extracting.
 
 ---
 
@@ -368,7 +395,7 @@ Only the web app publishes a port, and only on `127.0.0.1`. The database and mod
 
 - Python 3.12+, and Git Bash (on Windows) or a POSIX shell
 - PostgreSQL 18 with `pgvector`. The Windows installer does not ship pgvector; build it with Visual Studio Build Tools (`nmake /F Makefile.win`, see the pgvector README).
-- llama.cpp `llama-server` (CUDA build) with the Qwen3.5-4B GGUF and the BGE-M3 GGUF
+- llama.cpp `llama-server` (a CUDA build if there is a GPU) with the Qwen3.5-2B GGUF and the BGE-M3 GGUF
 - Java 21 and the Apache Tika 4.1 jar, needed only for the data pipeline
 
 ### Install
@@ -425,7 +452,7 @@ Every server listens on `127.0.0.1`. Other devices reach the web app through **T
 
 <p align="center"><img src="docs/images/login-light.png" width="50%" alt="Sign-in page"></p>
 
-1. **Install Tailscale** on the laptop and on each phone or PC that should have access, and sign in to the same tailnet. Another person's device can be added by [sharing the laptop](https://tailscale.com/kb/1084/sharing) with their Tailscale account. Enable **HTTPS certificates** in the Tailscale admin console (DNS page); `tailscale serve` asks for this on first use.
+1. **Install Tailscale** on the server and on each phone or PC that should have access, and sign in to the same tailnet. Another person's device can be added by [sharing the server](https://tailscale.com/kb/1084/sharing) with their Tailscale account; sharing covers every device signed in to that account. Enable **HTTPS certificates** in the Tailscale admin console (DNS page); `tailscale serve` asks for this on first use.
 2. **Publish the web app** once (the setting survives restarts):
    ```bash
    tailscale serve --bg 8000
@@ -434,8 +461,8 @@ Every server listens on `127.0.0.1`. Other devices reach the web app through **T
 3. **Set up email codes** in `.env`:
    - `AUTH_SECRET`: generate it with `python -c "import secrets; print(secrets.token_hex(32))"`.
    - `SMTP_USER` and `SMTP_PASSWORD`: a Gmail account with 2-Step Verification and an [App Password](https://support.google.com/mail/answer/185833).
-4. **Start the three servers** (see [Run](#run)) and open the `ts.net` address on any device in the tailnet, the laptop included. The session cookie is `Secure`, so plain `http://<LAN-IP>` cannot sign in.
-5. **Register** with an email and the 6-digit code sent to it. Manage accounts from the laptop:
+4. **Start the app** (`docker compose up -d`, or the three servers in [Run](#run)) and open the `ts.net` address on any device in the tailnet. The session cookie is `Secure`, so plain `http://<LAN-IP>` cannot sign in.
+5. **Register** with an email and the 6-digit code sent to it. Manage accounts on the server (prefix each line with `docker compose exec web` when running in Docker):
    ```bash
    python -m app.web.manage_users                              # accounts, conversations without an owner
    python -m app.web.manage_users --quan-tri <email> bat       # admin: sees the per-step debug panel
@@ -469,10 +496,11 @@ Every server listens on `127.0.0.1`. Other devices reach the web app through **T
 
 ## Known limitations
 
-These are cases found by testing on the real laptop, not hypothetical ones:
+These are cases found by testing, not hypothetical ones:
 
 - **Retrieval depends on phrasing.** The user's wording *"Ngày 2-11 là hạn cuối…"* is answered correctly. The rephrased *"Ngày 2/11/2026 có phải hạn cuối…"* does not retrieve Decree 252/2026, Art. 21, so the answer quotes a filing deadline instead of the payment deadline and concludes wrongly. The citations are genuine; the conclusion is not. This is the main open problem.
-- **Small models on CPU drop many quotes.** The answer schema now asks for quotes before the verdict. With LFM3-1.7B on 4 CPU threads, a full answer takes 35 s on average, but only 12 of the 22 evaluation questions keep a verbatim quote: the model copies source headers or joins clauses with "…". It also gets range and date questions wrong (75 days late → picks the 31–60-day fine). The planned fix is in `docs/ke-hoach-harness.md`: cite by clause ID and let code insert the text, and compute ranges and dates in code.
+- **Speed on the server CPU.** Reading about 3,000 tokens of context is most of the time per question, and writing is limited by memory bandwidth (one RAM stick, single channel). The conclusion streams before the explanation, but a full answer still takes well over half a minute.
+- **The small model sometimes picks the wrong case** even when the right clause is in its context (asked for the quarterly filing deadline, answered with the monthly one). The quoted clause is genuine and shown under the answer, so the reader can catch it.
 - **Answers can go beyond their quotes.** The guardrails flag unsupported numbers, but they do not remove the sentence.
 - **Lunar holidays** (Tết, Hùng Kings' day) and substitute days off are not in the deadline calendar yet. Only weekends and the four fixed solar holidays are.
 - **The entailment guardrail runs in shadow mode.** Scores are logged, but the threshold has not been calibrated, so no warning is shown.
@@ -510,9 +538,9 @@ app/
     answer_simple_questions.py    greetings, definition look-up
     search_articles.py            hybrid search, RRF
     add_referenced_articles.py    in-document cross-references, ceasing clauses
-    compute_facts.py              facts computed by code: holiday rule, deadline calendar
-    write_answer.py               generation with JSON schema, streaming
-    check_answer.py               guardrails a–f
+    compute_facts.py              facts computed by code: which clause a number falls in, holiday rule, deadline calendar
+    write_answer.py               context of coded blocks, generation with JSON schema, streaming
+    check_answer.py               deterministic guardrails (a–f, b2–b6, c2–c3)
     check_claim_support.py        guardrail g (NLI, ONNX Runtime)
     present_answer.py             the only place that shapes an answer for display (saved text, browser data)
     call_local_model.py           the only place that calls a model
@@ -523,7 +551,7 @@ app/
     authenticate_users.py         passwords (Argon2id), sessions, login lockout
     send_email_codes.py           one-time email codes for registration and password reset
     manage_conversations.py       per-owner conversations, hide, answer ratings
-    manage_users.py               account administration from the laptop
+    manage_users.py               account administration from the command line
     read_library.py               Library pages, validity labels, per-owner history
     read_performance.py           Performance page
 scripts/                        run model servers, web app, pipeline; ONNX export
@@ -544,6 +572,8 @@ docs/                           design documents (Vietnamese)
 - [x] Answer generation with verified citations, number and date check, deadline calendar, NLI guardrail
 - [x] Web app: Ask, Library, Performance; streaming; light and dark themes; phones
 - [x] Accounts with email codes, per-person history, ratings with notes; access through Tailscale
+- [x] Citations by block code with text inserted by code; guardrails in layers; full-pipeline evaluation
+- [x] Home server with no GPU: Docker in WSL2, nightly backups, weekly data update with email on failure
 - [ ] Retrieval that is robust to rephrasing (the "2/11/2026" case above), measured on more of the user's real questions
 - [ ] Evaluation set built from the user's rated questions; calibrate the NLI threshold
 - [ ] Lunar holidays and substitute days off in the deadline calendar

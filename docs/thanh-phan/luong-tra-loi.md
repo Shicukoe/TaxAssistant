@@ -97,7 +97,7 @@ State là `AnswerState` (TypedDict) trong `answer_graph.py`. State chỉ giữ t
    "co_can_cu": true}
   ```
 - `ma` là `enum` các mã đã đưa: model không ghi được chỗ trích không có. `y` không hiện cho người đọc — chỉ là một cụm ngắn (≤ 60 ký tự) để model ghi khối nói gì trước khi trả lời; dài hơn thì kết luận hiện muộn (mỗi token trước `tra_loi` là thời gian người hỏi nhìn màn hình trống).
-- Độ dài: `tra_loi` một câu; `giai_thich` 1–2 câu, tối đa 3 khi có nhiều trường hợp (≤ 500 ký tự).
+- Độ dài: `tra_loi` một câu; `giai_thich` 1–2 câu, tối đa 3 khi có nhiều trường hợp (≤ 500 ký tự). Chuỗi chạm giới hạn thì grammar cắt giữa câu → code bỏ câu dở, giữ tới dấu kết câu cuối.
 - Câu nhiều ý: `tung_y` (một câu trả lời cho mỗi ý) thay cho `tra_loi` + `giai_thich`.
 - Prompt hệ thống chung + một dòng hướng dẫn theo ý định + một ví dụ ngắn về cách viết (lời của model, câu tự nhiên, không chép câu luật). Văn phong do prompt dẫn, không do khuôn trong code; guardrail chỉ sửa lỗi chép theo loại (b6). Thông số lấy mẫu theo model (`config.SAMPLING_BY_MODEL`).
 - Câu trả lời chạy ra từng chữ qua `get_stream_writer` của LangGraph, luôn mang nhãn "Đang viết — chưa kiểm căn cứ"; bản đã kiểm thay thế khi xong.

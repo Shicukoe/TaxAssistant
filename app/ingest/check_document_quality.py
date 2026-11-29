@@ -25,7 +25,7 @@ import psycopg
 from app import config
 from app.ingest.read_attachments import TCVN3_SIGNATURE
 from app.ingest.split_articles import (
-    ROMAN_SECTION_HEADING, SIGNATURE_BLOCK, Article, TextLine, _roman_to_int, split_into_articles,
+    SIGNATURE_BLOCK, Article, TextLine, _roman_to_int, split_into_articles,
 )
 
 QUARANTINE = "cach_ly"

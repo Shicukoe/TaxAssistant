@@ -41,7 +41,10 @@ RANGE_MATCH_BONUS = 10
 MAX_SOURCES = 6
 # can_cu viết trước tra_loi: mỗi token ở đây là thời gian người hỏi chưa thấy kết luận → `y` chỉ là một cụm ngắn
 SOURCE_NOTE_CHARS = 60
+ANSWER_CHARS = 400  # tra_loi: một câu
 EXPLANATION_CHARS = 500  # 1–2 câu, tối đa 3 khi nhiều trường hợp (văn phong tra nhanh)
+PART_CHARS = 600  # mỗi ý của câu nhiều ý
+SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
 SYSTEM_PROMPT = (
     "Bạn là trợ lý tra cứu pháp luật thuế Việt Nam cho một kế toán đang cần tra nhanh trong lúc làm việc. Chỉ dùng các "
     "khối luật bên dưới; không dùng hiểu biết riêng. Mỗi đoạn <doan> là một Điều luật: thuộc tính van_ban, dieu cho "
@@ -83,11 +86,11 @@ def answer_schema(codes: list[str], part_count: int) -> dict:
     flag = {"type": "boolean"}
     if part_count > 1:
         each_part = {"type": "array", "minItems": part_count, "maxItems": part_count,
-                     "items": {"type": "object", "properties": {"tra_loi": {"type": "string", "maxLength": 600}},
+                     "items": {"type": "object", "properties": {"tra_loi": {"type": "string", "maxLength": PART_CHARS}},
                                "required": ["tra_loi"], "additionalProperties": False}}
         properties = {"can_cu": sources, "tung_y": each_part, "co_can_cu": flag}
     else:
-        properties = {"can_cu": sources, "tra_loi": {"type": "string", "maxLength": 400},
+        properties = {"can_cu": sources, "tra_loi": {"type": "string", "maxLength": ANSWER_CHARS},
                       "giai_thich": {"type": "string", "maxLength": EXPLANATION_CHARS}, "co_can_cu": flag}
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
 
@@ -228,9 +231,31 @@ async def write_answer(state: dict) -> dict:
         answer_schema(list(table), len(parts)), temperature=config.LLM_ANSWER_TEMPERATURE,
         max_tokens=config.LLM_ANSWER_MAX_TOKENS * (2 if len(parts) > 1 else 1), on_text=show_progress,
     )
+    draft = drop_cut_sentences(draft)
     draft["ket_luan"] = conclusion_text(draft, parts)  # các bước kiểm, bản lưu và giao diện đọc ket_luan
     return {"draft": draft, "write_usage": [{**usage, "step": "write_answer"}], "passage_units": table,
             "range_facts": range_facts, "answer_intent": intent}
+
+
+def drop_cut_sentence(text: str, limit: int) -> str:
+    """Chuỗi chạm maxLength của schema bị grammar cắt giữa câu → bỏ câu dở, giữ tới dấu kết câu cuối. Không có câu
+    trọn nào thì giữ nguyên (cắt hết còn tệ hơn một câu dở)."""
+    if len(text) < limit - 1:
+        return text
+    ends = [match.end() for match in SENTENCE_END.finditer(text)]
+    kept = text[:ends[-1]] if ends and ends[-1] < len(text) else text
+    return re.sub(r"\s+\d{1,2}\.$", "", kept)  # số thứ tự ý đứng trơ ở cuối ("… [3]. 4.") cũng là phần dở
+
+
+def drop_cut_sentences(draft: dict) -> dict:
+    updated = dict(draft)
+    for key, limit in (("tra_loi", ANSWER_CHARS), ("giai_thich", EXPLANATION_CHARS)):
+        if updated.get(key):
+            updated[key] = drop_cut_sentence(updated[key], limit)
+    if updated.get("tung_y"):
+        updated["tung_y"] = [{**part, "tra_loi": drop_cut_sentence(part["tra_loi"], PART_CHARS)}
+                             for part in updated["tung_y"]]
+    return updated
 
 
 def conclusion_text(draft: dict, parts: list[str]) -> str:
@@ -303,6 +328,12 @@ def self_check() -> None:
     assert share_budget([500, 4000, 4000], 6500) == [500, 3000, 3000], "Điều ngắn lấy đủ, phần dư dồn cho Điều dài"
     assert share_budget([100, 200], 6500) == [100, 200] and share_budget([], 6500) == []
     assert sum(share_budget([3000, 3000, 3000], 6500)) <= 6500
+    cut = "Câu một [1]. " + "x" * (EXPLANATION_CHARS - 30) + " Ngày 31/10/2026 là ngày cuối cùng"
+    assert drop_cut_sentence(cut[:EXPLANATION_CHARS], EXPLANATION_CHARS) == "Câu một [1].", "chạm giới hạn: bỏ câu dở"
+    assert drop_cut_sentence("Ngắn, chưa có dấu chấm", EXPLANATION_CHARS) == "Ngắn, chưa có dấu chấm", "chưa chạm giới hạn"
+    enumerated = ("Hạn là 30 ngày [2]. " + "y" * (EXPLANATION_CHARS - 40) + " [3]. 4. Ngày 31/10")[:EXPLANATION_CHARS]
+    assert drop_cut_sentence(enumerated, EXPLANATION_CHARS).endswith("y [3]."), "bỏ cả số thứ tự trơ ở cuối"
+    assert drop_cut_sentences({"tra_loi": "Có.", "giai_thich": cut[:EXPLANATION_CHARS]})["giai_thich"] == "Câu một [1]."
     schema = answer_schema(["1", "1.2"], 1)
     assert list(schema["properties"]) == ["can_cu", "tra_loi", "giai_thich", "co_can_cu"], "căn cứ trước, cờ sau cùng"
     assert schema["properties"]["can_cu"]["items"]["properties"]["ma"] == {"enum": ["1", "1.2"]}, "mã bị grammar ép"

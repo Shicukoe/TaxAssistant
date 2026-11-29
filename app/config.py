@@ -68,23 +68,20 @@ EMBEDDING_BASE_URL = os.getenv("EMBEDDING_BASE_URL", "http://127.0.0.1:9932/v1")
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "bge-m3")
 # Đổi file GGUF / cách gắn ngữ cảnh → đổi phiên bản này để tính lại mọi vector.
 EMBEDDING_MODEL_VERSION = os.getenv("EMBEDDING_MODEL_VERSION", "f16-b11796-ctx1")
-EMBEDDING_DIM = 1024
 
 # --- Model tự host trên laptop (xem docs/thanh-phan/luong-tra-loi.md) ---
 # llama-server nói API kiểu OpenAI; đổi sang vLLM/SGLang trên VPS chỉ đổi địa chỉ này.
 # Khởi động server: bash scripts/run_model_server.sh (cổng mặc định của llama-server là 9931).
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://127.0.0.1:9931/v1")
-LLM_MODEL = os.getenv("LLM_MODEL", "qwen3.5-4b")  # tên đặt bằng cờ -a của llama-server
+LLM_MODEL = os.getenv("LLM_MODEL", "qwen3.5-2b")  # tên đặt bằng cờ -a của llama-server
 # Mọi lời gọi model gửi rõ thông số lấy mẫu — không dựa vào mặc định của server (giá trị trong yêu cầu luôn thắng).
 # Lý do và nguồn nghiên cứu: docs/danh-gia.md, mục "Thông số lấy mẫu khi viết câu trả lời".
 # Thông số viết câu trả lời theo model (chọn theo LLM_MODEL) — đổi model chỉ sửa LLM_MODEL_FILE + LLM_MODEL;
 # biến LLM_ANSWER_TEMPERATURE / LLM_TOP_P / LLM_TOP_K trong .env vẫn ghi đè được.
 #   Qwen3.5: T=0,4 (T=0 làm model nhỏ dễ lặp vô tận — danh-gia.md); top_p, top_k theo model card, không suy luận.
-#   LFM3: hướng dẫn của Liquid AI (T=0,1, top_k 50).
 SAMPLING_BY_MODEL = {
-    "qwen3.5-4b": {"temperature": 0.4, "top_p": 0.8, "top_k": 20},
     "qwen3.5-2b": {"temperature": 0.4, "top_p": 0.8, "top_k": 20},
-    "lfm3-1.7b": {"temperature": 0.1, "top_p": 1.0, "top_k": 50},
+    "lfm3-1.7b": {"temperature": 0.1, "top_p": 1.0, "top_k": 50},  # dự phòng trên máy chủ, theo hướng dẫn của hãng
 }
 
 

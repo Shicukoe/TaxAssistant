@@ -167,7 +167,7 @@ function stepsBlock(steps, seconds, debugText, open) {
   const details = el("details", null, "steps");
   details.open = open;
   const label = seconds === null || seconds === undefined
-    ? `Đang chạy — ${steps.length} bước` : `Đã kiểm qua ${steps.length} bước · ${String(seconds).replace(".", ",")} giây`;
+    ? `Đang chạy — ${steps.length} bước` : `Đã kiểm căn cứ · ${String(seconds).replace(".", ",")} giây`;
   details.append(el("summary", label));
   const list = el("ol");
   for (const step of steps) list.append(el("li", step.text, step.running ? "running" : ""));
@@ -252,7 +252,11 @@ function renderAnswer(body, result) {
         head.append(link);
       } else head.append(el("span", title));
       content.append(head);
-      if (c.tieu_de) content.append(el("div", c.tieu_de, "source-title"));  // để biết định nghĩa / quy định của văn bản nào
+      if (c.tieu_de) {  // để biết định nghĩa / quy định của văn bản nào — một dòng, rê chuột thấy đủ
+        const name = el("div", c.tieu_de, "source-title");
+        name.title = c.tieu_de;
+        content.append(name);
+      }
       if (c.het_hieu_luc) content.append(el("span", c.het_hieu_luc, "label label-expired"));
       else if (c.can_kiem_hieu_luc) content.append(el("span", "Cần kiểm hiệu lực — văn bản cũ", "label label-check"));
       if (c.trang_thai === "dat") {
@@ -386,7 +390,7 @@ async function ask(question) {
           renderResult(body, message.ket_qua);
           for (const step of steps) step.running = false;
           stepsNode = stepsBlock(steps, message.giay, debug.join("\n\n"), false);
-          body.prepend(stepsNode);  // "Đã kiểm qua … bước" nằm trên câu trả lời, như ChatGPT
+          body.prepend(stepsNode);  // "Đã kiểm căn cứ · … giây" nằm trên câu trả lời, như ChatGPT
           continue;
         }
         for (const step of steps) step.running = false;
