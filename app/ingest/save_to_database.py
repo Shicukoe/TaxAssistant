@@ -92,7 +92,8 @@ def save_document(conn: psycopg.Connection, doc: dict, source_url: str, raw_sha2
                 _to_date(doc.get("issueDate")), _to_date(doc.get("effFrom")), _to_date(doc.get("effTo")),
                 (doc.get("effStatus") or {}).get("code"), bool(doc.get("isConsolidatedDocument")),
                 bool(doc.get("isAdministrativeDocument")), text_origin,
-                str((moj.MOJ_RAW_DIR / f"{doc['id']}.json").relative_to(config.PROJECT_ROOT)),
+                # dấu "/" kể cả trên Windows: database chuyển qua máy Linux vẫn mở được (migration 014)
+                (moj.MOJ_RAW_DIR / f"{doc['id']}.json").relative_to(config.PROJECT_ROOT).as_posix(),
                 raw_sha256, PARSER_VERSION, (doc.get("title") or "").strip() or None,
             ),
         ).fetchone()[0]

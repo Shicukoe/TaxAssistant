@@ -20,7 +20,6 @@ import re
 import sys
 from collections import defaultdict
 from datetime import date
-from pathlib import Path
 
 import psycopg
 
@@ -48,6 +47,9 @@ HEADER_NUMBER = re.compile(r"\bSố\s*:\s*(\d+)")
 # "SỐ" ngay sau loại văn bản ĐẦU TIÊN của tiêu đề; tiêu đề hay nhắc văn bản khác ("… QUY ĐỊNH TẠI NGHỊ ĐỊNH SỐ 19/2015").
 FIRST_DOC_TYPE = re.compile(r"\b(?:THÔNG TƯ|QUYẾT ĐỊNH|CÔNG VĂN|NGHỊ ĐỊNH|NGHỊ QUYẾT|CHỈ THỊ|LUẬT|PHÁP LỆNH)\b")
 LEADING_NUMBER = re.compile(r"\s*(\d+)")
+# Bước này xoá rồi ghi lại toàn bộ quan hệ hợp nhất. Đọc lỗi quá tỷ lệ này (thường là cả thư mục bản gốc không mở
+# được — đường dẫn sai, ổ chưa gắn) thì dừng trước khi xoá, giữ quan hệ của lần chạy trước.
+MAX_UNREADABLE_SHARE = 0.01
 
 
 def normalize_number(number: str) -> str:
@@ -143,9 +145,15 @@ def link_consolidated_documents() -> StageReport:
             return None
 
         relations, content_checks = [], []
+        unreadable = 0
         for document_id, so_hieu, doc_group, _, raw_path in documents:
             try:
-                doc = json.loads(Path(raw_path).read_bytes())["data"]
+                doc = json.loads((config.PROJECT_ROOT / raw_path).read_bytes())["data"]
+            except (OSError, ValueError, KeyError) as e:
+                unreadable += 1
+                report.fail(so_hieu, e, log)
+                continue
+            try:
                 text = plain_text(doc, PREAMBLE_CHARS)
                 header = read_header_number(text) if text else None
                 matches = header_matches_number(header, so_hieu) if header else None
@@ -176,6 +184,9 @@ def link_consolidated_documents() -> StageReport:
             except Exception as e:  # một văn bản lỗi không chặn văn bản khác (quy tắc bất biến số 11)
                 report.fail(so_hieu, e, log)
 
+        if documents and unreadable / len(documents) > MAX_UNREADABLE_SHARE:
+            raise RuntimeError(f"{unreadable}/{len(documents)} bản gốc không đọc được (ví dụ {documents[0][4]}) — "
+                               "giữ nguyên quan hệ hợp nhất cũ, không ghi lại")
         with conn.transaction():
             conn.execute("delete from document_relations where evidence in ('vbhn_preamble', 'vbhn_title')")
             conn.cursor().executemany(
