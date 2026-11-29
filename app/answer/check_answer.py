@@ -7,10 +7,14 @@ b. mã khối phải thuộc bảng mã của câu hỏi này (grammar đã ép,
    thứ tự căn cứ hiện ra, dấu trỏ tới căn cứ không có thì bỏ;
 b3. câu đầu trả lời thẳng theo ý định (answer_policies) — chế độ đo;
 b4. có dữ kiện khoảng mà câu trả lời không dẫn khối khớp khoảng — chế độ đo;
-b5. model ghi mã khối vào chữ ("theo khoản 1.4.a") → đổi thành dấu [n], mã chưa có trong căn cứ thì thêm vào;
-b6. đầu câu trả lời / giải thích chép dòng nguồn hoặc chỗ dẫn ("Nghị định 252/2026/NĐ-CP — 3. …", "[1], phạt …" do
-    b5 đổi "Theo Điều 1.4.a, phạt …") → bỏ phần chép, dấu [n] về cuối câu đầu. Nhận diện bằng mẫu chung
-    (read_legal_expressions.COPIED_SOURCE_PIECES) và tên Điều có trong ngữ cảnh của chính câu hỏi;
+b5. model ghi mã khối có dấu chấm vào chữ ("theo khoản 1.4.a") → đổi thành dấu [n], mã chưa có trong căn cứ thì thêm
+    vào; "khoản 2" để nguyên (chỗ dẫn của luật);
+b6. đầu câu trả lời / giải thích chép dòng nguồn hoặc chỗ dẫn ("Nghị định 252/2026/NĐ-CP — 3. …") — chế độ đo: ghi
+    phần chép, không sửa chữ. Nhận diện bằng mẫu chung (read_legal_expressions.COPIED_SOURCE_PIECES) và tên Điều có
+    trong ngữ cảnh của chính câu hỏi;
+d. không có căn cứ (không trích dẫn nào đối chiếu đạt, hoặc b7: tra_loi chép nguyên câu ví dụ của prompt mà con
+   số không có trong căn cứ; cờ co_can_cu của model chỉ ghi lại) → kết luận là câu mẫu nói thật, kèm
+   gợi ý hỏi rõ hơn; không hiện chữ model đoán, không hiện trích dẫn;
 c. con số trong câu trả lời phải có trong đoạn trích đã kiểm (so chuỗi, và so theo giá trị với con số có đơn vị: "8 triệu"
    = "8.000.000 đồng") — không thì gắn cờ; trừ số trong câu hỏi, năm của mốc, số hiệu văn bản, số của chỗ dẫn ("khoản 1
    Điều 9"), số thứ tự đầu dòng, dữ kiện code tính. Căn cứ của một điểm gồm cả câu dẫn của khoản chứa nó và phần đầu
@@ -32,6 +36,7 @@ import psycopg
 
 from app import config
 from app.answer.answer_policies import BY_INTENT
+from app.answer.answer_simple_questions import NO_BASIS_ANSWER
 from app.answer.compute_facts import dates_without_basis, fix_weekdays, with_calendar_notes
 from app.answer.load_articles import expiry_note, label_position, load_chunk_texts
 from app.answer.present_answer import SHOWN_STATES, render_answer
@@ -39,7 +44,7 @@ from app.answer.read_legal_expressions import (
     COPIED_SOURCE_PIECES, NUMBER_PATTERN, REFERENCE_NUMBERS, REFERENCE_WORDS, SOURCE_OPENING, Quantity,
     find_quantities, find_ranges, readable_number,
 )
-from app.answer.write_answer import conclusion_text
+from app.answer.write_answer import STYLE_EXAMPLE_ANSWER, conclusion_text
 
 MAX_QUOTE_CHARS = 1500  # khối rất dài (Điều không chia khoản): hiện phần đầu — vẫn là chữ gốc liền một mạch
 SOURCE_MARK = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
@@ -47,6 +52,8 @@ MENTION_PREFIX = r"(?:(?:theo|tại|ở)\s+)?(?:quy định tại\s+)?(?:khoản
 # Dấu giữ chỗ model chép nguyên từ hướng dẫn ("[n]", "[N]") — không trỏ tới căn cứ nào
 PLACEHOLDER_MARK = re.compile(r"\s*\[[nN]\]")
 NESTED_MARK = re.compile(r"\[\s*(\[\d+(?:\s*,\s*\d+)*\])\s*\]")  # "[[2]]" → "[2]"
+# Dấu đứng đầu câu do b5 đổi "Theo Điều 1.4.a, phạt …" → "[1], phạt …": chuyển dấu về cuối câu
+LEADING_MARK = re.compile(r"(^|(?<=[.!?] ))(\[\d+(?:\s*,\s*\d+)*\]),?\s+([^.!?]+)([.!?]?)")
 # Chữ ngoài bảng chữ Latin (có dấu tiếng Việt), số, dấu câu thường gặp: model nhỏ đôi khi sinh một ký tự chữ Hán,
 # Kirin… lạc vào câu ("thu nhập宅") — không phải chữ của câu trả lời
 FOREIGN_SCRIPT = re.compile(r"[Ͱ-ϿЀ-ӿ֐-ۿ฀-๿ᄀ-ᇿ぀-ヿ"
@@ -62,24 +69,19 @@ def clean_model_text(text: str) -> tuple[str, list[str]]:
 
 
 def guardrail_result(layer: int, name: str, passed: bool, action: str = "", detail=None) -> dict:
-    """Một dòng kết quả guardrail — cùng dạng cho mọi phép kiểm (check_answer, check_claim_support)."""
+    """Một dòng kết quả guardrail — cùng dạng cho mọi phép kiểm."""
     return {"tang": layer, "ten": name, "dat": passed, "hanh_dong": action if not passed else "", "chi_tiet": detail}
 
 
 def cite_mentioned_codes(draft: dict, table: dict) -> tuple[dict, list[str]]:
-    """Mã khối model ghi vào chữ ("theo khoản 1.4.a") → dấu [k] trỏ tới căn cứ đó; mã chưa có trong can_cu thì thêm vào.
-    Mã có dấu chấm ("1.4", "2.1.a") nhận ở mọi chỗ; mã chỉ là một số ("5") chỉ nhận khi đứng sau "khoản / điểm / khối /
-    mã / đoạn" — không thì "5 triệu" sẽ bị hiểu là mã."""
+    """Mã khối có dấu chấm model ghi vào chữ ("theo khoản 1.4.a") → dấu [k] trỏ tới căn cứ đó; mã chưa có trong can_cu
+    thì thêm vào. Mã chỉ là một số ("khoản 2") để nguyên: thường là chỗ dẫn của luật ("khoản 2 Nghị định này"), đổi
+    thành dấu thì ra chữ hỏng ("[2] Nghị định này"). Dấu đứng đầu câu ("[1], phạt …") chuyển về cuối câu."""
     dotted = sorted((code for code in table if "." in code), key=len, reverse=True)
-    plain = sorted((code for code in table if "." not in code), key=len, reverse=True)
-    alternatives = []
-    if dotted:
-        alternatives.append(rf"(?:{MENTION_PREFIX})?(?<![\w.])({'|'.join(map(re.escape, dotted))})(?!\w|\.\w)")
-    if plain:
-        alternatives.append(rf"{MENTION_PREFIX}({'|'.join(map(re.escape, plain))})(?!\w|\.\w)")
-    if not alternatives:
+    if not dotted:
         return draft, []
-    pattern = re.compile("|".join(alternatives), re.IGNORECASE)
+    pattern = re.compile(rf"(?:{MENTION_PREFIX})?(?<![\w.])({'|'.join(map(re.escape, dotted))})(?!\w|\.\w)",
+                         re.IGNORECASE)
     sources = list(draft.get("can_cu", []))
     mentioned = []
 
@@ -88,12 +90,13 @@ def cite_mentioned_codes(draft: dict, table: dict) -> tuple[dict, list[str]]:
         mentioned.append(code)
         positions = [i for i, item in enumerate(sources, 1) if item.get("ma") == code]
         if not positions:
-            sources.append({"ma": code, "y": ""})
+            sources.append({"ma": code})
             positions = [len(sources)]
         return f"[{positions[0]}]"
 
     def rewrite(text: str) -> str:  # mã trong ngoặc ("[1.4.a]") → "[[1]]" → gộp ngoặc lồng; dấu lặp liền nhau → một
-        return re.sub(r"(\[\d+\])(?:\s*\1)+", r"\1", NESTED_MARK.sub(r"\1", pattern.sub(replace, text)))
+        text = re.sub(r"(\[\d+\])(?:\s*\1)+", r"\1", NESTED_MARK.sub(r"\1", pattern.sub(replace, text)))
+        return LEADING_MARK.sub(lambda m: f"{m[1]}{m[3][:1].upper()}{m[3][1:]} {m[2]}{m[4]}", text)
 
     updated = dict(draft)
     for key in ("tra_loi", "giai_thich", "ket_luan"):
@@ -277,8 +280,8 @@ async def check_citations(state: dict) -> dict:
         draft["tung_y"] = [{**part, "tra_loi": clean_model_text(part["tra_loi"])[0]} for part in draft["tung_y"]]
     draft, mentioned = cite_mentioned_codes(draft, table)
     articles = state.get("articles") or []
-    draft, copied = strip_copied_sources(draft, [a.get("dieu_ten") or "" for a in articles],
-                                         state.get("search_parts") or [])
+    # b6 chế độ đo: chỉ ghi phần chép, không sửa chữ của model
+    _, copied = strip_copied_sources(draft, [a.get("dieu_ten") or "" for a in articles], state.get("search_parts") or [])
     texts = await load_chunk_texts([a["chunk_id"] for a in articles])
     citations, mapping, shown = [], {}, 0
     async with await psycopg.AsyncConnection.connect(config.DATABASE_CONNECTION) as conn:
@@ -302,7 +305,6 @@ async def check_citations(state: dict) -> dict:
                 if same is not None:  # model dẫn cùng một khối hai lần — hiện một lần
                     mapping[position] = mapping_of(citations, same)
                     continue
-                # chunk_id + vi_tri_ky_tu: guardrail g (check_claim_support) lấy cả khoản chứa đoạn trích làm ngữ cảnh
                 citation = {**base, "trang_thai": "dat", "loai": article["loai"],
                             "vi_tri": await label_position(conn, article["chunk_id"], offset),
                             "can_kiem_hieu_luc": bool(article.get("can_kiem_hieu_luc")),
@@ -337,7 +339,13 @@ async def check_citations(state: dict) -> dict:
     # ngày đủ năm kiểm cả ngày, thứ trong tuần kiểm bằng lịch — kiểm từng số rời không bắt được ngày sai
     unverified_numbers += dates_without_basis(
         unmarked, [basis, state["question"], f"{as_of:%d/%m/%Y}"], notes, as_of.year)
-    has_cause = draft.get("co_can_cu", False) and bool(verified)
+    # có căn cứ = có trích dẫn đã đối chiếu đạt — code quyết bằng bằng chứng; cờ co_can_cu của model nhỏ không đáng tin
+    # (đo 29/11/2026: 5/22 câu có trích dẫn đạt mà model vẫn ghi false)
+    # b7: chép câu ví dụ của prompt mà con số không có trong căn cứ → model không tìm thấy câu trả lời, không phải đáp án
+    # (đo 29/11/2026: "bán nhà đất nộp thuế bao nhiêu" → "Bị phạt từ 8 đến 15 triệu đồng.")
+    copied_example = (" ".join((draft.get("tra_loi") or "").split()) == STYLE_EXAMPLE_ANSWER
+                      and bool(unverified_numbers))
+    has_cause = bool(verified) and not copied_example
     if notes and has_cause:
         draft["ket_luan"] = with_calendar_notes(draft["ket_luan"], state["question"], notes, as_of.year)
     intent = state.get("answer_intent")
@@ -356,6 +364,7 @@ async def check_citations(state: dict) -> dict:
         guardrail_result(3, "c_con_so_co_can_cu", not unverified_numbers, "gan_co", unverified_numbers),
         guardrail_result(3, "c2_thu_trong_tuan", not weekday_fixes, "sua", weekday_fixes),
         guardrail_result(3, "c3_chu_la", not foreign, "bo_ky_tu", foreign),
+        guardrail_result(1, "b7_chep_cau_vi_du", not copied_example, "tra_loi_khong_co_can_cu"),
     ]
     if intent in BY_INTENT and has_cause:
         checks.append(guardrail_result(1, "b3_cau_dau_thang", BY_INTENT[intent].answers_directly(first), "chi_do",
@@ -363,6 +372,9 @@ async def check_citations(state: dict) -> dict:
     if range_facts:
         checks.append(guardrail_result(1, "b4_dan_khoi_khop_khoang", bool(cited_codes & {f["ma"] for f in range_facts}),
                                        "chi_do", [f["ma"] for f in range_facts]))
+    if not has_cause:  # d: nói thật, không hiện chữ model đoán (vẫn lưu trong model_calls để xem lại)
+        draft = {**draft, "ket_luan": NO_BASIS_ANSWER}
+        unverified_numbers = []
     return {
         "draft": draft,
         "citations": citations,
@@ -400,11 +412,13 @@ def self_check() -> None:
         ("Phạt 8–15 triệu [1]. Nếu chậm hơn [2].", 1), "đánh lại số, bỏ dấu trỏ tới căn cứ không có"
     assert renumber_marks("Không có dấu.", {}) == ("Không có dấu.", 0)
     table = {"1": [1, 0, 9], "1.4": [1, 9, 40], "1.4.a": [1, 40, 80], "2.1": [2, 0, 10], "5": [5, 0, 5]}
-    draft = {"can_cu": [{"ma": "1.4.a", "y": "x"}],
+    draft = {"can_cu": [{"ma": "1.4.a"}],
              "giai_thich": "Chậm 61 đến 90 ngày theo khoản 1.4.a [1]. Xem thêm điểm 2.1. Mức 5 triệu theo khoản 5."}
     updated, mentioned = cite_mentioned_codes(draft, table)
-    assert updated["giai_thich"] == "Chậm 61 đến 90 ngày [1]. Xem thêm [2]. Mức 5 triệu [3].", updated["giai_thich"]
-    assert [s["ma"] for s in updated["can_cu"]] == ["1.4.a", "2.1", "5"] and mentioned == ["1.4.a", "2.1", "5"]
+    assert updated["giai_thich"] == "Chậm 61 đến 90 ngày [1]. Xem thêm [2]. Mức 5 triệu theo khoản 5.",         "mã có dấu chấm → dấu; 'khoản 5' để nguyên (chỗ dẫn của luật)"
+    assert [s["ma"] for s in updated["can_cu"]] == ["1.4.a", "2.1"] and mentioned == ["1.4.a", "2.1"]
+    assert cite_mentioned_codes({"can_cu": [], "tra_loi": "Miễn thuế theo khoản 2 Nghị định này."}, table)[0][
+        "tra_loi"] == "Miễn thuế theo khoản 2 Nghị định này.", "lỗi thật 29/11: '[2] Nghị định này'"
     assert cite_mentioned_codes({"can_cu": [], "giai_thich": "Hạn 30 ngày [1.4.a]."}, table)[0]["giai_thich"] == \
         "Hạn 30 ngày [1].", "mã trong ngoặc → một dấu, không ngoặc lồng"
     assert cite_mentioned_codes({"can_cu": [], "tra_loi": "Phạt 1.400.000 đồng, 5 triệu"}, table)[1] == [], \
@@ -420,11 +434,11 @@ def self_check() -> None:
     assert numbers_without_basis("Hạn là 30 ngày . 4.", "chậm nhất 30 ngày", []) == [], "số thứ tự cuối đoạn"
     assert clean_model_text("Thuế thu nhập cá nhân đ ư ơ ă â ê ô") [1] == [], "chữ tiếng Việt không phải chữ lạ"
     updated, _ = cite_mentioned_codes({"can_cu": [], "giai_thich": "Theo Điều 1.4.a, phạt 8 triệu."}, table)
-    assert updated["giai_thich"] == "[1], phạt 8 triệu.", updated["giai_thich"]
+    assert updated["giai_thich"] == "Phạt 8 triệu [1].", updated["giai_thich"]
     text = "Điều 13.\n1. Phạt cảnh cáo.\n4. Phạt tiền từ 8.000.000 đồng.\n"
     articles = [{"chunk_id": 7}]
     table = {"1.4": [1, text.index("4. "), len(text)]}
-    items = resolve_items({"can_cu": [{"ma": "1.4", "y": "x"}, {"ma": "9.9", "y": "y"}]}, table, articles, {7: text})
+    items = resolve_items({"can_cu": [{"ma": "1.4"}, {"ma": "9.9"}]}, table, articles, {7: text})
     assert items[0]["trich_dan"] == "4. Phạt tiền từ 8.000.000 đồng." and items[0]["doan"] == 1, "chữ gốc theo mã"
     assert items[1]["doan"] is None, "mã không có trong bảng"
     assert find_quote(items[0]["trich_dan"], text) is not None

@@ -22,11 +22,6 @@ answer = [
     "langgraph==1.2.16",
     "langgraph-checkpoint-postgres==3.2.0",
     "httpx>=0.28,<0.29",
-    # guardrail g (kiểm câu kết luận có được căn cứ ủng hộ — cách AlignScore, model NLI chạy CPU).
-    # Chạy bản ONNX (scripts/convert_nli_to_onnx.sh chuyển một lần, ở môi trường riêng) — không cần torch, transformers.
-    "onnxruntime==1.31.0",
-    "tokenizers>=0.23,<0.24",
-    "numpy>=2.0",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "jinja2>=3.1",

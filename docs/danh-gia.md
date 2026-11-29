@@ -56,17 +56,18 @@ Công đoạn rủi ro nhất: các công cụ tra cứu luật thương mại d
 | b2 | Dấu `[n]` trong câu trả lời phải trỏ tới căn cứ có thật (1 ≤ n ≤ số căn cứ) | Bỏ dấu sai |
 | b3 | Câu đầu (`tra_loi`) trả lời thẳng theo ý định (`xac_nhan`: Đúng / Chưa đúng / Chưa đủ căn cứ; `muc_phat`, `dinh_muc`: có con số; `thoi_han`: có ngày hoặc thời hạn) | Chế độ đo: ghi `cau_dau_thang`, chưa chặn |
 | b4 | Có dữ kiện khoảng (`<du_kien>`) mà câu trả lời không dẫn khối khớp khoảng | Chế độ đo |
-| b5 | Model ghi mã khối vào chữ ("theo khoản 1.4.a") | Đổi thành dấu `[n]`; mã chưa có trong căn cứ thì thêm vào. Mã chỉ là một số chỉ nhận khi đứng sau "khoản / điểm / khối / mã / đoạn" |
+| b5 | Model ghi mã khối có dấu chấm vào chữ ("theo khoản 1.4.a") | Đổi thành dấu `[n]`; mã chưa có trong căn cứ thì thêm vào. Mã chỉ là một số ("khoản 2") để nguyên: thường là chỗ dẫn của luật, đổi thành dấu thì ra chữ hỏng ("[2] Nghị định này") |
 | c (ngoại lệ) | Số thứ tự ý model tự đánh giữa đoạn ("… [3]. 4. Ngày …") là số đầu dòng như "4." đầu dòng — không kiểm như dữ kiện | — |
-| b6 | Đầu câu trả lời / giải thích chép dòng nguồn hoặc chỗ dẫn: "Theo / Căn cứ …,", "<loại văn bản> <số hiệu>", tên Điều có trong ngữ cảnh, "—", số khoản "3.", "a)", dấu `[n]` đứng đầu (thường do b5 đổi "Theo Điều 1.4.a," thành "[1],") | Sửa tất định: bỏ phần chép, dấu `[n]` chuyển về cuối câu đầu, viết hoa chữ đầu; ghi phần đã bỏ. Nhận diện bằng nhãn và tên Điều của chính câu hỏi đó, không theo danh sách câu cố định |
+| b6 | Đầu câu trả lời / giải thích chép dòng nguồn hoặc chỗ dẫn: "Theo / Căn cứ …,", "<loại văn bản> <số hiệu>", tên Điều có trong ngữ cảnh, "—", số khoản "3.", "a)" | Chế độ đo: ghi phần chép, không sửa chữ (đầu vào sạch đã đưa lỗi này về 1/22 với Qwen 2B; sửa chữ dễ làm câu cụt) |
 | c | **Mọi con số và ngày** trong câu trả lời phải có trong đoạn trích đã qua kiểm, câu hỏi, mốc thời gian, hoặc dữ kiện code tính. So chuỗi, rồi so **theo giá trị** các con số có đơn vị ("8 triệu" = "8.000.000 đồng"; hai đầu của "từ 5 đến 8 triệu"). Căn cứ của một điểm gồm cả câu dẫn của khoản chứa nó và phần đầu Điều (mức phạt thường nằm ở câu dẫn). Trừ dấu `[n]`, số của chỗ dẫn ("khoản 1 Điều 9", số hiệu văn bản), số thứ tự đầu dòng. Ngày đầy đủ và câu "ngày X là thứ Y" kiểm nguyên ngày | Gắn cờ "con số chưa có căn cứ" (hiện cả khi mở lại hội thoại); thứ trong tuần ghi sai cạnh một ngày đủ năm → code sửa |
 | c3 | Ký tự ngoài chữ Latin / tiếng Việt (chữ Hán, Kirin…) lọt vào câu trả lời; dấu giữ chỗ `[n]` chép nguyên từ hướng dẫn; dấu căn cứ trong ngoặc lồng `[[2]]` (gộp thành `[2]`) | Bỏ ký tự / dấu đó, ghi lại |
-| d | Không tìm được đoạn nào | Không gọi model; trả "không có căn cứ" |
+| d | Không tìm được đoạn nào, hoặc không trích dẫn nào đối chiếu đạt (cờ `co_can_cu` của model không quyết: model 2B ghi false ở 5/22 câu có trích dẫn đạt) | Không tìm được thì không gọi model. Kết luận là câu mẫu "Chưa tìm thấy quy định khớp…" kèm gợi ý hỏi rõ hơn; không hiện chữ model đoán, không hiện trích dẫn |
+| b7 | `tra_loi` chép nguyên câu ví dụ của prompt mà con số không có trong căn cứ (ngữ cảnh không có câu trả lời thì model nhỏ chép ví dụ) | Coi như không có căn cứ (d) |
+| h | Tin nhắn không phải câu hỏi thuế (định tuyến: `chao`, `ung_dung`, `khac`) | Câu trả lời mẫu theo loại, không tìm, không gọi model viết. Định tuyến lỗi → coi là câu hỏi thuế |
 | e | Nhãn hết hiệu lực, bị thay / chấm dứt, công văn, OCR, cách ly lấy theo dữ liệu, không theo lời model | — |
 | f | `llama-server` quá giờ (`LLM_TIMEOUT_SECONDS`) hoặc lỗi | Báo lỗi rõ, không trả câu dở |
-| g | **Mỗi câu kết luận được khoản chứa trích dẫn ủng hộ** — cách AlignScore [AlignScore] với NLI đa ngôn ngữ [mDeBERTa-NLI]: ngữ cảnh cắt đoạn ~350 token, mỗi câu lấy P(entailment) cao nhất trên 3 đoạn gần nhất, dừng sau 60 giây | Chế độ đo (`NLI_WARNINGS_VISIBLE=false`): chấm và lưu điểm, chưa hiện cảnh báo — điểm câu đúng và câu sai đối tượng còn chồng nhau, chưa có ngưỡng |
 
-**Ba tầng, cô lập lỗi:** mỗi phép kiểm ghi một dòng cùng dạng vào `guardrail_checks` — tầng, tên, đạt hay không, hành động đã làm, chi tiết. Tầng 1 *hành vi theo ý định* (có căn cứ, b3, b4); tầng 2 *ngữ nghĩa* (g); tầng 3 *trường hợp biên* (a, b, b2, b5, c). Bộ đo đếm số câu không đạt theo từng phép kiểm (`guardrail_khong_dat`, dạng `tầng:tên`) → biết lỗi nằm ở tầng nào, sửa đúng bước đó. Quy tắc sửa: lỗi lặp lại ở nhiều câu thì sửa bằng một quy tắc đúng với mọi văn bản (cấu trúc luật, giá trị, đơn vị), không viết quy tắc chỉ khớp một câu hỏi.
+**Ba tầng, cô lập lỗi:** mỗi phép kiểm ghi một dòng cùng dạng vào `guardrail_checks` — tầng, tên, đạt hay không, hành động đã làm, chi tiết. Tầng 1 *hành vi theo ý định* (có căn cứ, b3, b4); tầng 3 *trường hợp biên* (a, b, b2, b5, c). Bộ đo đếm số câu không đạt theo từng phép kiểm (`guardrail_khong_dat`, dạng `tầng:tên`) → biết lỗi nằm ở tầng nào, sửa đúng bước đó. Quy tắc sửa: lỗi lặp lại ở nhiều câu thì sửa bằng một quy tắc đúng với mọi văn bản (cấu trúc luật, giá trị, đơn vị), không viết quy tắc chỉ khớp một câu hỏi.
 
 ### Bài đo cả luồng
 
@@ -94,7 +95,7 @@ Theo model (`config.SAMPLING_BY_MODEL`, chọn theo `LLM_MODEL`): Qwen3.5 temper
 - **Mức mệnh đề:** faithfulness, response relevancy, context precision / recall [RAGAS]; hallucination, noise sensitivity, context utilization [RAGChecker].
 - **Mức trích dẫn:** citation recall, citation precision [ALCE] (dùng công thức; việc chấm "đoạn có ủng hộ câu không" giao giám khảo).
 - **Mức pháp lý — mẹ chấm** (nhãn của [Magesh], là nút trên giao diện): **Đúng** (accurate) · **Sai** (hallucinated / misgrounded) · **Chưa đủ** (incomplete / ungrounded). Chỉ số chính: tỷ lệ sai trên bộ câu hỏi kiểm tra.
-- **Phụ:** BERTScore với đáp án mẹ duyệt [BERTScore] — không thay kiểm con số; tỷ lệ câu kết luận qua guardrail g, sau khi đã đo độ khớp với nhãn của mẹ.
+- **Phụ:** BERTScore với đáp án mẹ duyệt [BERTScore] — không thay kiểm con số.
 - **Dữ liệu:** bộ câu hỏi kiểm tra từ câu thật của mẹ, có câu trả lời tham chiếu và Điều đúng do mẹ duyệt, gồm cả câu kho không có căn cứ.
 - **Công cụ:** `ragas`, RAGChecker (Apache-2.0) — prompt viết cho tiếng Anh, phải thử trên tiếng Việt trước; cài nhóm phụ thuộc riêng, không lẫn vào app, khi người dùng đồng ý.
 
@@ -111,13 +112,12 @@ Theo model (`config.SAMPLING_BY_MODEL`, chọn theo `LLM_MODEL`): Qwen3.5 temper
 | Quan hệ thay thế đọc từ chữ, so với ngày hết hiệu lực của cổng | Khớp ngày 108/113 (96%) |
 | Kéo Điều dẫn chiếu (mẫu 300 đoạn) | Tìm được Điều đích 98% |
 | Tìm kiếm, 22 câu (recall@5 / MRR@10 / recall@20) | Từ khoá 0,364 / 0,297 / 0,455 · theo nghĩa 0,909 / 0,786 / 0,909 · **kết hợp 0,909 / 0,683 / 0,909** |
-| Cả luồng, 22 câu, Qwen3.5-2B, CPU 4 luồng (`measure_answers`) | Có trích dẫn đạt 21/22 · dẫn đúng văn bản **20/22** · trích dẫn bị bỏ 0 · link căn cứ sai 0 · câu đầu trả lời thẳng 18/18 · câu đầu còn chép dòng nguồn 1/22 · token 3.058 vào / 323 ra · laptop: kết luận hiện ở giây 33, xong ở giây 43. Câu trả lời ngắn, tự nhiên ("Bị phạt từ 8 đến 15 triệu đồng.") |
+| Cả luồng, 22 câu, Qwen3.5-2B (`measure_answers`, 29/11/2026) | Có trích dẫn đạt 21/22 · dẫn đúng văn bản **21/22** · trích dẫn bị bỏ 0 · link căn cứ sai 0 · token 3.009 vào / 288 ra (prompt hệ thống ~480 token lấy từ bộ nhớ đệm của llama-server). Ngân sách 5.000 ký tự: 17/22; bỏ `y` của căn cứ: 16–17/22 → giữ 6.500 và `y` |
+| Định tuyến, 16 tin nhắn (`measure_routes`: than phiền, chào, ngoài thuế, viết tắt, hỏi nối tiếp, 3 câu thật) | Đúng loại 16/16 · câu viết lại đủ chữ cần có 16/16 · ~2 giây trên laptop. Model tự thêm con số ("hkd nộp thuế ntn" → "…100 triệu đồng") → code bỏ bản viết lại. Recall@5 tìm bằng câu viết lại = câu gốc (20/22) |
 | Đầu vào sạch so với ngữ cảnh cũ (cùng model nhỏ, cùng 22 câu) | Câu đầu chép dòng nguồn / mã khối 15/22 → 1/22 · token −18% vào, −23% ra · kết luận hiện sớm hơn ~20%. Thay đổi: nguồn trong thuộc tính thẻ thay cho dòng `<nguon>` dạng câu (có ghi chú, dấu `[4]` giả), bỏ nhãn "3." / "a)" / "Điều 13." đầu khối, ngân sách 6.500 ký tự chia kiểu rót nước, `y` của căn cứ ≤ 60 ký tự, giải thích ≤ 500 ký tự, b6 |
-| Guardrail g, ONNX float32 so với PyTorch (51 cặp thật) | Lệch 0,0000; int8 đổi kết quả 17–35/51 cặp → không dùng |
-| Guardrail g, câu đúng so với câu sai đối tượng | 0,806 so với 0,780 — chồng nhau, chưa đặt được ngưỡng |
 | Framework cho Qwen3.5-2B, CPU 4 luồng, 2 request viết thật (~3.300 token vào) | **llama.cpp Q4_K_M:** đọc 130 / viết 16–18 token/giây, JSON schema đúng · `-ub 2048`: không nhanh hơn · OpenVINO GenAI 2026.4 int4: đọc 35 / viết 11 token/giây (chậm 2,6–3 lần cả câu) · OpenVINO + MTP: chỉ chạy greedy → lặp tới hết 1.500 token, JSON hỏng · ONNX Runtime GenAI: chưa hỗ trợ ổn định Qwen3.5 (kiến trúc lai Gated DeltaNet) |
 | Đoán trước trong llama.cpp (Qwen3.5, CPU) | `ngram-simple`: viết +29% ở câu chép nguyên văn nhiều, −8 đến −11% ở câu khác → không chắc có lợi · `draft-mtp`: viết nhanh hơn 15–52% nhưng thêm ~1,4 GB RAM → không vừa máy 8 GB |
-| RAM trên CPU | NLI 1,3 GB, đỉnh 2,0 GB · embedding 0,75 GB |
+| RAM trên CPU | embedding 0,75 GB |
 
 ## Nguồn
 
@@ -131,8 +131,6 @@ Theo model (`config.SAMPLING_BY_MODEL`, chọn theo `LLM_MODEL`): Qwen3.5 temper
 - **[Neudecker]** Neudecker và cộng sự. *A survey of OCR evaluation tools and metrics.* HIP '21. https://doi.org/10.1145/3476887.3476888
 - **[OCR-D]** Đặc tả đánh giá OCR-D. https://ocr-d.de/en/spec/ocrd_eval
 - **[BEIR]** Thakur và cộng sự. *BEIR: A Heterogenous Benchmark for Zero-shot Evaluation of Information Retrieval Models.* NeurIPS 2021. https://arxiv.org/abs/2104.08663
-- **[AlignScore]** Zha và cộng sự. *AlignScore: Evaluating Factual Consistency with A Unified Alignment Function.* ACL 2023. https://github.com/yuh-zha/AlignScore
-- **[mDeBERTa-NLI]** Moritz Laurer. `MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7` (MIT; XNLI tiếng Việt 0,793). https://huggingface.co/MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7
 - **[BERTScore]** Zhang và cộng sự. *BERTScore: Evaluating Text Generation with BERT.* ICLR 2020. https://arxiv.org/abs/1904.09675
 - **[Roig]** JV Roig. *How Much Do LLMs Hallucinate in Document Q&A Scenarios?* arXiv:2603.08274, 2026. https://arxiv.org/abs/2603.08274
 - **[Guo]** Guo và cộng sự. *On Calibration of Modern Neural Networks.* ICML 2017. https://arxiv.org/abs/1706.04599

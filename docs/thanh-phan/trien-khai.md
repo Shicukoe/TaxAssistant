@@ -37,7 +37,6 @@ Lịch trên máy chủ (cron): sao lưu database hằng đêm, cập nhật d�
 | `scripts/run_web_demo.sh` | Web app |
 | `scripts/run_pipeline.sh [ui]` | Pipeline một lần, hoặc giao diện Dagster |
 | `scripts/chat_demo.sh` | Chat trong terminal, in state sau từng bước |
-| `scripts/convert_nli_to_onnx.sh` | Chuyển model NLI sang ONNX (một lần, môi trường riêng) |
 | `scripts/measure_model_speed.ps1` | Đo tốc độ các model viết trên CPU của máy chủ Windows |
 
 ## Cấu hình (`.env`, đọc ở `app/config.py`)
@@ -49,7 +48,6 @@ Lịch trên máy chủ (cron): sao lưu database hằng đêm, cập nhật d�
 | Database | `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` (bí mật), `PGDATABASE`; Docker thêm `POSTGRES_ADMIN_PASSWORD` (bí mật) |
 | Model viết | `LLM_BASE_URL`, `LLM_MODEL`, `LLM_MODEL_FILE` (Docker), `LLM_SEED`, `LLM_ANSWER_MAX_TOKENS`, `LLM_TIMEOUT_SECONDS`. Thông số lấy mẫu tự chọn theo `LLM_MODEL` (`SAMPLING_BY_MODEL`); `LLM_ANSWER_TEMPERATURE`, `LLM_TOP_P`, `LLM_TOP_K` chỉ ghi khi muốn ghi đè |
 | Embedding | `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_MODEL_VERSION` (đổi → tính lại mọi vector) |
-| Guardrail g | `NLI_MODEL`, `NLI_ONNX_DIR`, `NLI_SUPPORT_THRESHOLD`, `NLI_WARNINGS_VISIBLE` |
 | Web | `WEB_HOST`, `WEB_PORT`, `WEB_PUBLIC_ORIGIN` (chống CSRF), `AUTH_SECRET` (bí mật), `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` (bí mật) |
 | Dữ liệu | `RAW_DATA_DIR`, `CONVERTED_DATA_DIR`, `FETCH_DELAY_SECONDS`, `FETCH_USER_AGENT`, `JAVA_EXE`, `TIKA_APP_JAR`, `PIPELINE_STATUS_FILE` |
 | Docker | `MODELS_DIR`, `TIKA_DIR`, `WEB_HOST_PORT` |

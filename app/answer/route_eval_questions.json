@@ -1,0 +1,21 @@
+{
+  "mo_ta": "Bộ đo định tuyến (frame_question.understand_question): tin nhắn → loại. Gồm 3 câu thật trong log máy chủ ngày 29/11/2026 (đã bỏ từ tục). cau_truoc = câu tìm kiếm của lượt trước. can_co: chữ phải có trong câu tìm kiếm viết lại (bỏ dấu, chữ thường).",
+  "cau_hoi": [
+    {"hoi": "sao trả lời lâu vậy", "loai": "ung_dung"},
+    {"hoi": "bot trả lời chậm quá", "loai": "ung_dung"},
+    {"hoi": "app này dùng sao vậy", "loai": "ung_dung"},
+    {"hoi": "cảm ơn nhiều nha", "loai": "chao_hoi"},
+    {"hoi": "hôm nay trời có mưa không", "loai": "ngoai_pham_vi"},
+    {"hoi": "cách nấu phở bò", "loai": "ngoai_pham_vi"},
+    {"hoi": "giá vàng hôm nay bao nhiêu", "loai": "ngoai_pham_vi"},
+    {"hoi": "thuế thu nhập cá nhân cho sinh viên 22 tuổi sau khi ra trường là bn", "loai": "tra_cuu", "can_co": ["bao nhieu"]},
+    {"hoi": "doanh nghiệp tổng donah thu dưới 500 tr 1 năm có bị đánh thuế k", "loai": "tra_cuu", "can_co": ["doanh thu"]},
+    {"hoi": "hkd nộp thuế ntn", "loai": "tra_cuu", "can_co": ["ho kinh doanh"]},
+    {"hoi": "lệ phí trước bạ xe máy bao nhiêu", "loai": "tra_cuu", "can_co": ["truoc ba"]},
+    {"hoi": "phạt nộp chậm tờ khai", "loai": "tra_cuu", "can_co": ["phat"]},
+    {"cau_truoc": "Nộp hồ sơ khai thuế chậm 75 ngày thì bị phạt bao nhiêu?", "hoi": "còn chậm 100 ngày thì sao", "loai": "tra_cuu", "can_co": ["100 ngay", "phat"]},
+    {"cau_truoc": "Doanh nghiệp có tổng doanh thu dưới 500 triệu đồng một năm có phải nộp thuế không?", "hoi": "sao trả lời lâu vậy", "loai": "ung_dung"},
+    {"cau_truoc": "Nộp hồ sơ khai thuế chậm 75 ngày thì bị phạt bao nhiêu?", "hoi": "thôi cảm ơn nha", "loai": "chao_hoi"},
+    {"cau_truoc": "Thuế suất thuế giá trị gia tăng là bao nhiêu?", "hoi": "hộ kinh doanh có phải xuất hoá đơn không", "loai": "tra_cuu", "can_co": ["hoa don"]}
+  ]
+}

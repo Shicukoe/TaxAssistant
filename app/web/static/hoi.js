@@ -402,7 +402,7 @@ async function ask(question) {
     }
   } catch (error) {
     typing.remove();
-    body.append(el("p", "Mất kết nối tới laptop. Kiểm mạng (Tailscale đang bật?) rồi hỏi lại.", "callout callout-no-basis"));
+    body.append(el("p", "Mất kết nối tới máy chủ. Kiểm Tailscale đang bật rồi hỏi lại.", "callout callout-no-basis"));
   } finally {
     setBusy(false);
     input.focus();

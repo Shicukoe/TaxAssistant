@@ -7,7 +7,7 @@
 #   docker compose --profile pipeline run --rm pipeline                     cập nhật dữ liệu một lần
 #
 # Cần trong .env (cạnh file này): PGPASSWORD, POSTGRES_ADMIN_PASSWORD, MODELS_DIR, AUTH_SECRET, SMTP_*,
-# WEB_PUBLIC_ORIGIN; chạy pipeline thì thêm TIKA_DIR. MODELS_DIR chứa qwen3.5-2b/, bge-m3/, nli-onnx/ — chép từ máy
+# WEB_PUBLIC_ORIGIN; chạy pipeline thì thêm TIKA_DIR. MODELS_DIR chứa qwen3.5-2b/, bge-m3/ — chép từ máy
 # đang chạy, không nằm trong git.
 # Chỉ web mở cổng ra máy chủ, và chỉ trên 127.0.0.1; máy khác vào qua `tailscale serve --bg 8000` trên máy chủ.
 name: taxassistant
@@ -18,7 +18,6 @@ x-app-environment: &app-environment
   PGPORT: "5432"
   LLM_BASE_URL: http://llm:9931/v1
   EMBEDDING_BASE_URL: http://embed:9932/v1
-  NLI_ONNX_DIR: /models/nli-onnx/mdeberta-fp32
   RAW_DATA_DIR: data/raw
   CONVERTED_DATA_DIR: data/converted
   # CPU chậm hơn GPU nhiều lần — giới hạn mỗi lời gọi model; docker-compose.gpu.yml đặt lại 120
@@ -97,7 +96,6 @@ services:
     ports:
       - "127.0.0.1:${WEB_HOST_PORT:-8000}:8000"
     volumes:
-      - ${MODELS_DIR:?Đặt MODELS_DIR trong .env}/nli-onnx:/models/nli-onnx:ro
       - ./data:/app/data:ro  # trang Tra cứu tải bản gốc
     depends_on:
       db:

@@ -36,7 +36,6 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from app import config
 from app.answer.answer_graph import build_answer_graph
-from app.answer.check_claim_support import load_nli_model
 from app.answer.present_answer import citation_view, is_dropped
 from app.web import read_library
 
@@ -151,7 +150,6 @@ async def chunk_documents_of(states: list[dict]) -> dict[int, str]:
 
 async def measure(path: Path, out: Path | None) -> dict:
     questions = json.loads(path.read_text(encoding="utf-8"))["cau_hoi"]
-    await asyncio.to_thread(load_nli_model)
     graph = build_answer_graph(InMemorySaver(), save_answers=False)
     rows = []
     for item in questions:

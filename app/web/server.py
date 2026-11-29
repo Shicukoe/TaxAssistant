@@ -28,7 +28,6 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from app import config
 from app.answer.answer_graph import build_answer_graph
-from app.answer.check_claim_support import load_nli_model
 from app.answer.load_articles import provision_label
 from app.answer.present_answer import answer_view, turn_view
 from app.web import authenticate_users, manage_conversations, read_library, read_performance, send_email_codes
@@ -52,7 +51,7 @@ SECURITY_HEADERS = {
 CODE_SENT = "Nếu email hợp lệ, mã xác nhận đã được gửi — xem hộp thư (cả mục Spam). Mã hết hạn sau 10 phút."
 STEP_NAMES = {  # tên bước hiện cho người dùng trong lúc chờ
     "understand_question": "Đọc câu hỏi, lấy mốc thời gian",
-    "reply_small_talk": "Trả lời lời chào",
+    "reply_small_talk": "Trả lời tin nhắn không phải câu hỏi thuế",
     "look_up_definition": "Tra định nghĩa trong Điều \"Giải thích từ ngữ\"",
     "split_question": "Tách câu hỏi thành từng ý",
     "search_articles": "Tìm Điều luật liên quan",
@@ -60,7 +59,6 @@ STEP_NAMES = {  # tên bước hiện cho người dùng trong lúc chờ
     "add_deadline_rule": "Kiểm thời hạn rơi vào ngày nghỉ",
     "write_answer": "Viết câu trả lời",
     "check_citations": "Kiểm từng trích dẫn với văn bản gốc",
-    "check_claim_support": "Kiểm câu kết luận có được căn cứ ủng hộ",
     "save_answer": "Lưu câu trả lời",
 }
 # Câu hỏi mẫu trên màn hình trống — bấm là hỏi.
@@ -81,7 +79,6 @@ DEBUG_FIELDS = {
     "add_deadline_rule": ["calendar_notes", "articles"],
     "write_answer": ["answer_intent", "range_facts", "draft", "write_usage"],
     "check_citations": ["citations", "unverified_numbers", "has_cause", "guardrail_checks"],
-    "check_claim_support": ["claim_support", "support_score", "claim_unscored", "guardrail_checks"],
     "save_answer": ["question_id"],
 }
 
@@ -96,8 +93,6 @@ async def lifespan(app: FastAPI):
         app.state.graph = build_answer_graph(checkpointer)
         # Mỗi lúc một câu hỏi: llama-server chạy -np 1, checkpointer dùng một kết nối (docs/code-standards.md).
         app.state.answer_lock = asyncio.Lock()
-        log.info("Đang nạp model kiểm câu kết luận (guardrail g)…")
-        await asyncio.to_thread(load_nli_model)
         log.info("Sẵn sàng.")
         yield
 
@@ -352,8 +347,9 @@ async def ask(request: Request):
             yield line({"loi": "Câu hỏi trống."})
             return
         if not await model_is_running():
-            yield line({"loi": "Model trên laptop chưa chạy (llama-server). Bật laptop lên và chạy "
-                               "bash scripts/run_model_server.sh rồi hỏi lại."})
+            # người đọc là người hỏi, không phải người quản trị: nói việc họ làm được (đợi, hỏi lại, báo)
+            yield line({"loi": "Máy chủ chưa sẵn sàng trả lời — model đang khởi động hoặc đang tắt. "
+                               "Đợi 1–2 phút rồi hỏi lại; vẫn lỗi thì báo người quản trị."})
             return
         lock = request.app.state.answer_lock
         if lock.locked():

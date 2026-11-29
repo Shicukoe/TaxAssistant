@@ -12,7 +12,7 @@ FastAPI + uvicorn, HTML render bằng Jinja2 từ server, JS thuần chỉ ở c
 
 | File | Việc |
 |---|---|
-| `server.py` | Route, middleware đăng nhập + CSRF, header bảo mật; dựng đồ thị trả lời và nạp model NLI lúc khởi động |
+| `server.py` | Route, middleware đăng nhập + CSRF, header bảo mật; dựng đồ thị trả lời lúc khởi động |
 | `authenticate_users.py` | Mật khẩu (Argon2id), phiên, khoá sau nhiều lần sai |
 | `send_email_codes.py` | Mã OTP qua email (đăng ký, quên mật khẩu); hàm gửi email dùng chung (cả email báo lỗi pipeline) |
 | `manage_conversations.py` | Nhận chủ cuộc hội thoại, ẩn, lưu đánh giá |

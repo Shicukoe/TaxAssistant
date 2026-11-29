@@ -15,7 +15,6 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from app import config
 from app.answer.answer_graph import build_answer_graph
-from app.answer.check_claim_support import load_nli_model
 from app.answer.load_articles import provision_label
 
 # Ô nào in ra sau mỗi bước — đủ để thấy lỗi nằm ở bước nào (lấy sai thông tin / tìm sai / viết sai).
@@ -27,7 +26,6 @@ DEBUG_FIELDS = {
     "add_deadline_rule": ["calendar_notes", "articles"],
     "write_answer": ["answer_intent", "range_facts", "draft"],
     "check_citations": ["citations", "unverified_numbers", "has_cause", "guardrail_checks"],
-    "check_claim_support": ["claim_support", "support_score", "claim_unscored"],
     "save_answer": ["question_id"],
 }
 
@@ -41,12 +39,6 @@ def print_step(node: str, update: dict, elapsed_ms: int) -> None:
                 label = provision_label(article["dieu_level"], article["dieu_so"])
                 print(f"  │ {article['score']:>7}  {article['loai']} {article['so_hieu']} — {label}. "
                       f"{(article['dieu_ten'] or '')[:60]}", flush=True)
-            continue
-        if field == "claim_support":
-            for result in value or []:
-                mark = "đạt" if result["dat"] else "KHÔNG ĐẠT"
-                print(f"  │ {mark:<9} ủng hộ {result['diem_ung_ho']:.3f} mâu thuẫn {result['diem_mau_thuan']:.3f}: "
-                      f"{result['cau'][:90]}", flush=True)
             continue
         if field == "citations":
             for citation in value or []:
@@ -72,9 +64,6 @@ async def chat() -> None:
     async with AsyncPostgresSaver.from_conn_string(config.DATABASE_CONNECTION) as checkpointer:
         await checkpointer.setup()
         graph = build_answer_graph(checkpointer)
-        # Nạp model NLI của guardrail g lúc khởi động (~10 giây trên CPU), không để câu hỏi đầu tiên phải chờ.
-        print("Đang nạp model kiểm câu kết luận (guardrail g)...", flush=True)
-        await asyncio.to_thread(load_nli_model)
         thread_id = str(uuid.uuid4())
         print(f"Cuộc hội thoại {thread_id[:8]}. Lệnh: /moi /lichsu /thoat", flush=True)
         while True:
@@ -101,7 +90,7 @@ async def chat() -> None:
                                              run_config, stream_mode="updates", durability="async"):
                 for node, update in chunk.items():
                     print_step(node, update or {}, round((time.perf_counter() - started) * 1000))
-                    if "answer_text" in (update or {}):  # check_claim_support có thể thêm cảnh báo
+                    if "answer_text" in (update or {}):
                         last_update = update
             print(f"\nBot ({round(time.perf_counter() - started, 1)} s):\n{last_update['answer_text']}", flush=True)
 

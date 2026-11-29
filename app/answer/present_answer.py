@@ -10,6 +10,7 @@ Chạy bài tự kiểm: python -m app.answer.present_answer --check
 
 from urllib.parse import quote
 
+from app.answer.frame_question import NOT_TAX_KINDS
 from app.answer.load_articles import provision_anchor
 
 # Dòng cảnh báo trong answers.text — web đọc lại khi mở cuộc hội thoại cũ (saved_unverified_numbers).
@@ -119,7 +120,7 @@ def answer_view(state: dict) -> dict:
     context = (" · ".join(state.get("tax_types") or []) + f" · mốc {vn_date(state.get('as_of_date'))}"
                if carried else None)
     return result_view(
-        small_talk=state.get("question_kind") == "chao_hoi", answer_id=state.get("answer_id"), rating=None,
+        small_talk=state.get("question_kind") in NOT_TAX_KINDS, answer_id=state.get("answer_id"), rating=None,
         as_of=state.get("as_of_date"), context=context, has_cause=state.get("has_cause", False),
         conclusion=(state.get("draft") or {}).get("ket_luan", ""),
         unverified_numbers=state.get("unverified_numbers", []), citations=state.get("citations", []))
@@ -128,7 +129,7 @@ def answer_view(state: dict) -> dict:
 def turn_view(row: dict) -> dict:
     """Một lượt đã lưu (read_library.load_thread_turns) → cùng dạng với kết quả trực tiếp."""
     return {"cau_hoi": row["cau_hoi"], "giay": None, "ket_qua": result_view(
-        small_talk=row["kind"] == "chao_hoi", answer_id=row["answer_id"],
+        small_talk=row["kind"] in NOT_TAX_KINDS, answer_id=row["answer_id"],
         rating={"nhan": row["verdict"], "ghi_chu": row["note"]} if row["verdict"] else None,
         as_of=row["as_of_date"], context=None, has_cause=row["has_cause"],
         conclusion=row["ket_luan"] or legacy_conclusion(row["tra_loi"]),

@@ -1,8 +1,8 @@
 """Nối các bước của luồng trả lời bằng LangGraph (docs/thanh-phan/luong-tra-loi.md).
 
 hiểu câu hỏi → tách câu nhiều ý → tìm Điều → kéo Điều được dẫn chiếu (và khoản chấm dứt khoản thu) → thời hạn rơi
-vào ngày nghỉ → viết trả lời → kiểm trích dẫn → kiểm câu kết luận có được căn cứ ủng hộ → lưu.
-Rẽ nhánh sau bước hiểu câu hỏi (loại nhận bằng quy tắc): chào hỏi → câu mẫu → lưu; khái niệm → tra định nghĩa
+vào ngày nghỉ → viết trả lời → kiểm trích dẫn → lưu.
+Rẽ nhánh sau bước hiểu câu hỏi: chào hỏi, nói về trợ lý, ngoài phạm vi → câu mẫu → lưu; khái niệm → tra định nghĩa
 → kiểm trích dẫn (không thấy định nghĩa → tìm thường). Cạnh có điều kiện nhưng đồ thị cố định, không phải agent.
 Mỗi cuộc hội thoại là một thread_id; checkpointer Postgres giữ trạng thái giữa các lượt (hỏi nối tiếp). Chỉ node cuối ghi questions/answers/usage_log/model_calls — đó là bản ghi chính thức.
 """
@@ -20,9 +20,8 @@ from app import config
 from app.answer.add_referenced_articles import add_referenced_articles
 from app.answer.answer_simple_questions import look_up_definition, reply_small_talk
 from app.answer.check_answer import check_citations
-from app.answer.check_claim_support import check_claim_support
 from app.answer.compute_facts import add_deadline_rule
-from app.answer.frame_question import CONCEPT, SMALL_TALK, split_question, understand_question
+from app.answer.frame_question import CONCEPT, NOT_TAX_KINDS, split_question, understand_question
 from app.answer.search_articles import search_articles
 from app.answer.write_answer import write_answer
 
@@ -53,9 +52,6 @@ class AnswerState(TypedDict, total=False):
     citations: list[dict]
     unverified_numbers: list[str]
     has_cause: bool
-    claim_support: list[dict]  # guardrail g: điểm ủng hộ từng câu kết luận
-    support_score: float | None
-    claim_unscored: int  # câu kết luận chưa kịp chấm (giới hạn thời gian của guardrail g)
     answer_text: str
     # token, thời gian, request và chữ trả về của từng lời gọi model — ghi usage_log, model_calls ở bước cuối
     understand_usage: list[dict]
@@ -107,7 +103,9 @@ async def save_answer(state: AnswerState) -> dict:
 
 
 def route_after_understanding(state: AnswerState) -> str:
-    return {SMALL_TALK: "reply_small_talk", CONCEPT: "look_up_definition"}.get(state["question_kind"], "split_question")
+    if state["question_kind"] in NOT_TAX_KINDS:
+        return "reply_small_talk"
+    return "look_up_definition" if state["question_kind"] == CONCEPT else "split_question"
 
 
 def route_after_definition(state: AnswerState) -> str:
@@ -132,8 +130,6 @@ def build_answer_graph(checkpointer, save_answers: bool = True):
     builder.add_node("add_deadline_rule", add_deadline_rule, retry_policy=retry, timeout=30)
     builder.add_node("write_answer", write_answer, retry_policy=retry, timeout=model_timeout)
     builder.add_node("check_citations", check_citations, retry_policy=retry, timeout=30)
-    # nạp model NLI lần đầu mất vài giây trên CPU
-    builder.add_node("check_claim_support", check_claim_support, retry_policy=retry, timeout=120)
     builder.add_node("save_answer", save_answer if save_answers else skip_saving, retry_policy=retry, timeout=30)
     builder.add_edge(START, "understand_question")
     builder.add_conditional_edges("understand_question", route_after_understanding,
@@ -145,7 +141,6 @@ def build_answer_graph(checkpointer, save_answers: bool = True):
     builder.add_edge("add_referenced_articles", "add_deadline_rule")
     builder.add_edge("add_deadline_rule", "write_answer")
     builder.add_edge("write_answer", "check_citations")
-    builder.add_edge("check_citations", "check_claim_support")
-    builder.add_edge("check_claim_support", "save_answer")
+    builder.add_edge("check_citations", "save_answer")
     builder.add_edge("save_answer", END)
     return builder.compile(checkpointer=checkpointer)

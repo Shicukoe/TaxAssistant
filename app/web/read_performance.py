@@ -17,7 +17,7 @@ from psycopg.rows import dict_row
 
 from app import config
 
-BRANCH_SQL = "case q.kind when 'chao_hoi' then 'Chào hỏi' when 'khai_niem' then 'Khái niệm' else 'Câu hỏi thường' end"
+BRANCH_SQL = "case q.kind when 'chao_hoi' then 'Chào hỏi' when 'khai_niem' then 'Khái niệm' when 'ung_dung' then 'Nói về trợ lý' when 'ngoai_pham_vi' then 'Ngoài phạm vi' else 'Câu hỏi thường' end"
 COUNT_SQL = """
     select count(*) as tong,
            count(*) filter (where asked_at >= current_date) as hom_nay,

@@ -14,7 +14,7 @@ Chatbot tra cứu pháp luật thuế Việt Nam, tự host. Người dùng hỏ
  (mạng riêng)       │                        │      ▲                │        │                      │
                     │                        │      │                │        └──► embed (BGE-M3)    │
                     │                        ▼      │                ▼                               │
-                    │                      PostgreSQL + pgvector ◄────┘   NLI (ONNX, trong web)       │
+                    │                      PostgreSQL + pgvector ◄────┘                               │
                     │                        ▲                                                       │
                     │  cron ──► pipeline (Dagster) ──► data/raw/ (bản gốc) ──► Tika ──► tách Điều     │
                     └────────────────────────────────────────────────────────────────────────────────┘
@@ -39,7 +39,7 @@ Chatbot tra cứu pháp luật thuế Việt Nam, tự host. Người dùng hỏ
 3. **Tìm:** từ khoá + theo nghĩa (vector từ `embed`), gộp RRF, lọc theo hiệu lực tại mốc → tối đa 5 Điều; kéo thêm Điều được dẫn chiếu.
 4. **Dữ kiện code tính:** con số trong câu hỏi thuộc khoảng nào của luật; thời hạn rơi vào ngày nghỉ.
 5. **Viết:** mỗi Điều chia thành khối có mã; model (`llm`) ghi mã khối làm căn cứ rồi viết câu trả lời có dấu `[n]`. Chữ chạy ra trình duyệt từng phần, mang nhãn "chưa kiểm căn cứ".
-6. **Kiểm:** code chèn nguyên văn theo mã và kiểm khớp từng chữ, bỏ phần model chép dòng nguồn vào đầu câu, kiểm con số theo giá trị, câu đầu theo ý định; NLI chấm câu với khoản nó dẫn. Mỗi phép kiểm ghi một dòng theo tầng.
+6. **Kiểm:** code chèn nguyên văn theo mã và kiểm khớp từng chữ, kiểm con số theo giá trị, câu đầu theo ý định; không có căn cứ thì nói thật thay cho câu model đoán. Mỗi phép kiểm ghi một dòng theo tầng.
 7. **Lưu** bản đã kiểm (`answers`) cùng request và chữ của mọi lời gọi model; trả bản đã kiểm về trình duyệt.
 
 ## Dữ liệu đi qua hệ thống
@@ -61,7 +61,6 @@ Chatbot tra cứu pháp luật thuế Việt Nam, tự host. Người dùng hỏ
 | Embedding | BGE-M3 (MIT, 1.024 chiều, 8.192 token), GGUF f16 tự chuyển từ trọng số gốc, `llama-server` riêng | Mỗi đoạn gắn ngữ cảnh (loại, số hiệu, tên văn bản, tên Điều) trước khi tính |
 | Model viết | Qwen3.5-2B (Apache-2.0), GGUF `Q4_K_M` trên `llama-server` | Viết câu trả lời; tách câu nhiều ý; phân loại câu hỏi khi từ khoá không ra |
 | Chạy model | llama.cpp `llama-server` | API kiểu OpenAI, ép đầu ra theo JSON schema (grammar), tham số là cờ lệnh rõ ràng. Trên CPU nhanh hơn OpenVINO GenAI; ONNX Runtime GenAI chưa chạy được Qwen3.5 (`danh-gia.md`, Số đo) |
-| Kiểm câu kết luận | NLI đa ngôn ngữ `mDeBERTa-v3-base-xnli-multilingual-nli-2mil7`, ONNX Runtime float32 trên CPU (cách AlignScore) | Guardrail g |
 | Đọc file đính kèm | Apache Tika 4.1.0 trên Java 21 | `.doc`, RTF, PDF → XHTML → dòng chữ |
 | Điều phối trả lời | LangGraph `StateGraph` + checkpointer Postgres | Đồ thị cố định, hội thoại nhiều lượt, stream tiến độ và chữ |
 | Điều phối pipeline | Dagster | Mỗi công đoạn một asset, log riêng, bài kiểm chất lượng dữ liệu |

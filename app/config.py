@@ -69,7 +69,7 @@ EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "bge-m3")
 # Đổi file GGUF / cách gắn ngữ cảnh → đổi phiên bản này để tính lại mọi vector.
 EMBEDDING_MODEL_VERSION = os.getenv("EMBEDDING_MODEL_VERSION", "f16-b11796-ctx1")
 
-# --- Model tự host trên laptop (xem docs/thanh-phan/luong-tra-loi.md) ---
+# --- Model tự host: container llm trên máy chủ, hoặc llama-server trên máy viết code (docs/thanh-phan/luong-tra-loi.md) ---
 # llama-server nói API kiểu OpenAI; đổi sang vLLM/SGLang trên VPS chỉ đổi địa chỉ này.
 # Khởi động server: bash scripts/run_model_server.sh (cổng mặc định của llama-server là 9931).
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://127.0.0.1:9931/v1")
@@ -103,15 +103,6 @@ LLM_TOP_K = int(sampling_setting("top_k", "LLM_TOP_K"))
 LLM_SEED = int(os.getenv("LLM_SEED", "42"))  # cố định → cùng câu hỏi ra cùng câu trả lời (để debug)
 LLM_ANSWER_MAX_TOKENS = int(os.getenv("LLM_ANSWER_MAX_TOKENS", "1500"))  # chặn lặp vô tận
 LLM_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "120"))
-
-# Guardrail g: mỗi câu kết luận phải được căn cứ ủng hộ (docs/danh-gia.md). Model NLI đa ngôn ngữ, chạy CPU.
-NLI_MODEL = os.getenv("NLI_MODEL", "MoritzLaurer/mDeBERTa-v3-base-xnli-multilingual-nli-2mil7")
-# Bản ONNX float32 của NLI_MODEL (scripts/convert_nli_to_onnx.sh) — app chạy bằng onnxruntime, không cần torch
-NLI_ONNX_DIR = os.getenv("NLI_ONNX_DIR", "D:/models/nli-onnx/mdeberta-fp32")
-NLI_SUPPORT_THRESHOLD = float(os.getenv("NLI_SUPPORT_THRESHOLD", "0.5"))  # hiệu chỉnh trên tập kiểm định
-# Chế độ đo (shadow): luôn chấm và lưu điểm, chỉ hiện cảnh báo khi bật. Ngưỡng chưa tách được câu áp sai đối tượng
-# khỏi câu đúng (docs/danh-gia.md, guardrail g).
-NLI_WARNINGS_VISIBLE = os.getenv("NLI_WARNINGS_VISIBLE", "false").lower() == "true"
 
 # README của langgraph-checkpoint-postgres: đọc lại checkpoint không giới hạn kiểu có thể bị lợi dụng chạy code.
 os.environ.setdefault("LANGGRAPH_STRICT_MSGPACK", "true")

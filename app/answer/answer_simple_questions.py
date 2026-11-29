@@ -1,6 +1,6 @@
 """Hai nhánh cho câu hỏi đơn giản (docs/thanh-phan/luong-tra-loi.md — rẽ nhánh theo loại câu hỏi):
 
-- chào hỏi / không phải câu hỏi → câu trả lời mẫu, không tìm, không gọi model;
+- chào hỏi, nói về chính trợ lý, ngoài phạm vi thuế → câu trả lời mẫu theo loại, không tìm, không gọi model viết;
 - khái niệm ("thuế là gì") → tra thẳng khoản "<thuật ngữ> là …" trong Điều "Giải thích từ ngữ" hoặc Điều mang
   đúng tên khái niệm, của văn bản dùng
   được tại mốc hỏi; kết luận chính là câu định nghĩa, rồi đi tiếp kiểm trích dẫn như mọi câu trả lời.
@@ -14,6 +14,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from app import config
+from app.answer.frame_question import ABOUT_APP, OUT_OF_SCOPE, SMALL_TALK
 from app.answer.load_articles import AUTHORITY_WEIGHT_SQL, NEEDS_VALIDITY_CHECK_SQL, REPLACED_BY_SQL
 from app.answer.read_legal_expressions import NUMBER_PREFIX
 
@@ -21,6 +22,25 @@ SMALL_TALK_ANSWER = (
     "Chào bạn! Mình là trợ lý tra cứu pháp luật thuế. Bạn hãy hỏi một câu về thuế, ví dụ "
     "\"Nộp hồ sơ khai thuế chậm 61 ngày bị phạt bao nhiêu?\" hoặc \"Thuế là gì?\". "
     "Mỗi câu trả lời đều trích nguyên văn Điều luật và ghi mốc thời gian áp dụng."
+)
+# Tin nhắn không phải câu hỏi thuế (frame_question, định tuyến) — guardrail h, docs/danh-gia.md
+FALLBACK_ANSWERS = {
+    SMALL_TALK: SMALL_TALK_ANSWER,
+    ABOUT_APP: (
+        "Cảm ơn bạn đã góp ý. Trợ lý chạy trên một máy chủ nhỏ, không có card đồ hoạ, nên mỗi câu mất khoảng một phút: "
+        "tìm Điều luật, viết câu trả lời rồi kiểm từng trích dẫn với văn bản gốc. Gặp lỗi thì bạn báo người quản trị "
+        "nhé. Bạn cứ hỏi tiếp về thuế."
+    ),
+    OUT_OF_SCOPE: (
+        "Câu này nằm ngoài phạm vi của mình. Mình chỉ tra cứu pháp luật thuế Việt Nam: thuế, phí, lệ phí, hoá đơn, "
+        "kê khai, nộp thuế, xử phạt, tiền sử dụng đất. Bạn thử hỏi kiểu \"Hộ kinh doanh doanh thu 500 triệu một năm có "
+        "phải nộp thuế không?\""
+    ),
+}
+# Không có căn cứ (guardrail d): nói thật, không hiện chữ model đoán
+NO_BASIS_ANSWER = (
+    "Mình chưa tìm thấy quy định khớp với câu hỏi này trong dữ liệu. Bạn thử hỏi rõ hơn: ai (cá nhân, hộ kinh doanh, "
+    "doanh nghiệp), loại thuế nào, tình huống cụ thể ra sao."
 )
 
 # Khoản/điểm mở đầu bằng "<thuật ngữ> là" trong Điều tên "Giải thích từ ngữ"; cùng bộ lọc dùng được như tìm kiếm.
@@ -51,10 +71,11 @@ DEFINITION_SQL = f"""
 
 
 async def reply_small_talk(state: dict) -> dict:
-    """Node LangGraph: câu trả lời mẫu cho câu chào / không phải câu hỏi."""
-    return {"articles": [], "draft": {"co_can_cu": False, "ket_luan": SMALL_TALK_ANSWER, "can_cu": []},
-            "citations": [], "unverified_numbers": [], "has_cause": False, "claim_support": [],
-            "support_score": None, "answer_text": SMALL_TALK_ANSWER, "write_usage": []}
+    """Node LangGraph: câu trả lời mẫu cho tin nhắn không phải câu hỏi thuế (chào, nói về trợ lý, ngoài phạm vi)."""
+    answer = FALLBACK_ANSWERS.get(state.get("question_kind"), SMALL_TALK_ANSWER)
+    return {"articles": [], "draft": {"co_can_cu": False, "ket_luan": answer, "can_cu": []},
+            "citations": [], "unverified_numbers": [], "has_cause": False, "answer_text": answer,
+            "write_usage": [], "guardrail_checks": []}
 
 
 async def look_up_definition(state: dict) -> dict:

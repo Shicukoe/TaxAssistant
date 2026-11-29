@@ -1,8 +1,8 @@
 """Bảng chính sách theo ý định của câu hỏi (docs/thanh-phan/luong-tra-loi.md — Ý định của câu hỏi).
 
-Ý định nhận bằng quy tắc theo dạng câu (quy tắc bất biến số 12), không gọi model. Mỗi ý định có: một dòng hướng dẫn
-cho câu đầu `tra_loi` trong prompt, và một phép kiểm câu đầu có trả lời thẳng không (guardrail b3, docs/danh-gia.md —
-chế độ đo, chưa chặn). Thêm ý định = thêm một dòng vào POLICIES, không viết if/else ở chỗ khác.
+Ý định nhận bằng quy tắc theo dạng câu (quy tắc bất biến số 12), không gọi model, trên câu hỏi đã viết lại đủ chữ
+(frame_question, `cau_tim`). Mỗi ý định có: một dòng gợi ý mềm cho câu đầu trong prompt — văn phong do model tự viết —
+và một phép kiểm câu đầu có trả lời thẳng không (guardrail b3, docs/danh-gia.md — chế độ đo, chưa chặn). Thêm ý định = thêm một dòng vào POLICIES, không viết if/else ở chỗ khác.
 
 Chạy bài tự kiểm: python -m app.answer.answer_policies --check
 """
@@ -13,10 +13,9 @@ from typing import Callable
 
 from app.answer.read_legal_expressions import SHORT_DATE, LONG_DATE, find_quantities, remove_diacritics
 
-QUESTION_WORDS = re.compile(
-    r"\?|\b(?:bao nhieu|the nao|nhu the nao|ra sao|khi nao|luc nao|bao gio|o dau|nhung gi|cai gi|gi|nao|co phai|"
-    r"phai khong|dung khong|co .{1,40} khong|duoc khong|hay khong|chua)\b")
 CONFIRMATION = re.compile(r"\b(?:co phai|phai khong|dung khong|dung hay sai|co dung)\b")
+# "có … không", "được … không" ở cuối câu — câu đã viết đủ chữ (frame_question), không còn "k", "ko"
+YES_NO = re.compile(r"\b(?:co|duoc|phai|can|bi)\b.{1,80}\b(?:khong|chua)\s*\??$")
 CONFIRMATION_OPENINGS = ("Đúng", "Chưa đúng", "Sai", "Có", "Không", "Chưa đủ căn cứ")
 DURATION = re.compile(r"\b\d+\s*(?:ngay|thang|nam|quy)\b|\bngay \d|\bcham nhat|\bhang (?:thang|quy|nam)\b")
 
@@ -40,32 +39,31 @@ class Policy:
 
 # Thứ tự là thứ tự ưu tiên: dòng đầu khớp thì dùng dòng đó.
 POLICIES = [
+    # Chỉ câu hỏi có / không thật sự — câu không có từ để hỏi (than phiền, câu cụt) không bị ép vào đây
     Policy("xac_nhan",
-           lambda q: bool(CONFIRMATION.search(q)) or not QUESTION_WORDS.search(q),
-           "Câu hỏi cần trả lời có / không, hoặc là một khẳng định cần kiểm: tra_loi mở đầu bằng \"Có.\" / \"Không.\" "
-           "(câu hỏi có / không) hoặc \"Đúng.\" / \"Chưa đúng.\" (khẳng định), hay \"Chưa đủ căn cứ để khẳng định.\", "
-           "rồi nói ngắn vì sao.",
+           lambda q: bool(CONFIRMATION.search(q) or YES_NO.search(q)),
+           "Câu hỏi dạng có / không: nói có hay không (hoặc đúng / chưa đúng) ngay đầu câu, rồi nói ngắn vì sao.",
            lambda answer: answer.strip().startswith(CONFIRMATION_OPENINGS)),
     Policy("muc_phat",
            lambda q: bool(re.search(r"\bphat\b", q)) and bool(re.search(r"bao nhieu|muc|the nao|nhu the nao|ra sao", q)),
-           "Câu hỏi về mức phạt: tra_loi nêu thẳng mức tiền phạt của trường hợp trong câu hỏi.",
+           "Câu hỏi về mức phạt: nêu mức tiền phạt của trường hợp trong câu hỏi ngay câu đầu.",
            has_number),
     Policy("thoi_han",
            # "gia hạn nộp" không phải hỏi ngày cuối của thời hạn
            lambda q: bool(re.search(r"\b(?:thoi han|(?<!gia )han (?:cuoi|chot|nop|khai)|khi nao|ngay nao|luc nao|"
                                     r"bao gio|thoi diem|cham nhat)\b", q)),
-           "Câu hỏi về thời hạn / thời điểm: tra_loi nêu thẳng ngày hoặc thời hạn.",
+           "Câu hỏi về thời hạn / thời điểm: nêu ngày hoặc thời hạn ngay câu đầu.",
            has_date_or_period),
     Policy("ho_so_dieu_kien",
            lambda q: bool(re.search(r"\b(?:ho so|giay to|dieu kien|gom nhung|bao gom|truong hop nao|nhung truong hop|"
                                     r"nhung khoan)\b", q)),
-           "Câu hỏi hỏi danh sách (hồ sơ, điều kiện, trường hợp): tra_loi mở đầu bằng \"Gồm\" và nêu ngắn các mục chính.",
+           "Câu hỏi hỏi danh sách (hồ sơ, điều kiện, trường hợp): nêu ngắn các mục chính.",
            lambda answer: len(answer.strip()) > 0),
     Policy("dinh_muc",
            lambda q: bool(re.search(r"\b(?:bao nhieu|muc|ty le|thue suat|nguong)\b", q)),
-           "Câu hỏi về con số (thuế suất, mức, ngưỡng): tra_loi nêu thẳng con số.",
+           "Câu hỏi về con số (thuế suất, mức, ngưỡng): nêu con số ngay câu đầu.",
            has_number),
-    Policy("khac", lambda q: True, "tra_loi trả lời thẳng câu hỏi trong một câu.", lambda answer: len(answer.strip()) > 0),
+    Policy("khac", lambda q: True, "Trả lời thẳng câu hỏi ngay câu đầu.", lambda answer: len(answer.strip()) > 0),
 ]
 BY_INTENT = {policy.intent: policy for policy in POLICIES}
 
@@ -77,7 +75,10 @@ def detect_intent(question: str) -> str:
 
 def self_check() -> None:
     cases = {
-        "Ngày 2-11 là hạn cuối nộp thuế sử dụng đất phi nông nghiệp": "xac_nhan",
+        "Ngày 2/11 có phải là hạn cuối nộp thuế sử dụng đất phi nông nghiệp không?": "xac_nhan",
+        "Doanh nghiệp có tổng doanh thu dưới 500 triệu đồng một năm có phải nộp thuế không": "xac_nhan",
+        "Hộ kinh doanh có được giảm thuế không?": "xac_nhan",
+        "sao trả lời lâu vậy": "khac",
         "Có phải hộ kinh doanh doanh thu 500 triệu không phải nộp thuế?": "xac_nhan",
         "Tiền lương, tiền công có phải chịu thuế thu nhập cá nhân không?": "xac_nhan",
         "Nộp hồ sơ khai thuế chậm 75 ngày thì bị phạt bao nhiêu?": "muc_phat",

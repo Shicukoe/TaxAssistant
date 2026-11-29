@@ -1,4 +1,5 @@
-"""Quản lý tài khoản trên laptop — không có trang web cho việc này (docs/thanh-phan/ung-dung-web.md, Bảo mật).
+"""Quản lý tài khoản bằng dòng lệnh trên máy chạy app (trong Docker: docker compose exec web …) — không có trang web
+cho việc này (docs/thanh-phan/ung-dung-web.md, Bảo mật).
 
     python -m app.web.manage_users                                  danh sách tài khoản, số hội thoại chưa có chủ
     python -m app.web.manage_users --quan-tri <email> bat|tat       quyền quản trị (thấy khung debug)

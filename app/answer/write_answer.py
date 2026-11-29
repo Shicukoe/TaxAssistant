@@ -30,21 +30,25 @@ from app.answer.read_legal_expressions import ARTICLE_HEADING, CLAUSE_LABEL, rem
 
 MAX_CHARS_PER_ARTICLE = 6000
 MAX_REFERENCED_CHARS = 3000  # Điều được dẫn chiếu: chỉ để model thấy nửa còn lại của quy định
-# Tổng chữ luật đưa model. Trên CPU, thời gian chủ yếu là đọc ngữ cảnh (máy chủ HP: 48 token/giây) → Điều dài chỉ đưa
-# phần đầu và các khối khớp câu hỏi nhất (select_units); ngân sách chia kiểu rót nước (share_budget). Câu nhiều ý cần
-# nhiều mảng luật hơn.
+# Tổng chữ luật đưa model — trần cứng, tính cả phần đầu Điều. Trên CPU, thời gian chủ yếu là đọc ngữ cảnh (máy chủ HP:
+# ~53 token/giây, ~3,3 ký tự/token) → Điều dài chỉ đưa phần đầu và các khối khớp câu hỏi nhất (select_units); ngân sách
+# chia kiểu rót nước (share_budget). Câu nhiều ý cần nhiều mảng luật hơn.
 CONTEXT_CHAR_BUDGET = 6500
 MULTI_PART_CONTEXT_CHAR_BUDGET = 11000
 MAX_UNIT_CHARS = 2500  # một khối dài hơn (Điều không chia khoản) chỉ đưa phần đầu
+MIN_UNIT_CHARS = 80  # phần còn lại của ngân sách ngắn hơn thì bỏ khối, không đưa một mẩu vô nghĩa
 WORD = re.compile(r"[a-z0-9]+")
 RANGE_MATCH_BONUS = 10
 MAX_SOURCES = 6
-# can_cu viết trước tra_loi: mỗi token ở đây là thời gian người hỏi chưa thấy kết luận → `y` chỉ là một cụm ngắn
+# can_cu viết trước tra_loi: mỗi token ở đây là thời gian người hỏi chưa thấy kết luận → `y` chỉ là một cụm ngắn. Bỏ
+# hẳn `y` (chỉ ghi mã) làm model chọn khối kém đi (đo 29/11/2026: dẫn đúng văn bản 17/22)
 SOURCE_NOTE_CHARS = 60
-ANSWER_CHARS = 400  # tra_loi: một câu
-EXPLANATION_CHARS = 500  # 1–2 câu, tối đa 3 khi nhiều trường hợp (văn phong tra nhanh)
+ANSWER_CHARS = 300  # tra_loi: một câu
+EXPLANATION_CHARS = 350  # 1–2 câu (văn phong tra nhanh)
 PART_CHARS = 600  # mỗi ý của câu nhiều ý
 SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
+# Câu trả lời mẫu trong prompt — ngữ cảnh không có câu trả lời thì model nhỏ chép nguyên câu này (check_answer, b7)
+STYLE_EXAMPLE_ANSWER = "Bị phạt từ 8 đến 15 triệu đồng."
 SYSTEM_PROMPT = (
     "Bạn là trợ lý tra cứu pháp luật thuế Việt Nam cho một kế toán đang cần tra nhanh trong lúc làm việc. Chỉ dùng các "
     "khối luật bên dưới; không dùng hiểu biết riêng. Mỗi đoạn <doan> là một Điều luật: thuộc tính van_ban, dieu cho "
@@ -54,16 +58,15 @@ SYSTEM_PROMPT = (
     "gì (như \"chậm 61–90 ngày: phạt 8–15 triệu\"). Chỉ chọn khối áp dụng đúng đối tượng và đúng trường hợp của câu "
     "hỏi. Khối đầu tiên là khối trả lời trực tiếp.\n"
     "- tra_loi: MỘT câu trả lời thẳng câu hỏi. {intent_hint}\n"
-    "- giai_thich: 1–2 câu ngắn nói vì sao (nhiều trường hợp thì tối đa 3). Câu nào có con số, thời hạn hay quy định "
-    "thì ghi [n] ở cuối câu, n là thứ tự của khối trong can_cu (bắt đầu từ 1). Nhiều trường hợp thì viết nếu–thì, "
-    "trường hợp khớp câu hỏi trước.\n"
+    "- giai_thich: 1–2 câu ngắn nói vì sao. Câu nào có con số, thời hạn hay quy định thì ghi [n] ở cuối câu, n là "
+    "thứ tự của khối trong can_cu (bắt đầu từ 1). Nhiều trường hợp thì viết nếu–thì, trường hợp khớp câu hỏi trước.\n"
     "- co_can_cu = true khi có khối trả lời được câu hỏi.\n"
     "Quy tắc:\n"
     "- tra_loi và giai_thich viết bằng lời của bạn, như kế toán trả lời đồng nghiệp: câu ngắn, tự nhiên. Không chép "
     "nguyên câu luật; không chép van_ban, dieu hay mã khối vào câu — nguồn đã có trong can_cu, trong câu chỉ dùng dấu "
     "[n]. Không mở đầu bằng \"Theo\" hay \"Căn cứ\". Viết số dễ đọc: \"8 đến 15 triệu đồng\", \"thứ Hai, 02/11/2026\".\n"
-    "- Ví dụ cách viết (không phải dữ kiện): hỏi \"Nộp tờ khai chậm 75 ngày phạt bao nhiêu?\" → tra_loi \"Bị phạt từ 8 "
-    "đến 15 triệu đồng.\", giai_thich \"Mức này áp dụng khi nộp chậm từ 61 đến 90 ngày [1].\"\n"
+    f"- Ví dụ cách viết (không phải dữ kiện, không dùng con số của ví dụ): hỏi \"Nộp tờ khai chậm 75 ngày phạt bao "
+    f"nhiêu?\" → tra_loi \"{STYLE_EXAMPLE_ANSWER}\", giai_thich \"Mức này áp dụng khi nộp chậm từ 61 đến 90 ngày [1].\"\n"
     "- Có <du_kien> thì dùng nguyên dữ kiện đó, không tự so khoảng, không tự tính lại ngày.\n"
     "- Đoạn ghi ĐÃ HẾT HIỆU LỰC: chỉ dùng khi không có đoạn nào khác, và nói rõ văn bản đó đã hết hiệu lực.\n"
     "- Khối chỉ dẫn sang văn bản không có trong các đoạn: nói rõ cần xem văn bản đó.\n"
@@ -75,9 +78,10 @@ SYSTEM_PROMPT = (
 
 
 def answer_schema(codes: list[str], part_count: int) -> dict:
-    """Căn cứ trước, cờ sau cùng — thứ tự khoá là thứ tự grammar của llama.cpp ép model viết: model ghi khối nào nói
-    gì rồi mới trả lời. `ma` là enum các mã đã đưa: model không ghi được mã không có. Câu nhiều ý: đúng một câu trả lời
-    cho mỗi ý — chỉ dặn bằng lời thì model nhỏ thường gộp thành một câu chung chung."""
+    """Căn cứ trước, cờ sau cùng — thứ tự khoá là thứ tự grammar của llama.cpp ép model viết: model chọn khối rồi mới
+    trả lời. `ma` là enum các mã đã đưa: model không ghi được mã không có. `y` là cụm ngắn model ghi khối nói gì — không
+    hiện cho người đọc, giúp model chọn đúng khối trước khi trả lời. Câu nhiều ý: đúng một câu trả lời cho mỗi ý — chỉ dặn bằng lời thì model nhỏ
+    thường gộp thành một câu chung chung."""
     sources = {"type": "array", "maxItems": MAX_SOURCES, "items": {
         "type": "object",
         "properties": {"ma": {"enum": codes} if codes else {"type": "string"},
@@ -173,8 +177,14 @@ def build_context(articles: list[dict], texts: dict[int, str], spans: dict[int, 
         kept = select_units(kept_units[number], unit_texts, query, limit, matched)
         lines = ["<doan " + " ".join(f'{key}="{str(value).replace(chr(34), chr(39))}"'
                                      for key, value in attributes.items()) + ">"]
+        room = limit  # trần cứng: phần đầu Điều và khối khớp khoảng cũng tính vào ngân sách
         for unit in kept:
-            lines.append(f'<khoan ma="{unit.code}">{unit_for_model(unit, unit_texts[unit.code])}</khoan>')
+            text = unit_for_model(unit, unit_texts[unit.code])
+            if room < MIN_UNIT_CHARS and lines[1:] and unit.code not in matched:
+                continue
+            text = text if unit.code in matched else text[:max(room, MIN_UNIT_CHARS)]
+            room -= len(text)
+            lines.append(f'<khoan ma="{unit.code}">{text}</khoan>')
             table[unit.code] = [number, unit.start, unit.end]
         blocks.append("\n".join(lines + ["</doan>"]))
     return "\n\n".join(blocks), table, facts
@@ -195,7 +205,9 @@ def facts_block(range_facts: list[dict], calendar_notes: list[dict]) -> str:
 async def write_answer(state: dict) -> dict:
     """Node LangGraph."""
     articles = state.get("articles") or []
-    intent = detect_intent(state["question"])
+    # câu đã viết đủ chữ của bước định tuyến ("bn" → "bao nhiêu"; hỏi nối tiếp đã ghép ý câu trước)
+    understood = state.get("search_text") or state["question"]
+    intent = detect_intent(understood)
     if not articles:
         draft = {"co_can_cu": False, "can_cu": [], "tra_loi": "Không tìm thấy Điều luật nào phù hợp trong dữ liệu.",
                  "giai_thich": "", "ket_luan": "Không tìm thấy Điều luật nào phù hợp trong dữ liệu."}
@@ -211,6 +223,8 @@ async def write_answer(state: dict) -> dict:
     if block := facts_block(range_facts, state.get("calendar_notes") or []):
         question += f"\n\n{block}"
     question += f"\n\nCâu hỏi: {state['question']}"
+    if understood != state["question"]:
+        question += f"\nHiểu là: {understood}"
     if len(parts) > 1:
         question += "\n\nCác ý cần trả lời, theo đúng thứ tự trong tung_y:\n" + "\n".join(
             f"{number}. {part}" for number, part in enumerate(parts, start=1))
@@ -317,7 +331,7 @@ def stream_writer():
 
 
 def self_check() -> None:
-    raw = '{"can_cu": [{"ma": "2.4.a", "y": "x"}], "tra_loi": "Phạt từ 8 \\"đồng\\"\\nđến 15'
+    raw = '{"can_cu": [{"ma": "2.4.a", "y": "x"}], "tra_loi":"Phạt từ 8 \\"đồng\\"\\nđến 15'
     assert live_conclusion(raw, []) == 'Phạt từ 8 "đồng"\nđến 15', live_conclusion(raw, [])
     assert live_conclusion(raw + "\\", []) == 'Phạt từ 8 "đồng"\nđến 15', "escape dở ở cuối bị bỏ"
     assert live_conclusion(raw + '", "giai_thich": "Vì [1]', []).endswith("15\n\nVì [1]")

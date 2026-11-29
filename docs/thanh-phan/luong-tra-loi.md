@@ -15,7 +15,7 @@ Nhận một câu hỏi tiếng Việt, trả một câu trả lời có căn c�
 câu hỏi
   │
   ▼
-understand_question ──┬─ chào hỏi ─► reply_small_talk ──────────────────────────────┐
+understand_question ──┬─ chào / nói về app / ngoài thuế ─► reply_small_talk ────────┐
 (frame_question)      ├─ khái niệm ─► look_up_definition ─(thấy)─► check_citations ─┤
                       │                      └─(không thấy)─► search_articles       │
                       └─ còn lại ─► split_question ─► search_articles                │
@@ -26,15 +26,15 @@ understand_question ──┬─ chào hỏi ─► reply_small_talk ───�
                                     │                                                │
                           write_answer ──► check_citations (check_answer)            │
                                                  │                                   │
-                                           check_claim_support ──► save_answer ◄─────┘
+                                                 └──────────────────► save_answer ◄──┘
 ```
 
 ## Các bước
 
 | Bước (node) | File | Đọc trong state | Ghi vào state | Gọi model |
 |---|---|---|---|---|
-| `understand_question` | `frame_question.py` | câu hỏi, ô của lượt trước | mốc thời gian (+ nguồn), loại thuế, loại câu hỏi, thuật ngữ khái niệm, câu tìm kiếm | Chỉ khi từ khoá không ra loại thuế / loại câu hỏi (T=0, JSON schema) |
-| `reply_small_talk` | `answer_simple_questions.py` | — | câu mẫu | Không |
+| `understand_question` | `frame_question.py` | câu hỏi, câu tìm kiếm của lượt trước | mốc thời gian (+ nguồn), loại thuế (từ khoá), loại tin nhắn, thuật ngữ khái niệm, câu tìm kiếm viết lại | Định tuyến (T=0, JSON schema, ~300 token) — trừ câu chào, câu khái niệm nhận bằng quy tắc |
+| `reply_small_talk` | `answer_simple_questions.py` | loại tin nhắn | câu mẫu theo loại (chào, nói về app, ngoài thuế) | Không |
 | `look_up_definition` | `answer_simple_questions.py` | thuật ngữ, mốc | Điều định nghĩa, bản nháp = câu định nghĩa nguyên văn | Không |
 | `split_question` | `frame_question.py` | câu hỏi | 2–5 câu tìm kiếm (câu dài hoặc nhiều dấu hỏi) | Chỉ khi cần tách |
 | `search_articles` | `search_articles.py` | câu tìm kiếm, mốc | ≤ 5 Điều (câu nhiều ý ≤ 8), chỗ tuyên bố chấm dứt khoản thu, cảnh báo tìm theo nghĩa | Embedding |
@@ -42,7 +42,6 @@ understand_question ──┬─ chào hỏi ─► reply_small_talk ───�
 | `add_deadline_rule` | `compute_facts.py` | câu hỏi, Điều, mốc | Điều quy tắc ngày nghỉ, lịch đã tính | Không |
 | `write_answer` | `write_answer.py` | Điều, câu hỏi, câu tìm kiếm, lịch | bản nháp, bảng mã khối, dữ kiện khoảng, ý định | Có |
 | `check_citations` | `check_answer.py` | bản nháp, Điều, bảng mã, dữ kiện | căn cứ đã kiểm, con số chưa có căn cứ, có căn cứ hay không, kết quả guardrail, bản chữ | Không |
-| `check_claim_support` | `check_claim_support.py` | câu trả lời, căn cứ | điểm ủng hộ từng câu, kết quả guardrail g | NLI (ONNX, CPU) |
 | `save_answer` | `answer_graph.py` | toàn bộ | `questions`, `answers`, `usage_log`, `model_calls` | Không |
 
 State là `AnswerState` (TypedDict) trong `answer_graph.py`. State chỉ giữ thứ các bước sau cần (ô hiểu câu hỏi, id các Điều, bản nháp, kết quả kiểm) — không nhét chữ luật vào state; bước nào cần chữ thì đọc lại bằng `load_articles`.
@@ -50,9 +49,13 @@ State là `AnswerState` (TypedDict) trong `answer_graph.py`. State chỉ giữ t
 ## Hiểu câu hỏi
 
 - **Mốc thời gian** (quy tắc): "năm YYYY" đã qua → 31/12/YYYY; năm hiện tại → hôm nay; ngày đủ năm → ngày đó; "hiện nay" hoặc không nhắc → hôm nay.
-- **Loại thuế, loại câu hỏi:** từ khoá trước, model khi từ khoá không ra. Loại thuế chỉ để ưu tiên, không lọc cứng.
-- **Hỏi nối tiếp:** mỗi cuộc hội thoại là một `thread_id`; lượt sau không có từ khoá loại thuế thì mang các ô của lượt trước (loại thuế, mốc, câu tìm kiếm) — không đưa cả lịch sử vào model.
-- **Ý định** (`answer_policies.py`, quy tắc theo dạng câu): `xac_nhan`, `muc_phat`, `thoi_han`, `ho_so_dieu_kien`, `dinh_muc`, `khac`. Mỗi ý định có một dòng hướng dẫn câu đầu trong prompt và một phép kiểm câu đầu.
+- **Định tuyến** (một lời gọi ngắn): model đọc câu tìm kiếm của lượt trước (nếu có) và tin nhắn, trả `loai` và `cau_tim`.
+  - `loai`: `thue` (hỏi về thuế, phí, lệ phí, hoá đơn, kê khai, xử phạt, đất đai, hải quan); `chao` (chào, cảm ơn); `ung_dung` (nói về chính trợ lý: chậm, lỗi, khen chê, cách dùng); `khac` (không liên quan thuế).
+  - `cau_tim`: câu hỏi viết lại đầy đủ — viết đủ chữ viết tắt ("bn" → "bao nhiêu"), ghép ý của câu trước khi tin nhắn hỏi tiếp, dùng thuật ngữ luật, không thêm dữ kiện. Dùng để tìm Điều và để nhận ý định; model viết vẫn đọc câu gốc.
+  - Câu chào rõ ràng ("alo", "xin chào") và câu khái niệm ("thuế là gì") nhận bằng quy tắc, không gọi model. Lời gọi định tuyến lỗi → coi là câu hỏi thuế với câu gốc.
+- **Loại thuế** (từ khoá): chỉ để ghi lại và hiện ngữ cảnh, không lọc tìm kiếm.
+- **Hỏi nối tiếp:** mỗi cuộc hội thoại là một `thread_id`; câu tìm kiếm của lượt trước đi vào lời gọi định tuyến, model quyết định tin nhắn có hỏi tiếp không — không đưa cả lịch sử vào model.
+- **Ý định** (`answer_policies.py`, quy tắc theo dạng câu, tính trên `cau_tim`): `xac_nhan`, `muc_phat`, `thoi_han`, `ho_so_dieu_kien`, `dinh_muc`, `khac`. Mỗi ý định có một dòng gợi ý mềm cho câu đầu trong prompt và một phép kiểm câu đầu (chế độ đo). Câu không có từ để hỏi không bị ép thành `xac_nhan`.
 
 ## Tìm Điều
 
@@ -70,7 +73,7 @@ State là `AnswerState` (TypedDict) trong `answer_graph.py`. State chỉ giữ t
 
 - **Khối có mã** (`load_articles.split_into_units`): phần đầu Điều `N`, khoản `N.k`, câu dẫn của khoản có điểm `N.k`, điểm `N.k.d` (điểm nằm thẳng trong Điều: `N.d`). `N` là số đoạn trong ngữ cảnh.
 - **Chữ sạch:** bỏ số chú thích của văn bản hợp nhất ("b)[85]"), gộp khoảng trắng — chỉ để model đọc. Trích dẫn hiện ra là chữ gốc.
-- **Ngân sách:** tổng ≤ 6.500 ký tự (câu nhiều ý ≤ 11.000). Trên CPU, đọc ngữ cảnh chiếm phần lớn thời gian. Ngân sách chia kiểu "rót nước": Điều ngắn lấy đủ, phần dư dồn cho Điều dài — không chia đều rồi bỏ phí. Điều dài: phần đầu Điều + khối có nhiều từ chung với câu hỏi + khối khớp dữ kiện khoảng; điểm được chọn kéo theo câu dẫn của khoản chứa nó. Không bớt số Điều: model dẫn từ mọi thứ hạng tìm kiếm.
+- **Ngân sách:** trần cứng, tính cả phần đầu Điều: tổng ≤ 6.500 ký tự (câu nhiều ý ≤ 11.000). Nhỏ hơn thì model mất khoản cần dẫn ở các Điều xếp sau (đo: 5.000 ký tự → dẫn đúng văn bản 17/22, 6.500 → 21/22). Trên CPU, đọc ngữ cảnh chiếm phần lớn thời gian (máy chủ HP: ~53 token/giây). Ngân sách chia kiểu "rót nước": Điều ngắn lấy đủ, phần dư dồn cho Điều dài — không chia đều rồi bỏ phí. Điều dài: phần đầu Điều + khối có nhiều từ chung với câu hỏi + khối khớp dữ kiện khoảng; điểm được chọn kéo theo câu dẫn của khoản chứa nó. Không bớt số Điều: model dẫn từ mọi thứ hạng tìm kiếm.
 - **Dữ kiện code tính** (`compute_facts.py`, khối `<du_kien>`): con số trong câu hỏi thuộc khoảng của khối nào (so theo giá trị và đơn vị, `read_legal_expressions.find_ranges`); khi khớp, các khối khác cùng Điều có khoảng cùng đơn vị mà không chứa con số bị rút khỏi ngữ cảnh. Thời hạn rơi vào ngày nghỉ: lịch đã lùi sang ngày làm việc.
 
 - **Không để mồi chép:** model nhỏ hay chép nguyên chữ ở gần chỗ nó đang viết. Nguồn đi trong thuộc tính của thẻ (`van_ban`, `dieu`, `ghi_chu`, `hieu_luc`), không viết thành câu; không có dấu `[n]` nào trong ngữ cảnh; chữ của khối bỏ nhãn đầu ("4.", "a)", "Điều 13.") vì mã đã nói vị trí. Trích dẫn hiện ra vẫn là chữ gốc cắt từ Điều đã lưu.
@@ -96,26 +99,25 @@ State là `AnswerState` (TypedDict) trong `answer_graph.py`. State chỉ giữ t
    "giai_thich": "Mức này áp dụng khi nộp chậm từ 61 đến 90 ngày [1].",
    "co_can_cu": true}
   ```
-- `ma` là `enum` các mã đã đưa: model không ghi được chỗ trích không có. `y` không hiện cho người đọc — chỉ là một cụm ngắn (≤ 60 ký tự) để model ghi khối nói gì trước khi trả lời; dài hơn thì kết luận hiện muộn (mỗi token trước `tra_loi` là thời gian người hỏi nhìn màn hình trống).
-- Độ dài: `tra_loi` một câu; `giai_thich` 1–2 câu, tối đa 3 khi có nhiều trường hợp (≤ 500 ký tự). Chuỗi chạm giới hạn thì grammar cắt giữa câu → code bỏ câu dở, giữ tới dấu kết câu cuối.
+- `ma` là `enum` các mã đã đưa: model không ghi được chỗ trích không có. `y` không hiện cho người đọc — một cụm ngắn (≤ 60 ký tự) để model ghi khối nói gì trước khi trả lời. Bỏ `y` cho kết luận hiện sớm hơn nhưng model chọn khối kém đi (đo: dẫn đúng văn bản 17/22), nên giữ.
+- Độ dài: `tra_loi` một câu (≤ 300 ký tự); `giai_thich` 1–2 câu (≤ 350 ký tự). Chuỗi chạm giới hạn thì grammar cắt giữa câu → code bỏ câu dở, giữ tới dấu kết câu cuối.
 - Câu nhiều ý: `tung_y` (một câu trả lời cho mỗi ý) thay cho `tra_loi` + `giai_thich`.
-- Prompt hệ thống chung + một dòng hướng dẫn theo ý định + một ví dụ ngắn về cách viết (lời của model, câu tự nhiên, không chép câu luật). Văn phong do prompt dẫn, không do khuôn trong code; guardrail chỉ sửa lỗi chép theo loại (b6). Thông số lấy mẫu theo model (`config.SAMPLING_BY_MODEL`).
+- Prompt hệ thống chung + một dòng hướng dẫn theo ý định + một ví dụ ngắn về cách viết (lời của model, câu tự nhiên, không chép câu luật). Văn phong do prompt dẫn, không do khuôn trong code; guardrail không sửa câu chữ, chỉ bỏ thứ không phải chữ của câu trả lời (ký tự lạ, dấu giữ chỗ, mã khối có dấu chấm). Thông số lấy mẫu theo model (`config.SAMPLING_BY_MODEL`).
 - Câu trả lời chạy ra từng chữ qua `get_stream_writer` của LangGraph, luôn mang nhãn "Đang viết — chưa kiểm căn cứ"; bản đã kiểm thay thế khi xong.
 
 ## Kiểm
 
 Chi tiết từng guardrail: `../danh-gia.md`, mục 5. Thứ tự trong `check_answer.py`:
 
-1. Mã khối model ghi vào chữ → dấu `[n]` (b5); đầu câu chép dòng nguồn / chỗ dẫn → bỏ, dấu `[n]` về cuối câu (b6).
+1. Mã khối có dấu chấm model ghi vào chữ ("1.4.a") → dấu `[n]` (b5); đầu câu chép dòng nguồn / chỗ dẫn → chỉ ghi lại (b6, chế độ đo).
 2. Mỗi căn cứ: mã → chữ gốc của khối (code cắt từ Điều đã lưu) → kiểm lại khớp từng chữ (a); mã không có (b); chữ OCR, văn bản cách ly → chỉ số hiệu + link (e).
 3. Đánh lại dấu `[n]` theo thứ tự căn cứ hiện ra, bỏ dấu trỏ tới căn cứ không có (b2).
 4. Sửa thứ trong tuần ghi sai cạnh một ngày đủ năm.
 5. Con số và ngày có căn cứ — căn cứ của một điểm gồm câu dẫn của khoản chứa nó (c).
 6. Câu đầu trả lời thẳng theo ý định (b3), dẫn khối khớp khoảng (b4).
+7. **Không có căn cứ** (không có Điều, không trích dẫn nào đối chiếu đạt, hoặc `tra_loi` chép nguyên câu ví dụ của prompt mà con số không có trong căn cứ — b7; cờ `co_can_cu` của model chỉ ghi lại, không quyết) → kết luận là câu mẫu "Chưa tìm thấy quy định khớp…" kèm gợi ý hỏi rõ hơn; không hiện chữ model đoán, không hiện trích dẫn.
 
-`check_claim_support.py` (g): mỗi câu có dấu `[n]` chấm NLI với đúng khoản của căn cứ n; câu không dấu chấm với mọi khoản.
-
-Mỗi phép kiểm ghi một dòng cùng dạng vào `guardrail_checks`: `{tang, ten, dat, hanh_dong, chi_tiet}`. Tầng 1 hành vi theo ý định, tầng 2 ngữ nghĩa, tầng 3 trường hợp biên.
+Mỗi phép kiểm ghi một dòng cùng dạng vào `guardrail_checks`: `{tang, ten, dat, hanh_dong, chi_tiet}`. Tầng 1 hành vi theo ý định, tầng 3 trường hợp biên.
 
 ## Hiện ra
 

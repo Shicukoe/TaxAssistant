@@ -59,10 +59,11 @@ The deadline screenshot at the top shows both sides of the system. The date is r
 | **Hybrid retrieval** | PostgreSQL full-text search and BGE-M3 vectors (pgvector), fused with reciprocal rank fusion and filtered by validity at the as-of date. |
 | **Deterministic where it matters** | As-of date, cross-references, deadline calendar, numbers and dates in the conclusion: all checked by code, not by the model. |
 | **Multi-part questions** | Long analytical questions are split into focused sub-queries. Each is retrieved separately and answered point by point. |
-| **Guardrails in layers** | Behaviour by question intent, meaning (multilingual NLI per cited clause), edge cases (verbatim text, numbers compared by value, dates, copied source lines, stray scripts, OCR, quarantine). Every check writes one record with its layer, so a failure points to the step that caused it. |
+| **Guardrails in layers** | Behaviour by question intent, edge cases (verbatim text, numbers compared by value, dates, stray scripts, OCR, quarantine), and an honest fallback when nothing in the law fits. Every check writes one record with its layer, so a failure points to the step that caused it. |
 | **Streaming UI** | Answers stream token by token, marked *"not yet verified"* until the checks finish and the verified version replaces the draft. |
 | **Training data, collected safely** | The exact request and raw output of every model call are stored, together with the asker's rating. Only answers rated correct can become training targets. |
-| **Fully local** | llama.cpp for generation and embeddings, ONNX Runtime for NLI. No external API at runtime. |
+| **Understands loose questions** | A short routing call reads the message (and the previous question) and rewrites it in legal terms: abbreviations spelled out, follow-ups merged. Greetings, comments about the assistant and off-topic messages get a short fixed reply instead of a forced legal answer. |
+| **Fully local** | llama.cpp for generation and embeddings. No external API at runtime. |
 
 ---
 
@@ -82,10 +83,8 @@ flowchart LR
         G["LangGraph answer graph"]
         LLM["Qwen3.5-2B<br/>llama-server"]
         EMB["BGE-M3<br/>llama-server"]
-        NLI["mDeBERTa NLI<br/>ONNX Runtime"]
         G --- LLM
         G --- EMB
-        G --- NLI
     end
 
     subgraph SW["③ Software"]
@@ -187,8 +186,8 @@ The answer graph is a fixed [LangGraph](https://langchain-ai.github.io/langgraph
 
 ```mermaid
 flowchart TD
-    Q([Question]) --> U["understand_question<br/>as-of date by rules · tax type"]
-    U -->|greeting| ST["reply_small_talk"]
+    Q([Question]) --> U["understand_question<br/>as-of date by rules · routing call: kind + rewritten query"]
+    U -->|"greeting · about the app · off-topic"| ST["reply_small_talk<br/>fixed reply per kind"]
     U -->|"'X là gì?'"| DEF["look_up_definition<br/>'Giải thích từ ngữ' articles"]
     U -->|other| SP["split_question<br/>long question → 2–5 sub-queries"]
     DEF -->|not found| SA
@@ -198,8 +197,7 @@ flowchart TD
     DL --> WA["write_answer<br/>Qwen3.5-2B · cites block codes · JSON schema · streamed"]
     DEF -->|found| CC
     WA --> CC["check_citations<br/>code → verbatim text · numbers & dates · copied sources · OCR · quarantine"]
-    CC --> CS["check_claim_support<br/>NLI entailment per sentence"]
-    CS --> SV["save_answer<br/>answer · model calls · usage"]
+    CC --> SV["save_answer<br/>answer · model calls · usage"]
     ST --> SV
     SV --> A([Verified answer])
 ```
@@ -220,13 +218,12 @@ Administrators can open every answer's steps: time per step and the state each s
 
 | Role | Model | Runtime | Licence |
 |---|---|---|---|
-| Answer generation, question splitting | Qwen3.5-2B, Q4_K_M | llama.cpp `llama-server`, CPU | Apache-2.0 |
+| Routing, answer generation, question splitting | Qwen3.5-2B, Q4_K_M | llama.cpp `llama-server`, CPU | Apache-2.0 |
 | Embeddings | BGE-M3, f16 GGUF (converted locally from the BAAI weights) | second `llama-server`, CPU | MIT |
-| Entailment guardrail | mDeBERTa-v3-base-xnli-multilingual-nli-2mil7, ONNX float32 | ONNX Runtime, CPU | MIT |
 
 ### Guardrails
 
-Each check writes `{layer, name, passed, action, detail}`. Layer 1 is behaviour by question intent, layer 2 is meaning, layer 3 is edge cases.
+Each check writes `{layer, name, passed, action, detail}`. Layer 1 is behaviour by question intent, layer 3 is edge cases.
 
 | | Layer | Check | On failure |
 |---|---|---|---|
@@ -235,15 +232,15 @@ Each check writes `{layer, name, passed, action, detail}`. Layer 1 is behaviour 
 | b2 | 3 | Every `[n]` mark points to a shown citation; marks are renumbered in display order | Mark removed |
 | b3 | 1 | The first sentence answers directly for the intent (a fine, a date, a number, Yes / No) | Measured |
 | b4 | 1 | When code computed which clause a number falls in ("75 days → 61–90 days"), that clause is cited | Measured |
-| b5 | 3 | Block codes written into the text ("under 1.4.a") | Turned into `[n]` marks |
-| b6 | 1 | The answer starts by copying a source line ("Decree 252/2026/NĐ-CP — 3. …", "[1], …") | Copied part removed, the mark moved to the end of the sentence |
+| b5 | 3 | Dotted block codes written into the text ("under 1.4.a"); plain "khoản 2" is left alone, as it is usually the law's own cross-reference | Turned into `[n]` marks |
+| b6 | 1 | The answer starts by copying a source line ("Decree 252/2026/NĐ-CP — 3. …") | Measured; the text is not edited |
 | c | 3 | Every number in the answer is in a verified quote, compared by value ("8 triệu" = "8.000.000 đồng"), except numbers from the question, the as-of date and citation labels; full dates and weekdays against quotes and the computed calendar | Number flagged |
 | c2 | 3 | A weekday written next to a full date is wrong | Fixed by code |
 | c3 | 3 | Stray characters from another script (Chinese, Cyrillic…) or a literal `[n]` placeholder | Removed, logged |
-| d | — | No passage retrieved → no model call | "No legal basis found" |
+| d | — | No passage retrieved, the model reports no basis, or no quote verifies | A fixed "no matching provision found" reply with a hint to ask more precisely; the model's guess and the quotes are not shown |
 | e | 3 | OCR text is never quoted | Document number + link only |
 | f | 3 | Quarantined documents are never quoted | Document number + link only |
-| g | 2 | Each sentence is entailed by the clause its `[n]` mark cites (AlignScore-style, NLI) | Scored and logged; warnings stay hidden until the threshold is calibrated |
+| h | — | The message is not a tax question (routing: greeting, about the assistant, off-topic) | Fixed reply per kind; a routing failure falls back to treating it as a tax question. A rewritten query that adds a number not in the message is discarded |
 
 ### Evaluation
 
@@ -270,7 +267,6 @@ The **full pipeline** is measured on the same 22 questions with the real model a
 
 Other measurements:
 - **Cross-references**: 98% of in-document references resolve to the target article.
-- **NLI on ONNX float32**: scores identical to PyTorch on 51 real pairs. int8 quantisation was rejected because it flips pass/fail on 17–35 of the 51 pairs.
 - **Speed on CPU (4 threads)**: Qwen3.5-2B reads the context at about 130 tokens/s and writes at 16–18 tokens/s with llama.cpp. Reading the context is most of the time, so the context is kept to about 6,500 characters of law, shared between articles so that short ones take only what they need. OpenVINO GenAI (int4) was 2.6–3× slower on the same requests, its MTP speculative decoding only works with greedy decoding (the small model then loops and breaks the JSON), and ONNX Runtime GenAI does not support Qwen3.5 yet.
 - **CPU runs are not repeatable token for token**: the same code gives different wording between runs, so runs are compared by these metrics, not by text.
 
@@ -288,7 +284,7 @@ flowchart LR
         direction LR
         TS["tailscale serve<br/>HTTPS (on Windows)"]
         subgraph Docker["Docker Compose"]
-            W["web · FastAPI + uvicorn<br/>NLI in-process (ONNX Runtime)<br/>127.0.0.1:8000"]
+            W["web · FastAPI + uvicorn<br/>127.0.0.1:8000"]
             L1["llm · llama-server<br/>Qwen3.5-2B"]
             L2["embed · llama-server<br/>BGE-M3"]
             PG[("db · PostgreSQL 18<br/>+ pgvector")]
@@ -335,7 +331,7 @@ Versions are the ones installed and running.
 | Answer orchestration | LangGraph 1.2.16 with `langgraph-checkpoint-postgres` 3.2.0 (pinned exactly, since checkpoints are stored serialised) |
 | Data orchestration | Dagster 1.13 |
 | Database | PostgreSQL 18.3, pgvector 0.8.7, `unaccent`; psycopg 3.3 |
-| Model serving | llama.cpp `llama-server` (Docker images below; a CUDA build on the development laptop); ONNX Runtime 1.31 + `tokenizers` 0.23 (CPU) |
+| Model serving | llama.cpp `llama-server` (Docker images below; a CUDA build on the development laptop) |
 | HTTP client | httpx 0.28 (model servers) |
 | Document conversion | Apache Tika 4.1 on Java 21, outside Python |
 | Accounts | argon2-cffi 25.1, standard-library `smtplib` (Gmail SMTP), Tailscale `serve` for HTTPS |
@@ -357,7 +353,7 @@ One command starts the database, both model servers and the web app on any machi
 
 | Item | From | Size |
 |---|---|---|
-| `MODELS_DIR` with `qwen3.5-2b/Qwen3.5-2B-Q4_K_M.gguf`, `bge-m3/bge-m3-f16.gguf`, `nli-onnx/mdeberta-fp32/` | copy from the running machine (check SHA-256 after copying) | ~3.5 GB |
+| `MODELS_DIR` with `qwen3.5-2b/Qwen3.5-2B-Q4_K_M.gguf`, `bge-m3/bge-m3-f16.gguf` | copy from the running machine (check SHA-256 after copying) | ~2.4 GB |
 | `data/raw`, `data/converted` (original documents) | copy; needed when the pipeline re-parses | ~1.1 GB |
 | Database (documents, vectors, accounts, history) | `pg_dump` / `pg_restore`, below | ~120 MB dump |
 | `TIKA_DIR`: unzipped `tika-app-4.1.0.zip` (jar + `lib/` + `plugins/`) | copy; only for the pipeline | ~60 MB |
@@ -409,8 +405,6 @@ cp .env.example .env                     # set PGUSER / PGPASSWORD, model paths,
 psql -U postgres -h 127.0.0.1 -f app/db/create_app_user.sql   # once, as superuser (run psql in cmd, not Git Bash)
 python -m app.db.setup_database          # create schema, apply migrations
 python -m app.db.check_database          # prints PASS
-
-bash scripts/convert_nli_to_onnx.sh      # once: export the NLI guardrail model to ONNX
 ```
 
 ### Load data
@@ -533,19 +527,19 @@ app/
     answer_graph.py               LangGraph wiring, state, saving the official record
     read_legal_expressions.py     the only place with patterns for dates, numbers, ranges, references
     load_articles.py              shared SQL: validity filters, labels; article text, clause spans
-    frame_question.py             as-of date (rules), tax type, question kind; multi-part → sub-queries
+    frame_question.py             as-of date (rules), routing call (message kind, rewritten query); multi-part → sub-queries
     answer_policies.py            question intent (rules) → first-sentence hint and check
-    answer_simple_questions.py    greetings, definition look-up
+    answer_simple_questions.py    fixed replies (greeting, about the app, off-topic, no basis), definition look-up
     search_articles.py            hybrid search, RRF
     add_referenced_articles.py    in-document cross-references, ceasing clauses
     compute_facts.py              facts computed by code: which clause a number falls in, holiday rule, deadline calendar
     write_answer.py               context of coded blocks, generation with JSON schema, streaming
     check_answer.py               deterministic guardrails (a–f, b2–b6, c2–c3)
-    check_claim_support.py        guardrail g (NLI, ONNX Runtime)
     present_answer.py             the only place that shapes an answer for display (saved text, browser data)
     call_local_model.py           the only place that calls a model
     measure_search.py             retrieval evaluation
     measure_answers.py            full-pipeline evaluation, no database writes
+    measure_routes.py             routing evaluation (message kind, rewritten query)
   web/                          FastAPI app, templates, static assets
     server.py                     routes; login + CSRF middleware; security headers
     authenticate_users.py         passwords (Argon2id), sessions, login lockout
@@ -554,7 +548,7 @@ app/
     manage_users.py               account administration from the command line
     read_library.py               Library pages, validity labels, per-owner history
     read_performance.py           Performance page
-scripts/                        run model servers, web app, pipeline; ONNX export
+scripts/                        run model servers, web app, pipeline
 docker/initdb/                  creates the app user and extensions when the db volume is new
 Dockerfile                      images: web, pipeline (+ Java 21)
 docker-compose.yml              db, llm, embed, web (CPU); pipeline on demand
@@ -569,13 +563,13 @@ docs/                           design documents (Vietnamese)
 - [x] Data pipeline: 3,096 documents, quality layers, weekly schedule
 - [x] Point-in-time validity: consolidated versions, replaced and repealed laws, ceased charges, year-only documents
 - [x] Hybrid retrieval with BGE-M3, cross-reference expansion, multi-part questions
-- [x] Answer generation with verified citations, number and date check, deadline calendar, NLI guardrail
+- [x] Answer generation with verified citations, number and date check, deadline calendar
 - [x] Web app: Ask, Library, Performance; streaming; light and dark themes; phones
 - [x] Accounts with email codes, per-person history, ratings with notes; access through Tailscale
 - [x] Citations by block code with text inserted by code; guardrails in layers; full-pipeline evaluation
 - [x] Home server with no GPU: Docker in WSL2, nightly backups, weekly data update with email on failure
 - [ ] Retrieval that is robust to rephrasing (the "2/11/2026" case above), measured on more of the user's real questions
-- [ ] Evaluation set built from the user's rated questions; calibrate the NLI threshold
+- [ ] Evaluation set built from the user's rated questions
 - [ ] Lunar holidays and substitute days off in the deadline calendar
 - [ ] Reviewed procedures (checklists) for common case types, such as "expenses missing invoices"
 - [ ] Recent guidance letters (công văn)
