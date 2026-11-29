@@ -26,9 +26,32 @@ docker compose logs -f web                                     # log
 docker compose exec -T db pg_dump -U taxassistant -Fc taxassistant > sao-luu.dump
 ```
 
+**Chuyển database sang máy mới** (khôi phục trước khi web chạy — web tự tạo bảng khi khởi động):
+
+```bash
+pg_dump -Fc -h 127.0.0.1 -U taxassistant -f taxassistant.dump taxassistant      # máy cũ
+docker compose up -d --wait db                                                   # máy mới
+docker compose cp taxassistant.dump db:/tmp/taxassistant.dump
+docker compose exec db pg_restore -U taxassistant -d taxassistant --no-owner --no-comments /tmp/taxassistant.dump
+docker compose run --rm web python -m app.db.setup_database                     # migration mới hơn bản dump
+docker compose up -d
+```
+
+Git Bash: thêm `MSYS_NO_PATHCONV=1` trước các dòng `docker compose exec` (không thì `/tmp/...` bị đổi thành đường dẫn Windows). Ngoài database, máy mới cần `MODELS_DIR` (kiểm SHA-256 sau khi chép), `data/raw` + `data/converted` (khi pipeline đọc lại bản gốc), `TIKA_DIR` (chỉ pipeline), `.env` viết tại máy với bí mật mới. Thư mục `data/` do Docker tạo thuộc `root` → trả cho uid 1000 trước khi giải nén.
+
 Lịch trên máy chủ (cron): sao lưu database hằng đêm, cập nhật dữ liệu hằng tuần lúc không ai hỏi. Cập nhật lỗi → email cho tài khoản quản trị và hiện ở trang Hiệu năng (`../pipeline-du-lieu.md`, Báo khi cập nhật lỗi).
 
 ## Chạy không qua Docker (máy viết code)
+
+Cần Python 3.12, PostgreSQL 18 + pgvector (bản cài Windows không kèm pgvector — build bằng Visual Studio Build Tools, `nmake /F Makefile.win`), `llama-server` với hai file GGUF; Java 21 + Tika 4.1 chỉ cho pipeline.
+
+```bash
+python -m venv .venv && source .venv/Scripts/activate      # Linux / macOS: .venv/bin/activate
+pip install -e ".[answer,ingest,pipeline]"
+cp .env.example .env
+psql -U postgres -h 127.0.0.1 -f app/db/create_app_user.sql   # một lần, quyền superuser (chạy psql trong cmd)
+python -m app.db.setup_database && python -m app.db.check_database
+```
 
 | Script | Việc |
 |---|---|
