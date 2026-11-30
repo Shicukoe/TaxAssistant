@@ -28,7 +28,7 @@ Không dùng thuvienphapluat.vn, luatvietnam.vn (điều khoản cấm thu thậ
 | `discover_from_other_sources.py` | RSS congbao + docid mới của vanban.chinhphu.vn → văn bản thuế mới |
 | `read_attachments.py` | Apache Tika đọc `.doc`, RTF, PDF → XHTML → dòng chữ; sửa mã TCVN3 còn sót. Chữ từ PDF là OCR |
 | `split_articles.py` | Chữ → Điều / khoản / điểm kèm vị trí ký tự; văn bản không có Điều → mục / đoạn |
-| `save_to_database.py` | Bản gốc trên đĩa → database; chỉ nạp lại văn bản đổi (dấu vân tay bản gốc + phiên bản bộ tách) |
+| `save_to_database.py` | Bản gốc trên đĩa → database; chỉ nạp lại văn bản đổi (dấu vân tay bản gốc + phiên bản bộ tách); gộp bản cổng đăng trùng (Mô hình văn bản) |
 | `check_document_quality.py` | Kiểm bất biến từng văn bản; cách ly; hàng đợi xem tay |
 | `check_golden_cases.py` | Bộ ca lỗi cố định trên văn bản thật |
 | `link_consolidated_documents.py` | Văn bản hợp nhất → văn bản gốc (`hop_nhat`, `sua_doi`); kiểm JSON có đúng văn bản không |
@@ -43,6 +43,10 @@ Không dùng thuvienphapluat.vn, luatvietnam.vn (điều khoản cấm thu thậ
 - Văn bản không có Điều: mỗi mục La Mã là một đoạn (phần chữ "A.", "Phần B" ghi vào số mục: `B.II`); không có thì mục số "1."; không có cả hai thì cắt theo độ dài (≤ 6.000 ký tự, cấp `doan`). Đề mục chỉ được nhận khi đúng thứ tự.
 - **Mọi chữ từ PDF là OCR:** chỉ để tìm, không bao giờ trích (quy tắc bất biến số 2).
 - **Hiệu lực trên nguồn không đáng tin ở văn bản cũ** → nhãn "cần kiểm hiệu lực" (`load_articles.NEEDS_VALIDITY_CHECK_SQL`).
+- **Một văn bản, một dòng — kể cả khi cổng đăng nó nhiều lần.** Cổng Bộ Tư pháp có văn bản đăng hai, ba lần dưới ID khác nhau (249 nhóm, phần lớn văn bản trước 2005), mỗi bản ghi chữ và hiệu lực riêng. `save_to_database` coi là cùng một văn bản khi trùng **số hiệu đã chuẩn hoá + ngày ban hành + loại + cơ quan ban hành**, và nạp một dòng:
+  - **chữ** từ bản có chữ tốt nhất (HTML của cổng, rồi file đính kèm), ngang nhau thì bản đăng sau;
+  - **hiệu lực** từ bản ghi hết hiệu lực nếu có (ưu tiên bản có ngày hết hiệu lực) — cổng thường chỉ cập nhật một bản: 30 nhóm có bản đăng sau ghi "còn hiệu lực" trong khi bản trước ghi "hết hiệu lực từ 01/09/2003";
+  - dấu vân tay tính trên mọi bản của nhóm → bản nào trên cổng đổi thì văn bản được nạp lại. Bản không được chọn có dòng cũ trong database thì bị xoá.
 
 ## Bốn lớp giữ dữ liệu sạch
 

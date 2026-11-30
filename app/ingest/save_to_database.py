@@ -10,13 +10,21 @@ Văn bản không có Điều được cắt theo mục hoặc theo độ dài (
 JSON rỗng → chữ lấy từ file đính kèm (read_attachments): Word/RTF là 'native', PDF là 'ocr'.
 Văn bản chưa có chữ (PDF scan, file chưa chuyển) vẫn có dòng trong documents với
 text_origin='none' — biết là nó tồn tại, chỉ chưa tìm/trích được.
+Cổng đăng một văn bản nhiều lần dưới ID khác nhau → gộp thành một dòng (find_reposted_copies;
+docs/thanh-phan/du-lieu-luat.md, Mô hình văn bản).
+
+Bài tự kiểm (không cần database): python -m app.ingest.save_to_database --check
 """
 
 import hashlib
 import json
 import logging
+import re
+import sys
 import uuid
+from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
 
 import psycopg
 
@@ -25,10 +33,92 @@ from app.db.setup_database import apply_migrations
 from app.ingest import download_moj_documents as moj
 from app.ingest import read_attachments
 from app.ingest.check_document_quality import CheckResult, check_document
+from app.ingest.link_consolidated_documents import normalize_number
 from app.ingest.split_articles import PARSER_VERSION, Article, TextLine, html_to_text_lines, split_into_articles
 from app.ingest.stage_report import StageReport
 
 log = logging.getLogger(__name__)
+
+# Bản trùng nào ghi hết hiệu lực thì tin bản đó: cổng thường chỉ cập nhật một bản (30 nhóm có bản đăng sau ghi
+# "còn hiệu lực" trong khi bản trước ghi "hết hiệu lực từ 01/09/2003"). Mã khác (CHL, trống) xếp 0.
+EXPIRY_RANK = {"HHL": 3, "TNHL": 2, "HHL1P": 1}
+
+
+@dataclass
+class PostedCopy:
+    """Một lần cổng đăng văn bản — đủ để chọn bản lấy chữ và bản lấy hiệu lực."""
+    path: Path
+    id: str
+    text_quality: int  # 3 HTML của cổng, 2 file Word, 1 PDF, 0 không có chữ
+    status: dict | None
+    eff_from: str | None
+    eff_to: str | None
+
+    @property
+    def posting_order(self) -> tuple[int, int]:
+        """ID số là văn bản cũ của cổng (số lớn đăng sau); UUID v1 mang thời điểm tạo — luôn sau ID số."""
+        if self.id.isdigit():
+            return (0, int(self.id))
+        try:
+            return (1, uuid.UUID(self.id).time)
+        except ValueError:
+            return (1, 0)
+
+
+@dataclass
+class RepostedDocument:
+    text_copy: PostedCopy  # bản được nạp: chữ, số hiệu, link
+    validity_copy: PostedCopy  # bản cho hiệu lực
+    copies: list[PostedCopy]  # mọi bản, kể cả hai bản trên — băm cả nhóm
+
+
+def same_document_key(doc: dict) -> tuple | None:
+    """Số hiệu chuẩn hoá + ngày ban hành + loại + cơ quan. "Không số" hay thiếu ngày → None: không đủ để coi là một."""
+    number = normalize_number(doc.get("docNum") or "")
+    if not re.search(r"\d", number) or not doc.get("issueDate"):
+        return None
+    return number, doc["issueDate"][:10], (doc.get("docType") or {}).get("name"), doc.get("agencyName")
+
+
+def text_quality(doc: dict) -> int:
+    if moj.has_text_content(doc):
+        return 3
+    attachment = read_attachments.find_attachment(doc)
+    return 0 if attachment is None else 2 if attachment.text_origin == "native" else 1
+
+
+def choose_copies(copies: list[PostedCopy]) -> RepostedDocument:
+    """Chữ tốt nhất (ngang nhau thì bản đăng sau); hiệu lực: bản ghi hết hiệu lực, có ngày hết hiệu lực, đăng sau."""
+    text_copy = max(copies, key=lambda c: (c.text_quality, c.posting_order))
+    validity_copy = max(copies, key=lambda c: (EXPIRY_RANK.get((c.status or {}).get("code"), 0),
+                                               c.eff_to is not None, c.posting_order))
+    return RepostedDocument(text_copy, validity_copy, copies)
+
+
+def find_reposted_copies(paths: list[Path]) -> dict[str, RepostedDocument]:
+    """ID của mọi bản trong một nhóm đăng trùng → cách gộp nhóm đó. Văn bản chỉ đăng một lần không có trong kết quả."""
+    groups: dict[tuple, list[PostedCopy]] = {}
+    for path in paths:
+        try:
+            doc = json.loads(path.read_bytes())["data"]
+        except (OSError, ValueError, KeyError):
+            continue  # vòng nạp chính sẽ ghi lỗi của file này
+        if not moj.is_tax_document(doc) or (key := same_document_key(doc)) is None:
+            continue
+        groups.setdefault(key, []).append(PostedCopy(path, doc["id"], text_quality(doc), doc.get("effStatus"),
+                                                     doc.get("effFrom"), doc.get("effTo")))
+    plan = {}
+    for copies in groups.values():
+        if len(copies) > 1:
+            merged = choose_copies(copies)
+            plan.update({c.id: merged for c in copies})
+    return plan
+
+
+def with_validity_of(doc: dict, validity_copy: PostedCopy) -> dict:
+    """Văn bản của bản lấy chữ, mang hiệu lực của bản lấy hiệu lực."""
+    return {**doc, "effStatus": validity_copy.status, "effTo": validity_copy.eff_to,
+            "effFrom": doc.get("effFrom") or validity_copy.eff_from}
 
 
 def _to_date(value: str | None) -> date | None:
@@ -158,15 +248,25 @@ def save_documents_to_database() -> StageReport:
             "select source_uuid, coalesce(raw_sha256, '') || '|' || coalesce(parser_version, '') "
             "from documents where source = 'moj_gateway'"
         ).fetchall())
-        for path in sorted(moj.MOJ_RAW_DIR.glob("*.json")):
+        paths = sorted(moj.MOJ_RAW_DIR.glob("*.json"))
+        reposted = find_reposted_copies(paths)
+        for path in paths:
             try:
                 body = path.read_bytes()
                 doc = json.loads(body)["data"]
                 if not moj.is_tax_document(doc):
                     continue
+                merged = reposted.get(doc["id"])
+                if merged and merged.text_copy.id != doc["id"]:
+                    report.count("ban_dang_trung_da_gop")
+                    continue
                 # Băm cả file đính kèm: file mới tải hoặc mới chuyển .docx xong thì văn bản được nạp lại.
                 attachment = None if moj.has_text_content(doc) else read_attachments.find_attachment(doc)
-                raw_sha256 = hashlib.sha256(body + (attachment.source.read_bytes() if attachment else b"")).hexdigest()
+                fingerprint = body + (attachment.source.read_bytes() if attachment else b"")
+                if merged:  # bản nào của nhóm trên cổng đổi (chữ hay hiệu lực) thì nạp lại
+                    fingerprint += b"".join(c.path.read_bytes() for c in merged.copies if c.id != doc["id"])
+                    doc = with_validity_of(doc, merged.validity_copy)
+                raw_sha256 = hashlib.sha256(fingerprint).hexdigest()
                 if loaded.get(doc["id"]) == f"{raw_sha256}|{PARSER_VERSION}":
                     report.count("khong_doi")
                     continue
@@ -186,8 +286,35 @@ def save_documents_to_database() -> StageReport:
             done = sum(report.counts[k] for k in ("khong_doi", "nap_lai", "nap_moi")) + report.failure_count
             if done and done % 500 == 0:
                 log.info("%d văn bản — %s", done, report.summary())
+        merged_away = [i for i, m in reposted.items() if m.text_copy.id != i and i in loaded]
+        if merged_away:  # bản đã gộp mà còn dòng cũ (nạp trước khi có bước gộp) → xoá; đoạn, khoản xoá theo
+            conn.execute("delete from documents where source = 'moj_gateway' and source_uuid = any(%s)", (merged_away,))
+            report.count("xoa_dong_ban_trung", len(merged_away))
     log.info(report.summary())
     return report
+
+
+def self_check() -> None:
+    def copy(id_, quality, code=None, eff_to=None):
+        return PostedCopy(Path(f"{id_}.json"), id_, quality, {"code": code} if code else None, None, eff_to)
+
+    old, new = copy("10052", 3, "HHL", "2003-09-01"), copy("107811", 0, "CHL")
+    merged = choose_copies([new, old])
+    assert merged.text_copy is old, "bản đăng sau không có chữ → lấy chữ của bản trước"
+    assert merged.validity_copy is old, "bản ghi hết hiệu lực kèm ngày thắng bản ghi còn hiệu lực"
+    a, b = copy("110934", 3, "CHL"), copy("f4609710-b181-11f1-b5b6-278a44e1dbf1", 3, "HHL")
+    merged = choose_copies([a, b])
+    assert merged.text_copy is b and merged.validity_copy is b, "chữ ngang nhau → bản đăng sau (UUID sau ID số)"
+    assert copy("8420", 0).posting_order < copy("107344", 0).posting_order
+    doc = with_validity_of({"id": "x", "effStatus": {"code": "CHL"}, "effFrom": "1994-01-01", "effTo": None},
+                           copy("y", 0, "HHL", "2003-09-01"))
+    assert doc["effStatus"] == {"code": "HHL"} and doc["effTo"] == "2003-09-01" and doc["effFrom"] == "1994-01-01"
+    base = {"issueDate": "1994-11-21T00:00:00", "docType": {"name": "Thông tư"}, "agencyName": "Bộ Tài chính"}
+    assert same_document_key({**base, "docNum": "99/TC-TCT"}) == same_document_key({**base, "docNum": "99-TC/TCT"})
+    assert same_document_key({**base, "docNum": "Không số"}) is None, "không có số → không gộp"
+    other_agency = same_document_key({**base, "docNum": "99/TC-TCT", "agencyName": "Bộ Thương mại"})
+    assert other_agency != same_document_key({**base, "docNum": "99/TC-TCT"}), "khác cơ quan → khác văn bản"
+    print("PASS")
 
 
 def main() -> None:
@@ -196,4 +323,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    self_check() if "--check" in sys.argv else main()
