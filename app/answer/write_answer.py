@@ -1,7 +1,9 @@
 """Tầng viết: model viết câu trả lời theo JSON schema, chỉ từ gói ngữ cảnh (docs/thanh-phan/luong-tra-loi.md, Viết).
 Hợp đồng: ContextPackage (pack_context) → Draft. Prompt của tầng viết chỉ nằm ở đây.
 
-Model **chỉ ghi mã khối** làm căn cứ — code chèn nguyên văn của khối (check_answer). Model chép lại chữ luật thì hay
+Model **chỉ ghi mã khối** làm căn cứ — trong can_cu và trong ngoặc vuông ở cuối câu ("… 15 triệu đồng [1.4.a].");
+code đổi mã trong câu thành dấu [n] theo thứ tự của can_cu (codes_to_marks) và chèn nguyên văn của khối (check_answer).
+Bắt model tự đếm thứ tự thì nó vẫn ghi mã (đo 27/12/2026, Gemma 4: 15–17/22 câu). Model chép lại chữ luật thì hay
 chép kèm dòng nguồn, nối khoản bằng "…", sai số chú thích → trích dẫn bị bỏ; ghi mã thì không có lỗi đó.
 
 Không có Điều nào → không gọi model, trả "không có căn cứ" (guardrail d, docs/danh-gia.md). Câu trả lời chạy ra từng
@@ -28,33 +30,39 @@ ANSWER_CHARS = 300  # tra_loi: một câu
 EXPLANATION_CHARS = 350  # 1–2 câu (văn phong tra nhanh)
 PART_CHARS = 600  # mỗi ý của câu nhiều ý
 SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
-# Câu trả lời mẫu trong prompt — ngữ cảnh không có câu trả lời thì model nhỏ chép nguyên câu này (check_answer, b7)
-STYLE_EXAMPLE_ANSWER = "Bị phạt từ 8 đến 15 triệu đồng."
+# Persona tả người đọc; mỗi quy tắc kèm lý do. Không đặt câu trả lời ví dụ ở đây: ngữ cảnh thiếu câu trả lời thì model dễ
+# chép nguyên ví dụ (đo 29/11/2026)
 SYSTEM_PROMPT = (
-    "Bạn là trợ lý tra cứu pháp luật thuế Việt Nam cho một kế toán đang cần tra nhanh trong lúc làm việc. Chỉ dùng các "
-    "khối luật bên dưới; không dùng hiểu biết riêng. Mỗi đoạn <doan> là một Điều luật: thuộc tính van_ban, dieu cho "
-    "biết văn bản và Điều (ghi_chu, hieu_luc nếu có); các khối <khoan ma=\"…\"> là chữ của luật.\n"
+    "Viết câu trả lời cho một kế toán đang tra nhanh quy định thuế Việt Nam để trả lời khách. Người đọc cần kết luận "
+    "trước, rồi căn cứ để tự kiểm; đã biết nghiệp vụ nên không cần giảng kiến thức nền. Câu trả lời có thể được chép "
+    "gửi khách: giọng trung tính như ghi chú nghiệp vụ, câu ngắn, không xưng hô. Chưa đủ căn cứ thì nói rõ, không đoán "
+    "— một con số sai gây thiệt hại thật.\n"
+    "Đầu vào: mỗi <doan> là một Điều luật (van_ban, dieu; ghi_chu, hieu_luc nếu có); mỗi <khoan ma=\"…\"> là một khối "
+    "chữ luật; <du_kien> là kết quả chương trình đã tính.\n"
     "Viết theo thứ tự:\n"
     "- can_cu: các khối dùng để trả lời, mỗi khối ghi ma = đúng mã trong ma=\"…\" và y = vài từ nói khối đó quy định "
-    "gì (như \"chậm 61–90 ngày: phạt 8–15 triệu\"). Chỉ chọn khối áp dụng đúng đối tượng và đúng trường hợp của câu "
-    "hỏi. Khối đầu tiên là khối trả lời trực tiếp.\n"
+    "gì. Khối đầu tiên là khối trả lời trực tiếp. Chỉ chọn khối đúng đối tượng và đúng trường hợp của câu hỏi, vì mức "
+    "của trường hợp khác là câu trả lời sai.\n"
     "- tra_loi: MỘT câu trả lời thẳng câu hỏi. {intent_hint}\n"
-    "- giai_thich: 1–2 câu ngắn nói vì sao. Câu nào có con số, thời hạn hay quy định thì ghi [n] ở cuối câu, n là "
-    "thứ tự của khối trong can_cu (bắt đầu từ 1). Nhiều trường hợp thì viết nếu–thì, trường hợp khớp câu hỏi trước.\n"
-    "- co_can_cu = true khi có khối trả lời được câu hỏi.\n"
+    "- giai_thich: 1–2 câu ngắn nói vì sao. Câu nào có con số, thời hạn hay quy định thì kết thúc bằng mã của khối làm "
+    "căn cứ trong ngoặc vuông, đúng mã trong ma=\"…\" — người đọc bấm vào đó để mở đúng khoản.\n"
+    "- tung_y (câu hỏi nhiều ý, thay cho tra_loi và giai_thich): lần lượt từng ý đã liệt kê, mỗi ý một hai câu, cũng "
+    "kết thúc bằng mã khối trong ngoặc vuông.\n"
+    "- co_can_cu: true khi có khối trả lời được câu hỏi. Không có thì false, can_cu rỗng, câu trả lời nói chưa tìm thấy "
+    "căn cứ.\n"
     "Quy tắc:\n"
-    "- tra_loi và giai_thich viết bằng lời của bạn, như kế toán trả lời đồng nghiệp: câu ngắn, tự nhiên. Không chép "
-    "nguyên câu luật; không chép van_ban, dieu hay mã khối vào câu — nguồn đã có trong can_cu, trong câu chỉ dùng dấu "
-    "[n]. Không mở đầu bằng \"Theo\" hay \"Căn cứ\". Viết số dễ đọc: \"8 đến 15 triệu đồng\", \"thứ Hai, 02/11/2026\".\n"
-    f"- Ví dụ cách viết (không phải dữ kiện, không dùng con số của ví dụ): hỏi \"Nộp tờ khai chậm 75 ngày phạt bao "
-    f"nhiêu?\" → tra_loi \"{STYLE_EXAMPLE_ANSWER}\", giai_thich \"Mức này áp dụng khi nộp chậm từ 61 đến 90 ngày [1].\"\n"
-    "- Có <du_kien> thì dùng nguyên dữ kiện đó, không tự so khoảng, không tự tính lại ngày.\n"
+    "- Chỉ dùng các khối đã cho: câu trả lời được đối chiếu với văn bản gốc, còn điều nhớ từ nơi khác có thể đã hết "
+    "hiệu lực.\n"
+    "- Diễn đạt bằng lời thường, không chép nguyên câu luật; không ghi tên văn bản, số Điều trong câu, "
+    "không mở đầu bằng \"Theo\" hay \"Căn cứ\": nguồn đã hiện ngay dưới câu trả lời. Số tiền viết theo triệu, tỷ đồng.\n"
+    "- Dữ kiện trong <du_kien> dùng nguyên, không so khoảng hay tính ngày lại.\n"
+    "- Câu hỏi thiếu dữ kiện thì viết nếu–thì cho từng trường hợp, trường hợp khớp câu hỏi trước: người đọc tự chọn "
+    "trường hợp của khách.\n"
+    "- Khối luật xét ngưỡng theo năm nào (năm nay, năm trước liền kề) hay loại trừ ai thì phải nêu ra: kết luận thường "
+    "đổi theo điều đó.\n"
+    "- Vi phạm, xử phạt: viết nếu–thì, không kết luận ai đã vi phạm, vì chưa thấy hồ sơ.\n"
     "- Đoạn ghi ĐÃ HẾT HIỆU LỰC: chỉ dùng khi không có đoạn nào khác, và nói rõ văn bản đó đã hết hiệu lực.\n"
-    "- Khối chỉ dẫn sang văn bản không có trong các đoạn: nói rõ cần xem văn bản đó.\n"
-    "- Không có căn cứ trong các khối thì co_can_cu = false, can_cu rỗng, tra_loi nói chưa tìm thấy căn cứ.\n"
-    "- Câu hỏi về vi phạm, xử phạt: trình bày nếu–thì, không kết luận ai đã vi phạm.\n"
-    "- Câu hỏi gồm nhiều ý: tung_y trả lời lần lượt từng ý đã liệt kê, mỗi ý một hai câu có dấu [n]. Dữ kiện câu hỏi "
-    "chưa nêu thì chia trường hợp nếu–thì và nói rõ cần thêm dữ kiện gì."
+    "- Khối chỉ dẫn sang văn bản không có trong các đoạn: nói rõ cần xem văn bản đó."
 )
 
 
@@ -111,7 +119,7 @@ async def write_answer(package: ContextPackage, on_text: Callable[[str], None] =
 
     def show_progress(raw: str) -> None:
         nonlocal shown
-        text = live_conclusion(raw, parts)
+        text = live_conclusion(raw, parts, package.unit_table)
         if text != shown:
             shown = text
             on_text(text)
@@ -124,9 +132,47 @@ async def write_answer(package: ContextPackage, on_text: Callable[[str], None] =
         max_tokens=config.LLM_ANSWER_MAX_TOKENS * (2 if len(parts) > 1 else 1), step="write_answer",
         on_text=show_progress,
     )
-    content = drop_cut_sentences(content)
+    content = marks_in_draft(drop_cut_sentences(content), package.unit_table)
     content["ket_luan"] = conclusion_text(content, parts)  # các bước kiểm, bản lưu và giao diện đọc ket_luan
     return Draft(content, [{**usage, "step": "write_answer"}])
+
+
+BRACKETED = re.compile(r"\[\s*((?:[Kk]hối\s+)?\d+(?:\.\w+)*(?:\s*[,;]\s*(?:[Kk]hối\s+)?\d+(?:\.\w+)*)*)\s*\]")
+CODE = re.compile(r"\d+(?:\.\w+)*")
+
+
+def codes_to_marks(text: str, sources: list[str], table: dict) -> str:
+    """"… [1.4.a]." → "… [2].": mã khối trong ngoặc → thứ tự của khối trong `sources` (mã các căn cứ, theo thứ tự); mã có
+    trong bảng mã mà chưa là căn cứ thì thêm vào `sources`. Số trơn không phải mã của căn cứ nào thì hiểu là model đã tự
+    đếm thứ tự ("[2]" = căn cứ thứ hai). Mã không có thật → bỏ."""
+    def replace(match: re.Match) -> str:
+        positions = []
+        for code in CODE.findall(match[1]):
+            if code in sources:
+                positions.append(sources.index(code) + 1)
+            elif code.isdigit() and 1 <= int(code) <= len(sources):
+                positions.append(int(code))
+            elif code in table:
+                sources.append(code)
+                positions.append(len(sources))
+        return "".join(f"[{position}]" for position in dict.fromkeys(positions))
+    text = re.sub(r"(\[\d+\])(?:\s*\1)+", r"\1", BRACKETED.sub(replace, text))
+    return re.sub(r"[ \t]+(?=[.,;:](?:\s|$)|$)", "", text)
+
+
+def marks_in_draft(draft: dict, table: dict) -> dict:
+    """Bản nháp với dấu [n] thay mã khối ở mọi phần chữ; can_cu thêm khối được dẫn trong câu mà model chưa liệt kê."""
+    updated = dict(draft)
+    sources = [item["ma"] for item in draft.get("can_cu", [])]
+    listed = len(sources)
+    for key in ("tra_loi", "giai_thich"):
+        if updated.get(key):
+            updated[key] = codes_to_marks(updated[key], sources, table)
+    if updated.get("tung_y"):
+        updated["tung_y"] = [{**part, "tra_loi": codes_to_marks(part["tra_loi"], sources, table)}
+                             for part in updated["tung_y"]]
+    updated["can_cu"] = list(draft.get("can_cu", [])) + [{"ma": code} for code in sources[listed:]]
+    return updated
 
 
 def drop_cut_sentence(text: str, limit: int) -> str:
@@ -191,12 +237,17 @@ def partial_json_strings(raw: str, key: str) -> list[str]:
     return values
 
 
-def live_conclusion(raw: str, parts: list[str]) -> str:
-    """Câu trả lời đang viết từ JSON dở: tra_loi + giai_thich, hoặc các tra_loi của câu nhiều ý."""
+def live_conclusion(raw: str, parts: list[str], table: dict | None = None) -> str:
+    """Câu trả lời đang viết từ JSON dở: tra_loi + giai_thich, hoặc các tra_loi của câu nhiều ý; mã khối đã đổi thành
+    [n], ngoặc còn dở ở cuối chưa hiện."""
+    sources = partial_json_strings(raw, "ma")
+
+    def shown(text: str) -> str:
+        return codes_to_marks(re.sub(r"\s*\[[^\]]*$", "", text), sources, table or {})
     if len(parts) > 1:
-        answers = partial_json_strings(raw, "tra_loi")
+        answers = [shown(text) for text in partial_json_strings(raw, "tra_loi")]
         return join_parts(parts, answers) if answers else ""
-    pieces = [next(iter(partial_json_strings(raw, key)), "") for key in ("tra_loi", "giai_thich")]
+    pieces = [shown(next(iter(partial_json_strings(raw, key)), "")) for key in ("tra_loi", "giai_thich")]
     return "\n\n".join(piece for piece in pieces if piece)
 
 
@@ -204,7 +255,18 @@ def self_check() -> None:
     raw = '{"can_cu": [{"ma": "2.4.a", "y": "x"}], "tra_loi":"Phạt từ 8 \\"đồng\\"\\nđến 15'
     assert live_conclusion(raw, []) == 'Phạt từ 8 "đồng"\nđến 15', live_conclusion(raw, [])
     assert live_conclusion(raw + "\\", []) == 'Phạt từ 8 "đồng"\nđến 15', "escape dở ở cuối bị bỏ"
-    assert live_conclusion(raw + '", "giai_thich": "Vì [1]', []).endswith("15\n\nVì [1]")
+    assert live_conclusion(raw + '", "giai_thich": "Vì [2.4.a]', []).endswith("15\n\nVì [1]"), "mã khối → số thứ tự"
+    assert live_conclusion(raw + '", "giai_thich": "Vì chậm [2.4', []).endswith("Vì chậm"), "ngoặc còn dở chưa hiện"
+    table = {"1": [1, 0, 9], "1.4": [1, 9, 40], "1.4.a": [1, 40, 80], "2.1": [2, 0, 10]}
+    sources = ["1.4.a", "1.4"]
+    assert codes_to_marks("Phạt 8 triệu [1.4]. Chậm 61 ngày [1.4.a, 2.1].", sources, table) == \
+        "Phạt 8 triệu [2]. Chậm 61 ngày [1][3]." and sources == ["1.4.a", "1.4", "2.1"], "khối dẫn thêm vào căn cứ"
+    assert codes_to_marks("Hạn 30 ngày [2]. Khác [9.9].", ["1.4.a", "1.4"], table) == "Hạn 30 ngày [2]. Khác.", \
+        "model tự đếm thứ tự; mã không có thật thì bỏ"
+    assert codes_to_marks("Đúng [1].", ["2.1", "1"], table) == "Đúng [2].", "số trơn là mã của một căn cứ"
+    assert codes_to_marks("Phạt 1.500.000 đồng.", [], table) == "Phạt 1.500.000 đồng.", "chỉ đổi trong ngoặc vuông"
+    draft = marks_in_draft({"can_cu": [{"ma": "1.4", "y": "x"}], "tung_y": [{"tra_loi": "Có [2.1]."}]}, table)
+    assert draft["tung_y"][0]["tra_loi"] == "Có [2]." and [s["ma"] for s in draft["can_cu"]] == ["1.4", "2.1"], draft
     assert live_conclusion('{"can_cu": [{"ma": "1", "y": "Thu\\u1ebf', []) == "", "chữ trong y không hiện"
     raw = '{"can_cu": [], "tung_y": [{"tra_loi": "Được trừ."}, {"tra_loi": "Phạt 2'
     assert live_conclusion(raw, ["Chi phí", "Xử phạt"]) == "1. Chi phí: Được trừ.\n\n2. Xử phạt: Phạt 2"

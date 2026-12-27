@@ -47,8 +47,10 @@ from app.answer.read_legal_expressions import (
     COPIED_SOURCE_PIECES, NUMBER_PATTERN, REFERENCE_NUMBERS, REFERENCE_WORDS, SOURCE_OPENING, Quantity,
     find_quantities, find_ranges, readable_number,
 )
-from app.answer.write_answer import STYLE_EXAMPLE_ANSWER, conclusion_text
+from app.answer.write_answer import conclusion_text
 
+# Câu ví dụ của một prompt viết trước đây — b7 còn đo xem model có tự viết đúng câu này không
+OLD_EXAMPLE_ANSWER = "Bị phạt từ 8 đến 15 triệu đồng."
 MAX_QUOTE_CHARS = 1500  # khối rất dài (Điều không chia khoản): hiện phần đầu — vẫn là chữ gốc liền một mạch
 SOURCE_MARK = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 MENTION_PREFIX = r"(?:(?:theo|tại|ở)\s+)?(?:quy định tại\s+)?(?:khoản|điểm|khối|mã|đoạn|điều)\s+"
@@ -356,7 +358,7 @@ async def check_citations(draft: dict, package: ContextPackage) -> CheckedAnswer
     # (đo 29/11/2026: 5/22 câu có trích dẫn đạt mà model vẫn ghi false)
     # b7: chép câu ví dụ của prompt mà con số không có trong căn cứ → model không tìm thấy câu trả lời, không phải đáp án
     # (đo 29/11/2026: "bán nhà đất nộp thuế bao nhiêu" → "Bị phạt từ 8 đến 15 triệu đồng.")
-    copied_example = (" ".join((draft.get("tra_loi") or "").split()) == STYLE_EXAMPLE_ANSWER
+    copied_example = (" ".join((draft.get("tra_loi") or "").split()) == OLD_EXAMPLE_ANSWER
                       and bool(unverified_numbers))
     has_cause = bool(verified) and not copied_example
     if notes and has_cause:

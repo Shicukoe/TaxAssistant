@@ -18,28 +18,28 @@ from app.answer.frame_question import ABOUT_APP, OUT_OF_SCOPE, SMALL_TALK
 from app.answer.load_articles import AUTHORITY_WEIGHT_SQL, NEEDS_VALIDITY_CHECK_SQL, REPLACED_BY_SQL
 from app.answer.read_legal_expressions import NUMBER_PREFIX
 
+# Câu mẫu không xưng hô — cùng giọng với tầng viết (docs/thanh-phan/luong-tra-loi.md, Viết)
 SMALL_TALK_ANSWER = (
-    "Chào bạn! Mình là trợ lý tra cứu pháp luật thuế. Bạn hãy hỏi một câu về thuế, ví dụ "
-    "\"Nộp hồ sơ khai thuế chậm 61 ngày bị phạt bao nhiêu?\" hoặc \"Thuế là gì?\". "
-    "Mỗi câu trả lời đều trích nguyên văn Điều luật và ghi mốc thời gian áp dụng."
+    "Xin chào. Đây là trợ lý tra cứu pháp luật thuế. Cứ hỏi một câu về thuế, ví dụ \"Nộp hồ sơ khai thuế chậm 61 ngày bị "
+    "phạt bao nhiêu?\" hoặc \"Thuế là gì?\". Mỗi câu trả lời đều trích nguyên văn Điều luật và ghi mốc thời gian áp dụng."
 )
-# Tin nhắn không phải câu hỏi thuế (frame_question, định tuyến) — guardrail h, docs/danh-gia.md
+# Tin nhắn không phải câu hỏi thuế (frame_question, lời gọi phân tích) — guardrail h, docs/danh-gia.md
 FALLBACK_ANSWERS = {
     SMALL_TALK: SMALL_TALK_ANSWER,
     ABOUT_APP: (
-        "Cảm ơn bạn đã góp ý. Mỗi câu thường mất khoảng 15 giây: trợ lý tìm Điều luật, viết câu trả lời rồi kiểm từng "
-        "trích dẫn với văn bản gốc. Gặp lỗi thì bạn báo người quản trị nhé. Bạn cứ hỏi tiếp về thuế."
+        "Cảm ơn đã góp ý. Mỗi câu thường mất khoảng 15 giây: tìm Điều luật, viết câu trả lời rồi kiểm từng trích dẫn với "
+        "văn bản gốc. Nếu gặp lỗi, vui lòng báo người quản trị. Có thể hỏi tiếp về thuế ngay tại đây."
     ),
     OUT_OF_SCOPE: (
-        "Câu này nằm ngoài phạm vi của mình. Mình chỉ tra cứu pháp luật thuế Việt Nam: thuế, phí, lệ phí, hoá đơn, "
-        "kê khai, nộp thuế, xử phạt, tiền sử dụng đất. Bạn thử hỏi kiểu \"Hộ kinh doanh doanh thu 500 triệu một năm có "
-        "phải nộp thuế không?\""
+        "Câu này nằm ngoài phạm vi tra cứu. Trợ lý chỉ trả lời về pháp luật thuế Việt Nam: thuế, phí, lệ phí, hoá đơn, "
+        "kê khai, nộp thuế, xử phạt, tiền sử dụng đất. Ví dụ: \"Hộ kinh doanh doanh thu 500 triệu một năm có phải nộp "
+        "thuế không?\""
     ),
 }
 # Không có căn cứ (guardrail d): nói thật, không hiện chữ model đoán
 NO_BASIS_ANSWER = (
-    "Mình chưa tìm thấy quy định khớp với câu hỏi này trong dữ liệu. Bạn thử hỏi rõ hơn: ai (cá nhân, hộ kinh doanh, "
-    "doanh nghiệp), loại thuế nào, tình huống cụ thể ra sao."
+    "Chưa tìm thấy quy định khớp với câu hỏi này trong dữ liệu. Nên hỏi rõ hơn: ai (cá nhân, hộ kinh doanh, doanh "
+    "nghiệp), loại thuế nào, tình huống cụ thể ra sao."
 )
 
 # Khoản/điểm mở đầu bằng "<thuật ngữ> là" trong Điều tên "Giải thích từ ngữ"; cùng bộ lọc dùng được như tìm kiếm.

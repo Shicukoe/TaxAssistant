@@ -101,13 +101,15 @@ Hàm điều phối `answer_question` nối các tầng và trả `AnsweredQuest
   ```json
   {"can_cu": [{"ma": "1.4.a", "y": "chậm 61–90 ngày"}],
    "tra_loi": "Bị phạt từ 8 đến 15 triệu đồng.",
-   "giai_thich": "Mức này áp dụng khi nộp chậm từ 61 đến 90 ngày [1].",
+   "giai_thich": "Mức này áp dụng khi nộp chậm từ 61 đến 90 ngày [1.4.a].",
    "co_can_cu": true}
   ```
 - `ma` là `enum` các mã đã đưa: model trên máy không ghi được chỗ trích không có (grammar); model trên Cloudflare / OpenRouter chỉ "cố gắng" theo schema nên code kiểm lại trước khi dùng (Gọi model). `y` không hiện cho người đọc — một cụm ngắn (≤ 60 ký tự) để model ghi khối nói gì trước khi trả lời. Bỏ `y` cho kết luận hiện sớm hơn nhưng model chọn khối kém đi (đo: dẫn đúng văn bản 17/22), nên giữ.
+- **Dẫn trong câu bằng mã khối:** câu có con số hay quy định kết thúc bằng mã trong ngoặc vuông (`[1.4.a]`); tầng viết đổi thành dấu `[n]` theo thứ tự căn cứ (`write_answer.codes_to_marks`), cả khi chữ đang chạy ra; khối được dẫn mà chưa có trong `can_cu` thì thêm vào. Không bắt model tự đếm thứ tự: Gemma 4 vẫn ghi mã ở 15–17/22 câu.
 - Độ dài: `tra_loi` một câu (≤ 300 ký tự); `giai_thich` 1–2 câu (≤ 350 ký tự). Chuỗi chạm giới hạn thì grammar cắt giữa câu → code bỏ câu dở, giữ tới dấu kết câu cuối. Model ngoài không cắt theo độ dài — giới hạn chỉ nằm trong prompt.
 - Câu nhiều ý: `tung_y` (một câu trả lời cho mỗi ý) thay cho `tra_loi` + `giai_thich`.
-- Prompt hệ thống chung + một dòng hướng dẫn theo ý định + một ví dụ ngắn về cách viết (lời của model, câu tự nhiên, không chép câu luật). Văn phong do prompt dẫn, không do khuôn trong code; guardrail không sửa câu chữ, chỉ bỏ thứ không phải chữ của câu trả lời (ký tự lạ, dấu giữ chỗ, mã khối có dấu chấm). Thông số lấy mẫu theo model (`config.SAMPLING_BY_MODEL`).
+- **Persona chỉ ở tầng này**, tả người đọc chứ không tả model: kế toán tra nhanh để trả lời khách — cần kết luận trước, rồi căn cứ để tự kiểm; đã biết nghiệp vụ nên không giảng kiến thức nền; chưa đủ căn cứ thì nói rõ, không đoán. Câu trả lời có thể được chép gửi khách nên giọng trung tính, không xưng hô (cả câu mẫu ở `answer_simple_questions.py`).
+- Prompt hệ thống chung + một dòng hướng dẫn theo ý định. Mỗi quy tắc kèm lý do để model áp dụng đúng cả ở trường hợp prompt không nêu. Không có câu trả lời ví dụ trong prompt: ngữ cảnh thiếu câu trả lời thì model dễ chép ví dụ. Văn phong do prompt dẫn, không do khuôn trong code; guardrail không sửa câu chữ, chỉ bỏ thứ không phải chữ của câu trả lời (ký tự lạ, dấu giữ chỗ, mã khối có dấu chấm). Thông số lấy mẫu theo model (`config.SAMPLING_BY_MODEL`).
 - Câu trả lời chạy ra từng chữ qua hàm gọi lại `on_text` của luồng, luôn mang nhãn "Đang viết — chưa kiểm căn cứ"; bản đã kiểm thay thế khi xong.
 
 ## Gọi model
@@ -126,7 +128,7 @@ Một chỗ: `call_model.py` (quy tắc bất biến số 7). Tầng chỉ gọi
 
 Chi tiết từng guardrail: `../danh-gia.md`, mục 5. Thứ tự trong `check_answer.py`:
 
-1. Mã khối có dấu chấm model ghi vào chữ ("1.4.a") → dấu `[n]` (b5); đầu câu chép dòng nguồn / chỗ dẫn → chỉ ghi lại (b6, chế độ đo).
+1. Mã khối còn sót ngoài ngoặc vuông ("theo khoản 1.4.a") → dấu `[n]` (b5); đầu câu chép dòng nguồn / chỗ dẫn → chỉ ghi lại (b6, chế độ đo).
 2. Mỗi căn cứ: mã → chữ gốc của khối (code cắt từ Điều đã lưu) → kiểm lại khớp từng chữ (a); mã không có (b); chữ OCR, văn bản cách ly → chỉ số hiệu + link (e).
 3. Đánh lại dấu `[n]` theo thứ tự căn cứ hiện ra, bỏ dấu trỏ tới căn cứ không có (b2).
 4. Sửa thứ trong tuần ghi sai cạnh một ngày đủ năm.
