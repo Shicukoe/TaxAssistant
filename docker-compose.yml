@@ -10,7 +10,8 @@
 # Cần trong .env (cạnh file này): PGPASSWORD, POSTGRES_ADMIN_PASSWORD, MODELS_DIR, AUTH_SECRET, SMTP_*,
 # WEB_PUBLIC_ORIGIN; chạy pipeline thì thêm TIKA_DIR. MODELS_DIR chứa bge-m3/ (thêm qwen3.5-2b/ khi bật
 # model-tren-may) — chép từ máy đang chạy, không nằm trong git.
-# Chỉ web mở cổng ra máy chủ, và chỉ trên 127.0.0.1; máy khác vào qua `tailscale serve --bg 8000` trên máy chủ.
+# Chỉ web mở cổng ra máy chủ, và chỉ trên 127.0.0.1; máy khác vào qua `tailscale serve --bg 8000` trên máy chủ,
+# người ngoài mạng riêng qua Vercel → `tailscale funnel --bg --https=8443 http://127.0.0.1:8001`.
 name: taxassistant
 
 # Địa chỉ trong mạng riêng của Compose thay cho 127.0.0.1 của laptop; các biến khác đọc từ .env.
@@ -96,8 +97,11 @@ services:
       <<: *app-environment
       WEB_HOST: 0.0.0.0  # trong container; ra máy chủ chỉ mở 127.0.0.1 (ports bên dưới)
       WEB_PORT: "8000"
+      # Cổng cho Tailscale Funnel (docs/thanh-phan/trien-khai.md, Mở ra internet) — chỉ mở khi .env có INTERNET_PROXY_SECRET
+      WEB_INTERNET_PORT: "8001"
     ports:
       - "127.0.0.1:${WEB_HOST_PORT:-8000}:8000"
+      - "127.0.0.1:${WEB_INTERNET_HOST_PORT:-8001}:8001"
     volumes:
       - ./data:/app/data:ro  # trang Tra cứu tải bản gốc
     depends_on:

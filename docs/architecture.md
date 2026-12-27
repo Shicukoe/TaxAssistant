@@ -24,6 +24,13 @@ Chatbot tra cứu pháp luật thuế Việt Nam chạy trên một máy chủ c
                     cổng JSON Bộ Tư pháp · congbao.chinhphu.vn · vanban.chinhphu.vn
 ```
 
+Hai đường vào `web`, mỗi đường một cổng của web:
+
+```
+mạng riêng:  trình duyệt ──HTTPS──► tailscale serve :443 ─────────────────────────────────────► web :8000
+internet:    trình duyệt ──HTTPS──► <tên>.vercel.app ──(gắn mã bí mật)──► Tailscale Funnel :8443 ──► web :8001
+```
+
 | Thành phần | Thư mục | Việc | Tài liệu |
 |---|---|---|---|
 | Dữ liệu luật | `app/ingest/` | Tải văn bản, giữ bản gốc, tách Điều / khoản / điểm, kiểm chất lượng, nạp database, tính vector | `thanh-phan/du-lieu-luat.md` |
@@ -67,7 +74,7 @@ Chatbot tra cứu pháp luật thuế Việt Nam chạy trên một máy chủ c
 | Điều phối trả lời | LangGraph `StateGraph` + checkpointer Postgres | Đồ thị cố định, hội thoại nhiều lượt, stream tiến độ và chữ |
 | Điều phối pipeline | Dagster | Mỗi công đoạn một asset, log riêng, bài kiểm chất lượng dữ liệu |
 | Đóng gói | Docker Compose: `db`, `embed`, `web` (+ `pipeline` khi cập nhật dữ liệu, `llm` khi chưa có khoá model ngoài); mặc định CPU, `docker-compose.gpu.yml` cho GPU NVIDIA | Một lệnh dựng đủ trên máy chủ |
-| Truy cập | Tailscale `serve` (HTTPS trong mạng riêng) | Không mở gì ra internet |
+| Truy cập | Mạng riêng: Tailscale `serve`. Internet: Vercel (chỉ cấu hình chuyển tiếp, gắn mã bí mật) → Tailscale Funnel → cổng internet riêng của web | Không cần tên miền; trình duyệt chỉ thấy địa chỉ `vercel.app`; cổng internet chặn mọi yêu cầu thiếu mã bí mật trước cả bước đăng nhập; tắt bằng một lệnh |
 | Đăng nhập | Email + mật khẩu (Argon2id), mã OTP qua SMTP; tài khoản mới chờ quản trị duyệt; hai vai trò: người dùng, quản trị | Theo các cheat sheet OWASP |
 | Cấu hình | python-dotenv, `.env` | Bí mật không nằm trong code |
 
@@ -124,3 +131,4 @@ Code không bao giờ được phá các quy tắc này. Thấy cần phá → d
 6. **Máy chủ chạy CPU, 8 GB RAM (một thanh, kênh đơn):** đọc ngữ cảnh chiếm phần lớn thời gian một câu, sinh chữ chạm trần băng thông RAM → ngữ cảnh giữ gọn, kết luận chạy ra trước giải thích. Model trên CPU không cho cùng chữ giữa hai lần chạy (`danh-gia.md`, Bài đo cả luồng).
 7. **Model nhỏ đôi khi chọn sai trường hợp** (hỏi khai theo quý, trả lời mốc khai theo tháng) dù căn cứ đúng có trong ngữ cảnh — trích dẫn vẫn là nguyên văn và kiểm được, nhưng người đọc phải xem thẻ căn cứ.
 8. **Cloudflare đổi giá, gỡ model, hết lượt miễn phí** (10.000 neuron/ngày, đặt lại 7:00 sáng giờ Việt Nam) → dự phòng OpenRouter (model `:free`: 20 lượt gọi/phút, 50 lượt/ngày khi tài khoản chưa từng nạp tiền — mỗi câu hỏi 2–3 lượt); OpenRouter cũng gỡ / đổi model miễn phí thường xuyên. Cả hai hết lượt → báo người hỏi, chờ sáng hôm sau. Đổi model = đổi `CLOUDFLARE_MODEL` / `OPENROUTER_MODEL` và đo lại.
+9. **Đường internet phụ thuộc hai gói miễn phí:** Vercel cắt yêu cầu chuyển tiếp sau 120 giây (trang Hỏi đáp tự nối lại) và lưu đệm theo `Cache-Control` của app (web gửi `no-store` cho mọi trang trừ `/static/`); Tailscale Funnel còn là bản thử nghiệm, có giới hạn băng thông không công bố. Hai gói đều dành cho dùng cá nhân — mở cho khách hàng thì phải xem lại điều khoản. Hỏng thì vẫn vào được qua mạng riêng.

@@ -55,6 +55,13 @@ WEB_HOST = os.getenv("WEB_HOST", "127.0.0.1")
 WEB_PORT = int(os.getenv("WEB_PORT", "8000"))
 # Địa chỉ trình duyệt dùng để mở app — so với header Origin khi trình duyệt không gửi Sec-Fetch-Site (chống CSRF)
 WEB_PUBLIC_ORIGIN = os.getenv("WEB_PUBLIC_ORIGIN", "")
+# Đường internet: Vercel → Tailscale Funnel → cổng thứ hai của web (docs/thanh-phan/trien-khai.md, Mở ra internet).
+# 0 = tắt. Cổng chỉ mở khi có INTERNET_PROXY_SECRET đủ dài; mọi yêu cầu vào cổng này phải mang đúng mã trong header
+# X-Proxy-Secret (Vercel gắn), không thì 403.
+WEB_INTERNET_PORT = int(os.getenv("WEB_INTERNET_PORT", "0"))
+INTERNET_PROXY_SECRET = os.getenv("INTERNET_PROXY_SECRET", "")
+# Địa chỉ app trên Vercel (https://<tên>.vercel.app): thêm vào danh sách Origin hợp lệ, và là link trong email khi có
+WEB_INTERNET_ORIGIN = os.getenv("WEB_INTERNET_ORIGIN", "")
 # Bí mật đọc bằng require_env lúc dùng (app/web/send_email_codes.py), không giữ ở đây:
 #   AUTH_SECRET    khoá HMAC cho mã OTP. Sinh: python -c "import secrets; print(secrets.token_hex(32))"
 #   SMTP_PASSWORD  App Password của tài khoản Gmail gửi mã (tài khoản phải bật xác minh 2 bước)

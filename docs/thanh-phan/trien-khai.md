@@ -9,10 +9,10 @@ Docker Compose dựng đủ app trên một máy chủ; mặc định chạy CPU
 | `db` | `pgvector/pgvector` (Postgres 18) | Database; dữ liệu trong volume `pgdata` | chỉ trong mạng Compose |
 | `llm` | llama.cpp `llama-server` | Qwen3.5-2B — chỉ chạy khi gọi (`--profile model-tren-may`), cho máy chưa có khoá model ngoài nào (`LLM_PROVIDERS=local`); có khoá thì không bật, đỡ ~2 GB RAM (`LLM_MODEL_FILE` trong `MODELS_DIR`) | 9931, trong mạng Compose |
 | `embed` | llama.cpp `llama-server` | BGE-M3 tính vector | 9932, trong mạng Compose |
-| `web` | `taxassistant-web` (Dockerfile, đích `web`) | `python -m app.web.server` | `127.0.0.1:8000` trên máy chủ |
+| `web` | `taxassistant-web` (Dockerfile, đích `web`) | `python -m app.web.server` | `127.0.0.1:8000` (mạng riêng), `127.0.0.1:8001` (internet, chỉ mở khi có `INTERNET_PROXY_SECRET`) trên máy chủ |
 | `pipeline` | `taxassistant-pipeline` (đích `pipeline`, thêm Java 21) | `python -m app.pipeline.run_weekly_update`; chỉ chạy khi gọi (`--profile pipeline`) | — |
 
-- Chỉ `web` mở cổng, và chỉ trên `127.0.0.1`; máy khác vào qua `tailscale serve --bg 8000` (HTTPS trong mạng riêng).
+- Chỉ `web` mở cổng, và chỉ trên `127.0.0.1`; máy khác vào qua `tailscale serve --bg 8000` (HTTPS trong mạng riêng), người ngoài mạng riêng qua Vercel + Funnel (dưới đây).
 - Model, `data/`, Tika, `dagster_home/` gắn từ máy chủ vào container, không nằm trong image. `web` gắn `data/` chỉ đọc.
 - `docker-compose.gpu.yml` ghép thêm để `embed` (và `llm` khi bật) chạy trên GPU NVIDIA.
 
@@ -41,6 +41,37 @@ docker compose up -d
 Git Bash: thêm `MSYS_NO_PATHCONV=1` trước các dòng `docker compose exec` (không thì `/tmp/...` bị đổi thành đường dẫn Windows). Ngoài database, máy mới cần `MODELS_DIR` (kiểm SHA-256 sau khi chép; `qwen3.5-2b/` chỉ cần khi bật `model-tren-may`), `data/raw` + `data/converted` (khi pipeline đọc lại bản gốc), `TIKA_DIR` (chỉ pipeline), `.env` viết tại máy với bí mật mới. Thư mục `data/` do Docker tạo thuộc `root` → trả cho uid 1000 trước khi giải nén.
 
 Lịch trên máy chủ (cron): sao lưu database hằng đêm, cập nhật dữ liệu hằng tuần lúc không ai hỏi, tự cập nhật code 5 phút một lần (dưới đây). Cập nhật lỗi → email cho tài khoản quản trị và hiện ở trang Hiệu năng (`../pipeline-du-lieu.md`, Báo khi cập nhật lỗi).
+
+## Mở ra internet (Vercel + Tailscale Funnel)
+
+```
+trình duyệt ──► <tên>.vercel.app ──(Vercel gắn X-Proxy-Secret)──► https://<máy>.<tailnet>.ts.net:8443 (Funnel) ──► 127.0.0.1:8001 ──► web
+```
+
+Không cần tên miền. Mạng riêng (`tailscale serve`, cổng 443) giữ nguyên. Web chặn mọi yêu cầu vào cổng internet thiếu mã (`ung-dung-web.md`, Bảo mật).
+
+1. **Mã bí mật:** sinh một lần (`openssl rand -hex 32`), ghi `INTERNET_PROXY_SECRET` vào `.env` máy chủ, `docker compose up -d web`. Log web có dòng "mở cổng internet". Mã không đi qua chat, log hay git.
+2. **Funnel** (trên máy chạy Tailscale, ở đây là Windows): `tailscale funnel --bg --https=8443 http://127.0.0.1:8001`. Lần đầu Tailscale đưa link để quản trị tailnet duyệt Funnel. Funnel chỉ nghe được cổng 443, 8443, 10000; 443 đang dùng cho `serve` nên dùng 8443. Xem: `tailscale funnel status`. Tắt: `tailscale funnel --https=8443 off`.
+3. **Vercel:** thư mục `vercel/` (không lên git vì có tên máy) chỉ có `vercel.json`:
+
+   ```json
+   {
+     "$schema": "https://openapi.vercel.sh/vercel.json",
+     "framework": null,
+     "routes": [{
+       "src": "/(.*)",
+       "dest": "https://<máy>.<tailnet>.ts.net:8443/$1",
+       "transforms": [{"type": "request.headers", "op": "set", "target": {"key": "x-proxy-secret"},
+                       "args": "$INTERNET_PROXY_SECRET", "env": ["INTERNET_PROXY_SECRET"]}]
+     }]
+   }
+   ```
+
+   Mã đưa vào Vercel qua stdin (không vào lịch sử lệnh): `vercel env add INTERNET_PROXY_SECRET --environment production < <file mã>`, rồi `vercel deploy --prod --yes` trong `vercel/`. Thiếu biến này thì Vercel gửi nguyên chữ `$INTERNET_PROXY_SECRET` → web trả 403.
+4. **Web:** ghi `WEB_INTERNET_ORIGIN=https://<tên>.vercel.app` vào `.env` (chống CSRF, link trong email) → `docker compose up -d web`.
+5. **Kiểm:** gọi thẳng `https://<máy>.<tailnet>.ts.net:8443/dang-nhap` → 403; qua `vercel.app` → trang đăng nhập; đăng nhập, hỏi một câu, xem stream.
+
+Vercel cắt yêu cầu chuyển tiếp sau 120 giây — trang Hỏi đáp tự nối lại. Tắt đường internet: tắt Funnel (bước 2); xoá `INTERNET_PROXY_SECRET` thì web không mở cổng 8001.
 
 ## Tự cập nhật code
 
@@ -102,8 +133,8 @@ python -m app.db.setup_database && python -m app.db.check_database
 | Model viết — OpenRouter (dự phòng) | `OPENROUTER_API_KEY` (bí mật), `OPENROUTER_MODEL` (phải tận cùng `:free`), `OPENROUTER_DATA_COLLECTION` (`deny` mặc định / `allow`), `OPENROUTER_TIMEOUT_SECONDS` |
 | Model viết — trên máy (khi chưa có khoá) | `LLM_BASE_URL`, `LLM_MODEL`, `LLM_MODEL_FILE` (Docker), `LLM_SEED`, `LLM_ANSWER_MAX_TOKENS`, `LLM_TIMEOUT_SECONDS`. Thông số lấy mẫu tự chọn theo `LLM_MODEL` (`SAMPLING_BY_MODEL`); `LLM_ANSWER_TEMPERATURE`, `LLM_TOP_P`, `LLM_TOP_K` chỉ ghi khi muốn ghi đè |
 | Embedding | `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_MODEL_VERSION` (đổi → tính lại mọi vector) |
-| Web | `WEB_HOST`, `WEB_PORT`, `WEB_PUBLIC_ORIGIN` (chống CSRF), `AUTH_SECRET` (bí mật), `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` (bí mật) |
+| Web | `WEB_HOST`, `WEB_PORT`, `WEB_PUBLIC_ORIGIN` (chống CSRF), `WEB_INTERNET_PORT` (0 = tắt), `WEB_INTERNET_ORIGIN`, `INTERNET_PROXY_SECRET` (bí mật, ≥ 32 ký tự), `AUTH_SECRET` (bí mật), `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` (bí mật) |
 | Dữ liệu | `RAW_DATA_DIR`, `CONVERTED_DATA_DIR`, `FETCH_DELAY_SECONDS`, `FETCH_USER_AGENT`, `JAVA_EXE`, `TIKA_APP_JAR`, `PIPELINE_STATUS_FILE` |
-| Docker | `MODELS_DIR`, `TIKA_DIR`, `WEB_HOST_PORT` |
+| Docker | `MODELS_DIR`, `TIKA_DIR`, `WEB_HOST_PORT`, `WEB_INTERNET_HOST_PORT` |
 
 Mẫu đầy đủ, có chú thích: `.env.example`.

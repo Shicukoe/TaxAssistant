@@ -21,3 +21,6 @@ docs/noi-bo/
 .vscode/
 # log và trạng thái của máy chủ (cron, tự cập nhật code)
 logs/
+
+# Cấu hình Vercel có tên máy trong tailnet (docs/thanh-phan/trien-khai.md, Mở ra internet)
+/vercel/

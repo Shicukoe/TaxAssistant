@@ -6,7 +6,7 @@ FastAPI + uvicorn, HTML render bằng Jinja2 từ server, JS thuần chỉ ở c
 
 - Route chỉ nhận yêu cầu, kiểm đầu vào, gọi xuống `app/answer/` hoặc các file đọc / ghi của `app/web/`, rồi render. Route không gọi model, không viết SQL.
 - **Hàng đợi câu hỏi** (`run_answer_jobs.py`): mỗi câu hỏi là một việc; một worker chạy lần lượt từng việc (gói miễn phí của model ngoài giới hạn số lượt gọi mỗi phút, model trên máy chỉ chạy một slot, checkpointer dùng một kết nối). Việc chạy tách khỏi kết nối của trình duyệt: F5, chuyển trang, điện thoại khoá màn hình không huỷ việc; trình duyệt chỉ theo dõi. Mỗi người tối đa một việc đang chờ / đang chạy (như ChatGPT, Claude: đang trả lời thì nút Gửi thành nút Dừng). Hàng đợi nằm trong bộ nhớ của web: khởi động lại web thì mất việc đang chờ; việc xong giữ 10 phút để trình duyệt nối lại lấy kết quả.
-- Server nghe `127.0.0.1`; máy khác vào qua `tailscale serve` (HTTPS). Không mở cổng ra internet.
+- Server nghe `127.0.0.1` trên hai cổng: `WEB_PORT` cho mạng riêng (`tailscale serve`), `WEB_INTERNET_PORT` cho đường internet (Vercel → Tailscale Funnel). Cổng internet chỉ mở khi có `INTERNET_PROXY_SECRET` (≥ 32 ký tự); `WEB_INTERNET_PORT=0` (mặc định) thì không mở.
 
 ## Các file
 
@@ -75,7 +75,10 @@ Gửi `{"cau_hoi": "…"}` kèm header `X-CSRF-Token`. Trả về `application/x
 
 - **Mật khẩu** 12–128 ký tự, Argon2id, băm lại khi thông số đổi. Sai 5 lần trong 15 phút với một email → khoá email đó 15 phút; email không có tài khoản vẫn chạy băm giả (thời gian như nhau).
 - **Phiên:** mã 256 bit, database chỉ giữ SHA-256; mới mỗi lần đăng nhập; hết hạn sau 7 ngày không dùng, tối đa 30 ngày; đăng xuất / đặt lại mật khẩu xoá phiên trên server. Cookie `__Host-phien; Secure; HttpOnly; SameSite=Lax; Path=/`.
-- **CSRF:** `Sec-Fetch-Site` phải là `same-origin` / `none`, không có thì `Origin` phải bằng `WEB_PUBLIC_ORIGIN`; thêm mã CSRF theo phiên ở mọi form và `fetch`.
+- **Cổng internet:** yêu cầu nào vào `WEB_INTERNET_PORT` mà header `X-Proxy-Secret` không khớp `INTERNET_PROXY_SECRET` (so thời gian hằng) → 403 ngay, trước mọi bước khác. Vercel gắn header này bằng `transforms` (`set` — người ngoài tự gửi header cũng bị ghi đè); mã nằm trong biến môi trường của Vercel và `.env` máy chủ, không vào git.
+- **CSRF:** `Sec-Fetch-Site` phải là `same-origin` / `none`, không có thì `Origin` phải bằng `WEB_PUBLIC_ORIGIN` hoặc `WEB_INTERNET_ORIGIN`; thêm mã CSRF theo phiên ở mọi form và `fetch`.
+- **Lưu đệm:** mọi trang trừ `/static/` gửi `Cache-Control: no-store` (Vercel lưu đệm theo header của app — trang đã đăng nhập không được nằm trong bộ đệm dùng chung); `/static/` gửi `no-cache` (hỏi lại bằng ETag).
+- **Link trong email** (duyệt tài khoản, báo đã duyệt) dùng `WEB_INTERNET_ORIGIN` khi có, không thì `WEB_PUBLIC_ORIGIN`.
 - **OTP:** 6 số, 10 phút, dùng một lần, sai 5 lần huỷ; mỗi email cách nhau ≥ 60 giây, ≤ 5 mã/giờ; cả app ≤ 30 email/giờ; mọi trường hợp trả cùng một câu (không lộ email có tài khoản hay không).
 - **Tài khoản mới chờ duyệt:** đăng ký xong thì tài khoản chưa dùng được (`users.approved_at` trống) và mọi quản trị nhận email kèm link trang duyệt (không có quản trị nào → chỉ ghi log cảnh báo). Duyệt → người đăng ký nhận email báo đã dùng được. Từ chối → tài khoản bị khoá (`disabled_at`), không gửi email; email đó không đăng ký lại được. Đăng nhập đúng mật khẩu khi còn chờ → báo đang chờ duyệt, không tạo phiên; phiên chỉ hợp lệ khi tài khoản đã duyệt. Lý do: app mở ra internet thì ai cũng đăng ký được, mỗi câu hỏi tốn hàng đợi và lượt model.
 - **Header:** CSP `default-src 'self'` (không script / style nội tuyến; dữ liệu cho JS đi qua `<script type="application/json">`), `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy: same-origin`.

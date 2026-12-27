@@ -31,10 +31,15 @@ class PendingAccount:
     created_at: datetime
 
 
+def app_address() -> str:
+    """Link trong email: địa chỉ internet khi có (người đăng ký mới không ở trong mạng riêng), không thì mạng riêng."""
+    return config.WEB_INTERNET_ORIGIN or config.WEB_PUBLIC_ORIGIN
+
+
 def new_account_email(email: str, display_name: str, recipients: list[str]) -> EmailMessage:
     return admin_message("Có tài khoản mới chờ duyệt",
                          f"{display_name} ({email}) vừa đăng ký và đang chờ duyệt.\n"
-                         f"Duyệt hoặc từ chối tại: {config.WEB_PUBLIC_ORIGIN}/duyet-tai-khoan\n"
+                         f"Duyệt hoặc từ chối tại: {app_address()}/duyet-tai-khoan\n"
                          "Không biết người này thì bấm Từ chối.", recipients)
 
 
@@ -44,7 +49,7 @@ def approved_email(email: str) -> EmailMessage:
     message["To"] = email
     message["Subject"] = "Tax Assistant: tài khoản đã được duyệt"
     message.set_content("Tài khoản Tax Assistant của bạn đã dùng được.\n"
-                        f"Đăng nhập tại: {config.WEB_PUBLIC_ORIGIN}/dang-nhap")
+                        f"Đăng nhập tại: {app_address()}/dang-nhap")
     return message
 
 
@@ -96,13 +101,15 @@ async def reject_account(user_id: int) -> bool:
 
 
 def self_check() -> None:
-    config.WEB_PUBLIC_ORIGIN = "https://app.example"
+    config.WEB_PUBLIC_ORIGIN, config.WEB_INTERNET_ORIGIN = "https://app.example", ""
     message = new_account_email("moi@example.com", "Người mới", ["qt1@example.com", "qt2@example.com"])
     assert message["To"] == "qt1@example.com, qt2@example.com"
     assert message["Subject"] == "[TaxAssistant] Có tài khoản mới chờ duyệt"
     assert "https://app.example/duyet-tai-khoan" in message.get_content() and "moi@example.com" in message.get_content()
     assert approved_email("moi@example.com")["To"] == "moi@example.com"
     assert "https://app.example/dang-nhap" in approved_email("moi@example.com").get_content()
+    config.WEB_INTERNET_ORIGIN = "https://ngoai.example"
+    assert "https://ngoai.example/dang-nhap" in approved_email("moi@example.com").get_content()
     print("PASS")
 
 

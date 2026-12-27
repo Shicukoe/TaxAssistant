@@ -10,6 +10,7 @@ Route chỉ kiểm đầu vào và gọi xuống app/answer, app/web — không 
 import asyncio
 import hmac
 import logging
+import socket
 import sys
 import uuid
 from contextlib import asynccontextmanager
@@ -50,6 +51,10 @@ SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "same-origin",
 }
+# Đường internet (docs/thanh-phan/ung-dung-web.md, Bảo mật): Vercel gắn mã vào header này; cổng internet chỉ mở khi
+# mã đủ dài.
+PROXY_SECRET_HEADER = "x-proxy-secret"
+MINIMUM_PROXY_SECRET_LENGTH = 32
 CODE_SENT = "Nếu email hợp lệ, mã xác nhận đã được gửi — xem hộp thư (cả mục Spam). Mã hết hạn sau 10 phút."
 # Câu hỏi mẫu trên màn hình trống — bấm là hỏi.
 SAMPLE_QUESTIONS = [
@@ -89,7 +94,8 @@ def is_same_origin_request(request: Request) -> bool:
     site = request.headers.get("sec-fetch-site")
     if site is not None:
         return site in ("same-origin", "none")
-    allowed = {config.WEB_PUBLIC_ORIGIN, f"http://127.0.0.1:{config.WEB_PORT}", f"http://localhost:{config.WEB_PORT}"}
+    allowed = {config.WEB_PUBLIC_ORIGIN, config.WEB_INTERNET_ORIGIN, f"http://127.0.0.1:{config.WEB_PORT}",
+               f"http://localhost:{config.WEB_PORT}"}
     return request.headers.get("origin") in allowed - {""}
 
 
@@ -111,13 +117,32 @@ async def submitted_csrf_token(request: Request) -> str:
     return ""
 
 
+def internet_port_enabled() -> bool:
+    return config.WEB_INTERNET_PORT > 0 and len(config.INTERNET_PROXY_SECRET) >= MINIMUM_PROXY_SECRET_LENGTH
+
+
+def came_through_internet_port(request: Request) -> bool:
+    """Cổng của socket đã nhận kết nối (scope["server"] của uvicorn), không phải header — người ngoài không giả được."""
+    server = request.scope.get("server")
+    return config.WEB_INTERNET_PORT > 0 and server is not None and server[1] == config.WEB_INTERNET_PORT
+
+
+def has_proxy_secret(request: Request) -> bool:
+    return internet_port_enabled() and hmac.compare_digest(
+        request.headers.get(PROXY_SECRET_HEADER, "").encode(), config.INTERNET_PROXY_SECRET.encode())
+
+
 def with_security_headers(response):
     response.headers.update(SECURITY_HEADERS)
+    # Vercel lưu đệm theo header của app — trang đã đăng nhập không bao giờ được nằm trong bộ đệm dùng chung
+    response.headers.setdefault("Cache-Control", "no-store")
     return response
 
 
 @app.middleware("http")
 async def require_login(request: Request, call_next):
+    if came_through_internet_port(request) and not has_proxy_secret(request):
+        return with_security_headers(PlainTextResponse("Không có quyền.", 403))
     path = request.url.path
     unsafe = request.method not in SAFE_METHODS
     if unsafe and not is_same_origin_request(request):
@@ -134,7 +159,10 @@ async def require_login(request: Request, call_next):
         if unsafe and not hmac.compare_digest(await submitted_csrf_token(request), session.csrf_token):
             return with_security_headers(PlainTextResponse("Yêu cầu bị chặn: thiếu mã CSRF. Tải lại trang.", 403))
         request.state.session = session
-    return with_security_headers(await call_next(request))
+    response = await call_next(request)
+    if path.startswith("/static/"):
+        response.headers.setdefault("Cache-Control", "no-cache")  # dùng lại được, hỏi lại bằng ETag
+    return with_security_headers(response)
 
 
 def account_page(request: Request, mode: str, **context):
@@ -440,10 +468,53 @@ def main() -> None:
     if config.WEB_HOST not in ("127.0.0.1", "localhost", "::1") and not in_docker:
         log.warning("WEB_HOST=%s: cookie đăng nhập có cờ Secure nên chỉ đăng nhập được qua HTTPS (tailscale serve) "
                     "hoặc http://127.0.0.1 — đặt WEB_HOST=127.0.0.1 trong .env", config.WEB_HOST)
+    # Một server, hai socket: cổng mạng riêng và (khi bật) cổng internet — middleware phân biệt theo cổng đã nhận
+    if config.WEB_INTERNET_PORT == config.WEB_PORT:
+        raise RuntimeError("WEB_INTERNET_PORT phải khác WEB_PORT (cổng internet là cổng riêng) — sửa .env")
+    sockets = [socket.create_server((config.WEB_HOST, config.WEB_PORT))]
+    if internet_port_enabled():
+        sockets.append(socket.create_server((config.WEB_HOST, config.WEB_INTERNET_PORT)))
+        log.info("Mở cổng internet %d — chỉ nhận yêu cầu mang mã bí mật của Vercel", config.WEB_INTERNET_PORT)
+    elif config.WEB_INTERNET_PORT > 0:
+        log.warning("WEB_INTERNET_PORT=%d nhưng INTERNET_PROXY_SECRET trống hoặc ngắn hơn %d ký tự — không mở cổng "
+                    "internet", config.WEB_INTERNET_PORT, MINIMUM_PROXY_SECRET_LENGTH)
     server = uvicorn.Server(uvicorn.Config(app, host=config.WEB_HOST, port=config.WEB_PORT, log_level="info"))
     # uvicorn tự chọn ProactorEventLoop trên Windows — psycopg async cần SelectorEventLoop (docs/code-standards.md).
-    asyncio.run(server.serve(), loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None)
+    asyncio.run(server.serve(sockets=sockets), loop_factory=asyncio.SelectorEventLoop if sys.platform == "win32" else None)
+
+
+def self_check() -> None:
+    """Cổng internet chặn yêu cầu thiếu / sai mã, header lưu đệm. Không cần database (chỉ gọi trang công khai)."""
+    from fastapi.testclient import TestClient  # chỉ bài tự kiểm cần
+
+    client = TestClient(app, base_url="https://testserver")  # scope["server"] = ("testserver", 443)
+    secret = "m" * MINIMUM_PROXY_SECRET_LENGTH
+    config.WEB_PORT, config.WEB_INTERNET_PORT, config.INTERNET_PROXY_SECRET = 8000, 443, secret
+    assert client.get("/dang-nhap").status_code == 403
+    assert client.get("/dang-nhap", headers={PROXY_SECRET_HEADER: "sai"}).status_code == 403
+    assert client.post("/dang-nhap", headers={PROXY_SECRET_HEADER: secret[:-1] + "x"}).status_code == 403
+    page = client.get("/dang-nhap", headers={PROXY_SECRET_HEADER: secret})
+    assert page.status_code == 200 and page.headers["cache-control"] == "no-store"
+    static = client.get("/static/app.css", headers={PROXY_SECRET_HEADER: secret})
+    assert static.status_code == 200 and static.headers["cache-control"] == "no-cache"
+    config.INTERNET_PROXY_SECRET = "ngan"  # mã ngắn: cổng internet không bao giờ nhận, kể cả khi gửi đúng mã đó
+    assert client.get("/dang-nhap", headers={PROXY_SECRET_HEADER: "ngan"}).status_code == 403
+    config.INTERNET_PROXY_SECRET = ""
+    assert client.get("/dang-nhap", headers={PROXY_SECRET_HEADER: ""}).status_code == 403
+    config.WEB_INTERNET_PORT = 0  # tắt đường internet: mọi cổng là mạng riêng
+    assert client.get("/dang-nhap").status_code == 200
+    config.WEB_INTERNET_PORT, config.WEB_INTERNET_ORIGIN = 8001, "https://ngoai.example"  # 443 là cổng mạng riêng
+    assert client.get("/dang-nhap").status_code == 200
+    def request_from(origin: str) -> Request:
+        return Request({"type": "http", "headers": [(b"origin", origin.encode())]})
+    assert not is_same_origin_request(request_from("https://la.example"))
+    assert is_same_origin_request(request_from("https://ngoai.example"))
+    print("PASS")
 
 
 if __name__ == "__main__":
-    main()
+    if "--check" in sys.argv:
+        sys.stdout.reconfigure(encoding="utf-8")
+        self_check()
+    else:
+        main()
