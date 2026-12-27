@@ -42,7 +42,7 @@
 
 - Mọi lần tải đi qua `download_and_save` trong `download_moj_documents.py`: nghỉ `FETCH_DELAY_SECONDS` giữa các lần gọi, dùng `FETCH_USER_AGENT`.
 - **Ghi file nguyên tử:** ghi ra `.tmp` rồi đổi tên — bị ngắt giữa chừng không để lại file hỏng.
-- **Chạy lại được bất cứ lúc nào:** thứ đã có trên đĩa thì bỏ qua — trừ văn bản còn hiệu lực: tải lại, so dấu vân tay (`document_fingerprint`), khác thì bản cũ vào `history/`. Không bao giờ ghi đè bản gốc.
+- **Chạy lại được bất cứ lúc nào:** thứ đã có trên đĩa thì bỏ qua — trừ văn bản còn hiệu lực: tải lại, so dấu vân tay (`document_fingerprint` — chỉ các trường có ý nghĩa, bỏ khoá null), khác thì bản cũ vào `history/`. Không bao giờ ghi đè bản gốc.
 - **Lỗi mạng phải nói rõ trang nào:** log và thông báo lỗi mở đầu bằng `[tên nguồn]` (`check_sources.source_name_for_url`). Thêm nguồn mới = thêm vào bảng nguồn trong `check_sources.py` kèm hàm kiểm sống có **kiểm nội dung**.
 - **Lỗi mạng tạm thời tự thử lại** trong `http_request` (lỗi mạng, 429, 5xx; chờ 5 rồi 15 giây). Lỗi 4xx khác là lỗi thật, không thử lại.
 - File máy chủ báo không có (404) ghi vào `missing.txt` **của nguồn đó** và không thử lại.

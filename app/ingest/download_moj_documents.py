@@ -124,10 +124,20 @@ def safe_attachment_names(doc: dict) -> list[str]:
     return [n for n in names if n and not re.search(r"[\\/:*?\"<>|]|^\.|\.\.", n)]
 
 
+def without_empty_fields(value: object) -> object:
+    """Bỏ khoá có giá trị null ở mọi tầng. Cổng có lúc ghi `"parentName": null`, có lúc bỏ hẳn khoá — đổi cách ghi
+    12/2026 làm 1.551 văn bản trông như bị sửa dù chữ không đổi."""
+    if isinstance(value, dict):
+        return {key: without_empty_fields(item) for key, item in value.items() if item is not None}
+    if isinstance(value, list):
+        return [without_empty_fields(item) for item in value]
+    return value
+
+
 def document_fingerprint(body: bytes) -> str:
     """Dấu vân tay của những trường có ý nghĩa — giống nhau nghĩa là văn bản chưa bị sửa."""
     data = json.loads(body)["data"]
-    significant = {k: data.get(k) for k in SIGNIFICANT_FIELDS}
+    significant = {k: without_empty_fields(data.get(k)) for k in SIGNIFICANT_FIELDS}
     return hashlib.sha256(json.dumps(significant, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -375,6 +385,10 @@ def self_check() -> None:
     assert document_fingerprint(doc_json("x", "a")) == document_fingerprint(doc_json("x", "b")), \
         "reviewStatus đổi không phải là văn bản bị sửa"
     assert document_fingerprint(doc_json("x")) != document_fingerprint(doc_json("y"))
+    with_nulls = {"data": {"docType": {"code": "TT", "parentName": None}, "documentContent": {"title": None, "content": "x"}}}
+    without_nulls = {"data": {"docType": {"code": "TT"}, "documentContent": {"content": "x"}}}
+    assert document_fingerprint(json.dumps(with_nulls).encode()) == document_fingerprint(json.dumps(without_nulls).encode()), \
+        "cổng bỏ khoá null không phải là văn bản bị sửa"
 
     logging.getLogger(__name__).disabled = True
     with tempfile.TemporaryDirectory() as tmp:
