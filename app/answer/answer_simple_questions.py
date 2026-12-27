@@ -27,9 +27,8 @@ SMALL_TALK_ANSWER = (
 FALLBACK_ANSWERS = {
     SMALL_TALK: SMALL_TALK_ANSWER,
     ABOUT_APP: (
-        "Cảm ơn bạn đã góp ý. Trợ lý chạy trên một máy chủ nhỏ, không có card đồ hoạ, nên mỗi câu mất khoảng một phút: "
-        "tìm Điều luật, viết câu trả lời rồi kiểm từng trích dẫn với văn bản gốc. Gặp lỗi thì bạn báo người quản trị "
-        "nhé. Bạn cứ hỏi tiếp về thuế."
+        "Cảm ơn bạn đã góp ý. Mỗi câu thường mất khoảng 15 giây: trợ lý tìm Điều luật, viết câu trả lời rồi kiểm từng "
+        "trích dẫn với văn bản gốc. Gặp lỗi thì bạn báo người quản trị nhé. Bạn cứ hỏi tiếp về thuế."
     ),
     OUT_OF_SCOPE: (
         "Câu này nằm ngoài phạm vi của mình. Mình chỉ tra cứu pháp luật thuế Việt Nam: thuế, phí, lệ phí, hoá đơn, "
