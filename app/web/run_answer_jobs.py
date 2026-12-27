@@ -146,7 +146,8 @@ class AnswerJobs:
         sent = 0
         while True:
             async with job.changed:
-                await job.changed.wait_for(lambda: len(job.lines) > sent or job.finished)
+                # lambda chạy xong ngay trong vòng này, `sent` không đổi giữa chừng
+                await job.changed.wait_for(lambda: len(job.lines) > sent or job.finished)  # noqa: B023
                 new_lines, done = job.lines[sent:], job.finished
             for line in new_lines:
                 yield line

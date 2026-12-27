@@ -69,7 +69,7 @@ The law database holds about 2,850 central-government tax documents split into r
 | Data | PostgreSQL 18 with pgvector and `unaccent`; Apache Tika for Word and PDF files |
 | Web | FastAPI, Jinja2 and plain JavaScript; streamed NDJSON, strict CSP, no build step |
 | Accounts | Argon2id passwords, one-time email codes, OWASP session and CSRF rules |
-| Deployment | Docker Compose; Tailscale for private HTTPS |
+| Deployment | Docker Compose; Tailscale for private HTTPS; GitHub Actions checks every push (ruff, shellcheck, self-checks, migrations on an empty database, image build) and the server pulls only commits that pass |
 
 ## Running it
 
@@ -88,6 +88,7 @@ python -m app.answer.measure_search        # search recall@5 and MRR@10
 python -m app.answer.measure_routes        # routing of loose messages
 python -m app.answer.measure_answers       # full answer path, nothing written to the database
 python -m app.<package>.<module> --check   # self-checks for each module, no network or model needed
+ruff check app                             # lint (pip install ".[dev]")
 ```
 
 ## Known limitations
@@ -105,6 +106,7 @@ app/pipeline/    Dagster assets and the weekly run
 app/answer/      answer graph: routing, search, facts, writing, checks, evaluation
 app/web/         FastAPI app, question queue, accounts, templates, static files
 app/db/          schema migrations and checks
+scripts/         helper scripts, including the server's auto-deploy (deploy_new_commits.sh)
 docs/            design notes in Vietnamese: architecture, components, evaluation, UI, coding rules
 ```
 

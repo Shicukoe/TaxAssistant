@@ -33,7 +33,7 @@ Nếu không kiểm chứng được trọn vẹn một cách nhanh chóng → v
 
 ## Việc không được tự làm — phải hỏi trước
 
-- **Mọi lệnh git**, kể cả lệnh chỉ đọc (`status`, `diff`, `log`, `check-ignore`). Người dùng tự commit và push lên https://github.com/Shicukoe/TaxAssistant.
+- **Mọi lệnh git**, kể cả lệnh chỉ đọc (`status`, `diff`, `log`, `check-ignore`). Người dùng tự commit và push lên https://github.com/Shicukoe/TaxAssistant, trừ khi đã giao rõ việc commit/push cho AI. Khi được giao: message tiếng Việt nói việc đã làm; **không bao giờ** thêm dòng `Co-Authored-By`, "Generated with …" hay dòng ghi công AI nào vào commit hoặc PR.
 - **Hỏi mật khẩu, API key trong chat**, hoặc in giá trị bí mật ra màn hình. Người dùng tự điền `.env`; khi cần kiểm thì chỉ báo có/không, che giá trị.
 - Xóa, di chuyển, dọn dẹp file — trong dự án hay ngoài dự án. Báo rủi ro, để người dùng tự làm.
 - Thêm thư viện mới, thêm nguồn dữ liệu mới, tăng tốc độ tải.

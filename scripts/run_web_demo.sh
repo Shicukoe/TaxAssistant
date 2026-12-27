@@ -18,12 +18,12 @@ export PYTHONUTF8=1 PYTHONIOENCODING=utf-8
 
 if [ -x .venv/bin/python ]; then python=.venv/bin/python; else python=.venv/Scripts/python.exe; fi
 
-if ! curl -s --max-time 3 http://127.0.0.1:9931/health | grep -q '"ok"'; then
+if ! grep -q '"ok"' <<< "$(curl -s --max-time 3 http://127.0.0.1:9931/health)"; then
     echo "Cảnh báo: llama-server chưa chạy — trang Tra cứu vẫn dùng được, Hỏi sẽ báo lỗi." >&2
     echo "Mở cửa sổ khác: bash scripts/run_model_server.sh" >&2
 fi
 
-if command -v tailscale >/dev/null 2>&1 && tailscale serve status 2>/dev/null | grep -q "8000"; then
+if command -v tailscale >/dev/null 2>&1 && grep -q "8000" <<< "$(tailscale serve status 2>/dev/null)"; then
     tailscale serve status | grep -o "https://[^ ]*" | head -1 | sed 's/^/Mở (mọi máy trong tailnet): /'
 else
     echo "Chưa bật tailscale serve — máy khác chưa vào được. Chạy một lần: tailscale serve --bg 8000" >&2

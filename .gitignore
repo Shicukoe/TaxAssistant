@@ -19,3 +19,5 @@ docs/noi-bo/
 # Thư mục tạm Dagster tự tạo khi chạy mà chưa đặt DAGSTER_HOME
 .tmp_dagster_home_*/
 .vscode/
+# log và trạng thái của máy chủ (cron, tự cập nhật code)
+logs/

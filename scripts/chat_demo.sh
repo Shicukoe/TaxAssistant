@@ -15,7 +15,7 @@ export HF_HUB_DISABLE_SYMLINKS_WARNING=1
 
 if [ -x .venv/bin/python ]; then python=.venv/bin/python; else python=.venv/Scripts/python.exe; fi
 
-if ! curl -s --max-time 3 http://127.0.0.1:9931/health | grep -q '"ok"'; then
+if ! grep -q '"ok"' <<< "$(curl -s --max-time 3 http://127.0.0.1:9931/health)"; then
     echo "llama-server chưa chạy — mở cửa sổ khác: bash scripts/run_model_server.sh" >&2
     exit 1
 fi

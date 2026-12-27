@@ -24,6 +24,7 @@
 - Đường dẫn dùng `pathlib.Path`, không ghép chuỗi.
 - Mọi cấu hình lấy từ `app/config.py`. Không gọi `os.getenv` ở chỗ khác. Biến bắt buộc dùng `config.require_env(...)` để báo lỗi kèm cách sửa.
 - Dòng tối đa 120 ký tự (`[tool.ruff]` trong `pyproject.toml`).
+- **Kiểm lỗi trước khi commit** (CI chạy lại, đỏ thì máy chủ không cập nhật): `ruff check app` cho Python — chỉ bật luật bắt lỗi (tên chưa định nghĩa, import/biến thừa, mẫu dễ sinh bug), không ép phong cách; `shellcheck -S warning scripts/*.sh docker/initdb/*.sh` cho bash. Cài: `pip install ".[dev]"`. Báo nhầm thì tắt đúng dòng đó bằng `# noqa: <mã>` kèm lý do, không tắt luật cho cả dự án.
 - **Biểu thức đọc chữ** (ngày, con số, khoảng, dẫn chiếu, nhãn khoản, bỏ dấu) chỉ viết trong `app/answer/read_legal_expressions.py`; câu SQL đọc chữ luật dùng chung chỉ trong `app/answer/load_articles.py`; cách hiện câu trả lời chỉ trong `app/answer/present_answer.py`. Cần biểu thức mới thì thêm vào đó, kèm một dòng trong bài tự kiểm.
 - Chú thích và docstring viết **tiếng Việt**, giải thích *vì sao*, không lặp lại code. Module mở đầu bằng docstring nói nó làm gì và cách chạy.
 - Chú thích mô tả **cách hoạt động và lý do kỹ thuật**, khách quan — không ghi nhật ký: không ngày tháng, không "người dùng chốt", không "gặp lỗi khi…", không "tạm, chưa đo" (việc còn mở ghi ở `noi-bo/progress-tracker.md`). Số đo làm căn cứ cho một lựa chọn thì ghi ngắn kèm nơi có chi tiết (`docs/danh-gia.md`). Lịch sử thay đổi nằm trong git.
@@ -32,7 +33,7 @@
 ## Database
 
 - **psycopg 3, SQL viết tay.** Giá trị luôn truyền bằng tham số `%s`, không bao giờ ghép chuỗi. Tên bảng/database cần động thì dùng `psycopg.sql.Identifier`.
-- **Migration chỉ đi tiến:** file mới `app/db/migrations/NNN_<việc làm>.sql` (ví dụ `002_add_amendment_index.sql`). **Không sửa file migration đã chạy** — muốn đổi thì thêm file mới.
+- **Migration chỉ đi tiến:** file mới `app/db/migrations/NNN_<việc làm>.sql` (ví dụ `002_add_amendment_index.sql`). **Không sửa file migration đã chạy** — muốn đổi thì thêm file mới. Migration phải chạy được với code bản trước (thêm cột/bảng; xoá hay đổi tên để commit sau): máy chủ tự cập nhật hỏng thì quay về code cũ nhưng giữ schema mới (`thanh-phan/trien-khai.md`, Tự cập nhật code).
 - **Ràng buộc đặt ở database** (`CHECK`, `NOT NULL`, khóa ngoại) thay vì kiểm trong Python. Mỗi ràng buộc mới có một dòng trong `check_database.py` chứng minh nó chặn dữ liệu sai.
 - **Một văn bản = một transaction.** Lỗi giữa chừng thì không để lại văn bản nửa vời.
 - Kết nối bằng `config.DATABASE_CONNECTION` (user `taxassistant`).

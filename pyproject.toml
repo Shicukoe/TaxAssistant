@@ -28,6 +28,8 @@ answer = [
     # băm mật khẩu Argon2id (docs/architecture.md, Truy cập và phân quyền — lựa chọn đầu của OWASP Password Storage)
     "argon2-cffi>=25.1,<26",
 ]
+# công cụ kiểm code (docs/code-standards.md, Kiểm lỗi). Ghim đúng phiên bản: bản mới hay thêm luật, CI đang xanh tự đỏ.
+dev = ["ruff==0.17.8"]
 
 # Chỉ đóng gói thư mục app/; data/ là dữ liệu tải về, không phải mã nguồn.
 [tool.setuptools.packages.find]
@@ -35,3 +37,10 @@ include = ["app*"]
 
 [tool.ruff]
 line-length = 120
+
+# Chỉ bắt lỗi, không ép phong cách: tên chưa định nghĩa, import/biến thừa, lỗi cú pháp (F, E4/E7/E9),
+# mẫu dễ sinh bug (B), lỗi kiểu pylint (PLE).
+[tool.ruff.lint]
+select = ["F", "E4", "E7", "E9", "B", "PLE"]
+# B905 (zip thiếu strict=): thêm strict đổi hành vi lúc chạy — không bật đại trà.
+ignore = ["B905"]

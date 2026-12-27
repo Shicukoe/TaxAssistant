@@ -1,0 +1,102 @@
+# Bài kiểm chạy trên GitHub sau mỗi lần push / pull request (docs/thanh-phan/trien-khai.md, Tự cập nhật).
+# Máy chủ chỉ tự cập nhật lên commit có mọi bài kiểm ở đây đạt (scripts/deploy_new_commits.sh hỏi API check-runs).
+# Không lọc theo đường dẫn file: commit chỉ đổi tài liệu cũng phải có kết quả, không thì máy chủ chờ mãi.
+# Không bí mật nào: database ở đây là database trống dựng riêng cho lượt chạy.
+name: Kiểm tra
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  kiem-loi:
+    name: Kiểm lỗi code (ruff, shellcheck)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Cài ruff (phiên bản ghim ở pyproject.toml, nhóm dev)
+        run: pip install ".[dev]"
+      - name: Python — ruff (luật chọn ở pyproject.toml)
+        run: ruff check app --output-format github
+      - name: Bash — shellcheck
+        run: |
+          command -v shellcheck > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q shellcheck; }
+          shellcheck --version | head -2
+          shellcheck -S warning scripts/*.sh docker/initdb/*.sh
+
+  bai-tu-kiem:
+    name: Bài tự kiểm + database trống
+    # ghim 24.04: ubuntu-latest chuyển sang 26.04 từ 11/2026
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      db:
+        # cùng image với docker-compose.yml
+        image: pgvector/pgvector:0.8.7-pg18-trixie
+        env:
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+        ports:
+          - 5432:5432
+    env:
+      PYTHONIOENCODING: utf-8
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: taxassistant
+      PGPASSWORD: mat-khau-chi-de-kiem
+      PGDATABASE: taxassistant
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Cài thư viện
+        run: pip install ".[answer,ingest,pipeline]"
+      - name: Biên dịch mọi file
+        run: python -m compileall -q app
+      - name: Bài tự kiểm của từng module (không cần database, không gọi mạng)
+        run: |
+          failed=0
+          for file in $(grep -rl "def self_check" app --include=*.py | sort); do
+            module=$(echo "${file%.py}" | tr '/' '.')
+            if python -m "$module" --check > /tmp/out.txt 2>&1; then
+              echo "đạt   $module"
+            else
+              echo "::error::HỎNG $module"; cat /tmp/out.txt; failed=1
+            fi
+          done
+          exit $failed
+      - name: Dựng user + database như máy chủ (docker/initdb chạy trong container database)
+        run: |
+          docker exec -i -e POSTGRES_USER=postgres -e APP_DB_PASSWORD="$PGPASSWORD" \
+            "${{ job.services.db.id }}" bash -s < docker/initdb/01_create_app_user.sh
+      - name: Chạy mọi migration trên database trống, kiểm ràng buộc
+        run: |
+          python -m app.db.setup_database
+          python -m app.db.check_database
+
+  build-image:
+    name: Build image web + pipeline
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build đích web
+        run: docker build --target web -t taxassistant-web .
+      - name: Build đích pipeline
+        run: docker build --target pipeline -t taxassistant-pipeline .
+      - name: Code trong image chạy được (bài tự kiểm trong container web)
+        run: docker run --rm taxassistant-web python -m app.web.approve_accounts --check

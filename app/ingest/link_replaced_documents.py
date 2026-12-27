@@ -198,7 +198,7 @@ def link_replaced_documents() -> StageReport:
         for document_id, so_hieu in conn.execute("select id::text, so_hieu from documents where doc_group <> 'VBHN'"):
             by_number[normalize_number(so_hieu)].append(document_id)
         relations = []
-        for document_id, so_hieu, loai, effective_from, chunk_id, text, level, number in conn.execute(SOURCE_SQL).fetchall():
+        for document_id, so_hieu, _loai, effective_from, chunk_id, text, level, number in conn.execute(SOURCE_SQL).fetchall():
             try:
                 for statement in read_statements(text, effective_from):
                     target = normalize_number(statement["number"])

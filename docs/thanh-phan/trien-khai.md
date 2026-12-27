@@ -39,7 +39,33 @@ docker compose up -d
 
 Git Bash: thêm `MSYS_NO_PATHCONV=1` trước các dòng `docker compose exec` (không thì `/tmp/...` bị đổi thành đường dẫn Windows). Ngoài database, máy mới cần `MODELS_DIR` (kiểm SHA-256 sau khi chép), `data/raw` + `data/converted` (khi pipeline đọc lại bản gốc), `TIKA_DIR` (chỉ pipeline), `.env` viết tại máy với bí mật mới. Thư mục `data/` do Docker tạo thuộc `root` → trả cho uid 1000 trước khi giải nén.
 
-Lịch trên máy chủ (cron): sao lưu database hằng đêm, cập nhật dữ liệu hằng tuần lúc không ai hỏi. Cập nhật lỗi → email cho tài khoản quản trị và hiện ở trang Hiệu năng (`../pipeline-du-lieu.md`, Báo khi cập nhật lỗi).
+Lịch trên máy chủ (cron): sao lưu database hằng đêm, cập nhật dữ liệu hằng tuần lúc không ai hỏi, tự cập nhật code 5 phút một lần (dưới đây). Cập nhật lỗi → email cho tài khoản quản trị và hiện ở trang Hiệu năng (`../pipeline-du-lieu.md`, Báo khi cập nhật lỗi).
+
+## Tự cập nhật code
+
+Push lên nhánh `main` → GitHub Actions kiểm → máy chủ tự kéo về. Không mở cổng nào cho GitHub: máy chủ tự hỏi.
+
+**Bài kiểm** (`.github/workflows/kiem-tra.yml`, chạy mọi push kể cả commit chỉ đổi tài liệu):
+
+| Việc | Đạt khi |
+|---|---|
+| Kiểm lỗi code | `ruff check app` và `shellcheck` không báo gì (`../code-standards.md`, Python) |
+| Bài tự kiểm | mọi module có `self_check()` in `PASS` |
+| Database trống | dựng user như máy chủ (`docker/initdb`), chạy mọi migration, `check_database` `PASS` |
+| Build image | build được đích `web` và `pipeline`; code trong image chạy được |
+
+**Máy chủ** (`scripts/deploy_new_commits.sh`, cron `*/5 * * * *`; log `logs/tu-cap-nhat.log`): mỗi lượt lấy `origin/main`, lên bản mới chỉ khi đủ cả:
+
+1. mọi bài kiểm của commit đó đạt (API công khai `check-runs` của GitHub, không cần token);
+2. không ai hỏi trong 10 phút (bật lại web huỷ câu đang trả lời);
+3. pipeline không chạy;
+4. code trên máy không bị sửa tay, và commit mới đi tiếp từ commit đang chạy.
+
+Có migration mới → sao lưu database trước (`taxassistant-truoc-cap-nhat-*.dump` trong thư mục sao lưu). Lên bản mới = build image → migration → bật lại → chờ `/dang-nhap` trả 200 trong 2 phút. Không lên được → quay về commit cũ, đánh dấu commit hỏng (không thử lại, chờ commit sửa), email quản trị kèm 40 dòng log cuối. Migration đã chạy không lùi được — migration luôn phải tương thích với code cũ (thêm cột/bảng, không xoá/đổi tên trong cùng commit).
+
+Trạng thái trong `logs/`: `tu-cap-nhat-da-len.txt` (commit đang chạy), `tu-cap-nhat-hong.txt` (commit bỏ qua), `tu-cap-nhat-build.log` (log lần lên gần nhất). Log chỉ ghi khi trạng thái đổi. Xem trước không đổi gì: `bash scripts/deploy_new_commits.sh --chi-xem`.
+
+Dockerfile cài thư viện trước khi chép code: đổi code chỉ build lại lớp code (vài giây); đổi `pyproject.toml` mới cài lại thư viện.
 
 ## Chạy không qua Docker (máy viết code)
 
@@ -61,6 +87,7 @@ python -m app.db.setup_database && python -m app.db.check_database
 | `scripts/run_pipeline.sh [ui]` | Pipeline một lần, hoặc giao diện Dagster |
 | `scripts/chat_demo.sh` | Chat trong terminal, in state sau từng bước |
 | `scripts/measure_model_speed.ps1` | Đo tốc độ các model viết trên CPU của máy chủ Windows |
+| `scripts/deploy_new_commits.sh [--chi-xem]` | Máy chủ tự lên commit mới đã qua bài kiểm (Tự cập nhật code) |
 
 ## Cấu hình (`.env`, đọc ở `app/config.py`)
 

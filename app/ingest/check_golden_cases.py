@@ -174,7 +174,7 @@ def run_cases() -> list[tuple[str, str, str | None]]:
 
 def main() -> None:
     results = run_cases()
-    for file_id, description, error in results:
+    for _file_id, description, error in results:
         print(f"{'ĐẠT ' if error is None else 'TRƯỢT'}  {description}" + (f"\n        → {error}" if error else ""))
     failed = sum(error is not None for _, _, error in results)
     print(f"{len(results) - failed}/{len(results)} ca đạt")

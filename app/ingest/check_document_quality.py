@@ -46,7 +46,7 @@ class CheckResult:
 
 
 def check_encoding(lines: list[TextLine]) -> CheckResult:
-    bad = [l.text for l in lines if "�" in l.text or sum(c in TCVN3_SIGNATURE for c in l.text) >= 2]
+    bad = [line.text for line in lines if "�" in line.text or sum(c in TCVN3_SIGNATURE for c in line.text) >= 2]
     return CheckResult("ma_chu", not bad, QUARANTINE,
                        f"{len(bad)} dòng còn mã TCVN3 / ký tự hỏng, ví dụ: {bad[0][:80]!r}" if bad else "")
 
@@ -79,7 +79,7 @@ def check_numbering(articles: list[Article], citation_numbers: list[str], lines:
         previous[group] = number
     if articles and articles[0].level == "muc":
         headings = {a.lines[0] for a in articles}
-        start = next((i for i, l in enumerate(lines) if l.text == articles[0].lines[0]), 0)
+        start = next((i for i, line in enumerate(lines) if line.text == articles[0].lines[0]), 0)
         for line in lines[start:]:
             if SIGNATURE_BLOCK.match(line.text):
                 break
@@ -93,7 +93,7 @@ def check_coverage(articles: list[Article], lines: list[TextLine]) -> CheckResul
     """Phần thân — từ đề mục đầu tiên tới khối chữ ký — phải nằm trong Điều / mục (phần mở đầu không tính)."""
     if not articles:
         return CheckResult("do_phu", True, WARNING, "")
-    texts = [l.text for l in lines]
+    texts = [line.text for line in lines]
     start = next((i for i, t in enumerate(texts) if t == articles[0].lines[0]), 0)
     end = next((i for i in range(start, len(texts)) if SIGNATURE_BLOCK.match(texts[i])), len(texts))
     inside = {line for article in articles for line in article.lines}
