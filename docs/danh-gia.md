@@ -42,6 +42,7 @@ Chỉ số lấy từ nghiên cứu đã công bố (danh mục cuối file); ch
 - **Loại thuế, loại câu hỏi** (từ khoá, model khi từ khoá không ra): nhãn phải thuộc danh sách cố định; chỉ dùng để ưu tiên. Bài đo: precision / recall từng loại thuế; độ chính xác loại câu hỏi và bảng nhầm lẫn (nhầm "vi phạm" thành "tra cứu" là lỗi nặng nhất); recall@5 có / không ưu tiên loại thuế.
 - **Hướng sau:** khi đủ vài trăm câu có nhãn, thay model bằng một classifier encoder nhỏ chạy trên máy (cùng câu ra cùng nhãn, có xác suất); mốc so rẻ nhất là embedding + logistic regression; hiệu chỉnh xác suất bằng temperature scaling trên tập kiểm định, đo ECE [Guo].
 - **Tách câu nhiều ý:** câu tách ra chỉ dùng để tìm; tách hỏng thì tìm bằng cả câu. Bài đo tạm: tỷ lệ mảng luật cần có được ít nhất một Điều đúng, trước và sau khi tách.
+- **Bài đo tầng hiểu câu hỏi** (`python -m app.answer.measure_routes`): loại tin nhắn, chữ cần có trong câu tìm, ý định (tin nhắn có nhãn `y_dinh`), số ý, phiên bản prompt. **Tầng tìm nhận đầu ra của tầng này** (`python -m app.answer.measure_search --qua-khung`): Điều đúng có trong các Điều đưa model khi tìm bằng các câu tìm của khung, so với tìm bằng câu gốc — khung không được làm tìm kém đi.
 
 ## 5. Viết câu trả lời
 
@@ -72,7 +73,15 @@ Công đoạn rủi ro nhất: các công cụ tra cứu luật thương mại d
 
 ### Bài đo cả luồng
 
-`python -m app.answer.measure_answers [--out file.json]` — chạy đủ luồng trả lời (model, guardrail thật, không ghi database) trên bộ câu của mục 3. Chỉ số: câu có ít nhất một trích dẫn đạt, câu dẫn đúng văn bản cần có, trích dẫn bị bỏ, link căn cứ trỏ sai văn bản (phải bằng 0), câu đầu trả lời thẳng, câu đầu còn chép dòng nguồn / chỗ dẫn (sau mọi guardrail), số từ, token vào / ra của lần gọi viết, giây tới khi kết luận bắt đầu hiện, thời gian trung bình / chậm nhất, câu lỗi. Đo tốc độ thì tắt bộ nhớ đệm prompt của `llama-server` (`--cache-ram 0`): chạy lại cùng ngữ cảnh thì server lấy prompt từ bộ nhớ, số giây không thật. Đổi prompt, model, cách đưa ngữ cảnh → chạy lại, so với số đo hiện tại (quy tắc bất biến số 10). File `--out` để ngoài repo.
+`python -m app.answer.measure_answers [--out file.json] [--luu-goi thư_mục]` — chạy đủ luồng trả lời (model, guardrail thật, không ghi database) trên bộ câu của mục 3. Chỉ số: câu có ít nhất một trích dẫn đạt, câu dẫn đúng văn bản cần có, trích dẫn bị bỏ, link căn cứ trỏ sai văn bản (phải bằng 0), câu đầu trả lời thẳng, câu đầu còn chép dòng nguồn / chỗ dẫn (sau mọi guardrail), số từ, token vào / ra của lần gọi viết, giây tới khi kết luận bắt đầu hiện, thời gian trung bình / chậm nhất, câu lỗi. Đo tốc độ thì tắt bộ nhớ đệm prompt của `llama-server` (`--cache-ram 0`): chạy lại cùng ngữ cảnh thì server lấy prompt từ bộ nhớ, số giây không thật. Đổi prompt, model, cách đưa ngữ cảnh → chạy lại, so với số đo hiện tại (quy tắc bất biến số 10). File `--out` để ngoài repo.
+
+### Bài đo theo tầng
+
+Mỗi tầng dùng model có bài đo riêng trên **đầu vào cố định**, để sửa prompt một tầng không lẫn với thay đổi ở tầng khác:
+
+- `measure_answers --luu-goi <thư mục>` ghi khung, gói ngữ cảnh (`ContextPackage`) và bản nháp của từng câu.
+- `python -m app.answer.measure_writing <thư mục>` chạy lại tầng viết + tầng kiểm trên các gói đó (không hiểu lại, không tìm lại) — cùng chỉ số với bài đo cả luồng. `--chi-kiem`: chỉ tầng kiểm trên bản nháp đã lưu, không gọi model (đổi guardrail). `--ngan-sach N`: đóng gói lại với N ký tự ngữ cảnh rồi viết.
+- Mọi bài đo ghi **phiên bản prompt** của từng lời gọi (`call_model.prompt_version`: băm prompt hệ thống + `response_format` lấy từ request) — prompt nằm nguyên trong `model_calls.request`, không có cột phiên bản riêng.
 
 **Chọn model Cloudflare / OpenRouter:** đo trên máy chủ (database đầy đủ), mỗi lần một nơi gọi (`LLM_PROVIDERS=cloudflare` hoặc `LLM_PROVIDERS=openrouter`) để lỗi không bị nơi dự phòng che: `measure_routes`, `measure_answers` trên 22 câu, cùng bộ câu mẹ đã chấm Sai / Chưa đủ (file riêng, không lên git — câu thật của người dùng). Thử lần lượt từ model rẻ nhất (nhiều lượt miễn phí nhất); model đầu tiên đạt thì dừng. Đạt khi không xấu hơn mốc Qwen3.5-2B quá nhiễu (1 câu): trích dẫn đạt ≥ 20/22, dẫn đúng văn bản ≥ 20/22, link sai 0, câu lỗi 0, định tuyến ≥ 15/16, f2 không đạt ≤ 1/22; câu của mẹ do người đọc chấm. Cột `model` của mỗi câu cho biết câu nào đã chuyển sang model dự phòng. Model dự phòng trên OpenRouter đo cùng ngưỡng; gói miễn phí 50 lượt/ngày nên bộ 22 câu (~60 lượt) phải chia hai ngày, hoặc đo nửa bộ.
 

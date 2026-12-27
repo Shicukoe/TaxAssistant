@@ -153,8 +153,10 @@ def facts_block(range_facts: list[dict], calendar_notes: list[dict]) -> str:
         f"- {line}" for line in lines) + "\n</du_kien>"
 
 
-async def pack_context(frame: QuestionFrame, articles: list[dict], calendar_notes: list[dict]) -> ContextPackage:
-    """Gói ngữ cảnh cho tầng viết. Không có Điều → gói rỗng (tầng viết không gọi model)."""
+async def pack_context(frame: QuestionFrame, articles: list[dict], calendar_notes: list[dict],
+                       budget: int | None = None) -> ContextPackage:
+    """Gói ngữ cảnh cho tầng viết. Không có Điều → gói rỗng (tầng viết không gọi model). `budget`: số ký tự ngữ cảnh —
+    chỉ bộ đo đặt (so ngân sách, measure_writing --ngan-sach); mặc định theo số ý."""
     package = ContextPackage(
         question=frame.question, understood=frame.search_text or frame.question, as_of_date=frame.as_of_date,
         parts=frame.search_parts, intent=frame.intent, articles=articles, context="", unit_table={}, range_facts=[],
@@ -163,7 +165,7 @@ async def pack_context(frame: QuestionFrame, articles: list[dict], calendar_note
         return package
     chunk_ids = [a["chunk_id"] for a in articles]
     texts, spans = await load_chunk_texts(chunk_ids), await load_provision_spans(chunk_ids)
-    budget = MULTI_PART_CONTEXT_CHAR_BUDGET if len(frame.search_parts) > 1 else CONTEXT_CHAR_BUDGET
+    budget = budget or (MULTI_PART_CONTEXT_CHAR_BUDGET if len(frame.search_parts) > 1 else CONTEXT_CHAR_BUDGET)
     package.context, package.unit_table, package.range_facts = build_context(
         articles, texts, spans, " ".join([frame.question, *frame.search_parts]), frame.question, budget)
     return package

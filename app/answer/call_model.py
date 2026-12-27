@@ -12,6 +12,7 @@ Bài tự kiểm (không gọi mạng): python -m app.answer.call_model --check
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -233,6 +234,14 @@ def request_body(provider: Provider, messages: list[dict], purpose: str, max_tok
     if stream:
         body |= {"stream": True, "stream_options": {"include_usage": True}}
     return body
+
+
+def prompt_version(request: dict) -> str:
+    """Phiên bản prompt của một lời gọi: băm prompt hệ thống (đã gồm khuôn JSON với model ngoài) + response_format.
+    Không có cột riêng — prompt nằm nguyên trong model_calls.request (migration 011); bộ đo ghi băm này kèm số đo."""
+    system = next((m["content"] for m in request.get("messages", []) if m.get("role") == "system"), "")
+    payload = json.dumps([system, request.get("response_format")], ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(payload.encode()).hexdigest()[:8]
 
 
 def example_of(schema: dict) -> object:
@@ -551,6 +560,10 @@ async def embed_texts(texts: list[str]) -> list[list[float]]:
 
 
 def self_check() -> None:
+    version = prompt_version({"messages": [{"role": "system", "content": "A"}, {"role": "user", "content": "x"}]})
+    assert version == prompt_version({"messages": [{"role": "system", "content": "A"}, {"role": "user", "content": "y"}]}), \
+        "câu hỏi khác, cùng prompt → cùng phiên bản"
+    assert version != prompt_version({"messages": [{"role": "system", "content": "B"}]}) and len(version) == 8
     schema = {"type": "object", "additionalProperties": False, "required": ["can_cu", "co_can_cu"],
               "properties": {"can_cu": {"type": "array", "maxItems": 2, "items": {
                   "type": "object", "required": ["ma"], "properties": {"ma": {"enum": ["1", "1.2"]}}}},

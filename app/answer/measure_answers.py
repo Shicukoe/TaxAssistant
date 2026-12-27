@@ -14,9 +14,14 @@ Chỉ số:
   - văn phong: số từ của câu trả lời, số câu mở đầu bằng "Theo" / "Căn cứ", số câu mà đoạn đầu còn chép dòng nguồn /
     chỗ dẫn sau mọi guardrail (COPIED_SOURCE_LEFT).
 
-Chạy (cần llama-server model viết, server embedding, Postgres; mất 15–30 phút trên CPU):
+  - phiên bản prompt (call_model.prompt_version) của từng lời gọi — biết số đo ứng với prompt nào.
+
+Chạy (cần model viết, server embedding, Postgres):
     python -m app.answer.measure_answers                          in từng câu và bảng tổng
     python -m app.answer.measure_answers --out ket_qua.json       ghi thêm chi tiết từng câu (để so giữa hai lần đo)
+    python -m app.answer.measure_answers --luu-goi <thư mục>      ghi khung + gói ngữ cảnh + bản nháp của từng câu —
+                                                                  đầu vào cố định cho measure_writing (đo riêng tầng
+                                                                  viết và tầng kiểm, không tìm lại)
     python -m app.answer.measure_answers bo_cau.json              bộ câu khác, cùng dạng {"cau_hoi": [{"hoi", "dung"?,
                                                                   "noi_tiep"?}]} — noi_tiep: hỏi tiếp câu ngay trước
 Nơi gọi model theo LLM_PROVIDERS (config.provider_order); đo một model ngoài thì đặt riêng nơi đó, vd.
@@ -32,13 +37,20 @@ import re
 import sys
 import time
 from collections import Counter
+from dataclasses import asdict
+from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 
 import psycopg
 
 from app import config
 from app.answer.answer_question import AnsweredQuestion, answer_question
-from app.answer.call_model import providers
+from app.answer.call_model import prompt_version, providers
+from app.answer.check_answer import CheckedAnswer
+from app.answer.frame_question import QuestionFrame
+from app.answer.pack_context import ContextPackage
+from app.answer.write_answer import Draft
 from app.answer.present_answer import citation_view, is_dropped
 from app.web import read_library
 
@@ -78,15 +90,61 @@ async def anchors_of_pages(document_ids: set[str]) -> dict[str, set[str]]:
     return anchors
 
 
+def result_fields(checked: CheckedAnswer, draft: Draft | None, package: ContextPackage | None,
+                  model_calls: list[dict]) -> dict:
+    """Các ô bộ đo đọc từ kết quả các tầng (cả luồng: result_of; chỉ tầng viết + kiểm: measure_writing)."""
+    return {"citations": checked.citations, "write_calls": draft.model_calls if draft else [],
+            "guardrail_checks": checked.guardrail_checks, "draft": checked.draft, "has_cause": checked.has_cause,
+            "intent": package.intent if package else None, "unverified_numbers": checked.unverified_numbers,
+            "prompt_versions": {call["step"]: prompt_version(call["request"]) for call in model_calls
+                                if call.get("request")}}
+
+
 def result_of(answered: AnsweredQuestion | None) -> dict:
     """Các ô bộ đo đọc từ kết quả của luồng; câu lỗi → rỗng."""
     if answered is None:
         return {}
-    checked = answered.checked
-    return {"citations": checked.citations, "write_calls": answered.draft.model_calls if answered.draft else [],
-            "guardrail_checks": checked.guardrail_checks, "draft": checked.draft, "has_cause": checked.has_cause,
-            "intent": answered.package.intent if answered.package else None,
-            "unverified_numbers": checked.unverified_numbers}
+    return result_fields(answered.checked, answered.draft, answered.package, answered.model_calls())
+
+
+# --- Lưu / đọc đầu vào cố định của tầng viết ---
+
+def to_json(value: object) -> str:
+    """JSON giữ được ngày (Điều mang ngày hiệu lực, ngày ban hành) để đọc lại đúng kiểu."""
+    def default(item: object) -> object:
+        if isinstance(item, datetime):
+            return {"__datetime__": item.isoformat()}
+        if isinstance(item, date):
+            return {"__date__": item.isoformat()}
+        if isinstance(item, Decimal):
+            return float(item)
+        raise TypeError(f"không ghi được {type(item).__name__}")
+    return json.dumps(value, ensure_ascii=False, default=default)
+
+
+def from_json(text: str) -> object:
+    def restore(item: dict) -> object:
+        if item.keys() == {"__date__"}:
+            return date.fromisoformat(item["__date__"])
+        if item.keys() == {"__datetime__"}:
+            return datetime.fromisoformat(item["__datetime__"])
+        return item
+    return json.loads(text, object_hook=restore)
+
+
+def save_turn(folder: Path, index: int, item: dict, answered: AnsweredQuestion | None) -> None:
+    """Một câu của bộ đo: câu hỏi, khung, gói ngữ cảnh, bản nháp — measure_writing đọc lại."""
+    saved = {"item": item, "frame": answered.frame.saved() if answered else None,
+             "package": asdict(answered.package) if answered and answered.package else None,
+             "draft": answered.draft.content if answered and answered.draft else None}
+    (folder / f"{index:02d}.json").write_text(to_json(saved), encoding="utf-8")
+
+
+def load_turn(path: Path) -> dict:
+    """Đọc lại một câu đã lưu: item, frame (QuestionFrame), package (ContextPackage | None), draft (dict | None)."""
+    saved = from_json(path.read_text(encoding="utf-8"))
+    return {"item": saved["item"], "frame": QuestionFrame(**saved["frame"]) if saved["frame"] else None,
+            "package": ContextPackage(**saved["package"]) if saved["package"] else None, "draft": saved["draft"]}
 
 
 def question_row(item: dict, state: dict, seconds: float, error: str | None, link_problems: list[str],
@@ -110,7 +168,7 @@ def question_row(item: dict, state: dict, seconds: float, error: str | None, lin
         "trich_dan_dat": len(verified), "trich_dan_bo": sum(is_dropped(c) for c in citations),
         "dan_dung_van_ban": bool(expected & {c.get("so_hieu") for c in verified}),
         "co_can_cu": state.get("has_cause"), "link_sai": link_problems,
-        "y_dinh": state.get("intent"),
+        "y_dinh": state.get("intent"), "phien_ban_prompt": state.get("prompt_versions") or {},
         "cau_dau_thang": checks.get("b3_cau_dau_thang"),
         "dan_khoi_khop_khoang": checks.get("b4_dan_khoi_khop_khoang"),
         # tên phép kiểm không đạt — đếm theo tầng ở summarize
@@ -155,6 +213,10 @@ def summarize(rows: list[dict]) -> dict:
         "so_tu": average([row.get("so_tu") for row in written]),
         "mo_dau_theo": sum(bool(row.get("mo_dau_theo")) for row in rows),
         "cau_dau_chep_nguon": sum(bool(row.get("cau_dau_chep_nguon")) for row in rows),
+        # "bước:băm" → số câu: hai lần đo so được khi biết mỗi lần chạy prompt nào
+        "phien_ban_prompt": dict(sorted(Counter(f"{step}:{version}" for row in rows
+                                                for step, version in (row.get("phien_ban_prompt") or {}).items())
+                                        .items())),
     }
 
 
@@ -166,7 +228,21 @@ async def chunk_documents_of(states: list[dict]) -> dict[int, str]:
         return dict(await (await conn.execute(CHUNK_DOCUMENTS_SQL, (chunk_ids,))).fetchall())
 
 
-async def measure(path: Path, out: Path | None) -> dict:
+async def checked_row(item: dict, state: dict, seconds: float, error: str | None,
+                      first_text_seconds: float | None = None) -> dict:
+    """question_row kèm kiểm link căn cứ (đọc database) — dùng chung cho đo cả luồng và đo tầng viết."""
+    citations = state.get("citations") or []
+    chunk_documents = await chunk_documents_of([state])
+    anchors = await anchors_of_pages({c["document_id"] for c in citations if c.get("trang_thai") == "dat"})
+    return question_row(item, state, seconds, error, citation_link_problems(citations, chunk_documents, anchors),
+                        first_text_seconds)
+
+
+PRINTED_FIELDS = ("hoi", "giay", "giay_thay_ket_luan", "token_vao", "token_ra", "trich_dan_dat", "trich_dan_bo",
+                  "dan_dung_van_ban", "y_dinh", "cau_dau_thang", "link_sai", "model", "du_phong", "loi")
+
+
+async def measure(path: Path, out: Path | None, save_folder: Path | None = None) -> dict:
     questions = json.loads(path.read_text(encoding="utf-8"))["cau_hoi"]
     rows, answered = [], None
     for item in questions:
@@ -186,16 +262,11 @@ async def measure(path: Path, out: Path | None) -> dict:
             error = f"{type(exc).__name__}: {exc}"
         seconds = time.perf_counter() - started
         state = result_of(answered)
-        citations = state.get("citations") or []
-        chunk_documents = await chunk_documents_of([state])
-        anchors = await anchors_of_pages({c["document_id"] for c in citations if c.get("trang_thai") == "dat"})
-        row = question_row(item, state, seconds, error, citation_link_problems(citations, chunk_documents, anchors),
-                           first_text)
+        if save_folder:
+            save_turn(save_folder, len(rows), item, answered)
+        row = await checked_row(item, state, seconds, error, first_text)
         rows.append(row)
-        print(json.dumps({key: row[key] for key in ("hoi", "giay", "giay_thay_ket_luan", "token_vao", "token_ra",
-                                                     "trich_dan_dat", "trich_dan_bo", "dan_dung_van_ban", "y_dinh",
-                                                     "cau_dau_thang", "link_sai", "model", "du_phong", "loi")},
-                         ensure_ascii=False), flush=True)
+        print(json.dumps({key: row[key] for key in PRINTED_FIELDS}, ensure_ascii=False), flush=True)
         if out:
             out.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
     return summarize(rows)
@@ -219,13 +290,17 @@ def self_check() -> None:
                      "cau_dau_thang": "0/0", "dan_khoi_khop_khoang": "0/0", "guardrail_khong_dat": {},
                      "cau_loi": 1, "model": {}, "du_phong": 0, "giay_trung_binh": 30.0, "giay_cham_nhat": 30.0, "giay_thay_ket_luan": None,
                      "token_vao": None, "token_ra": None, "so_tu": None, "mo_dau_theo": 0,
-                     "cau_dau_chep_nguon": 0}, total
+                     "cau_dau_chep_nguon": 0, "phien_ban_prompt": {}}, total
     written = question_row(item, {**state, "write_calls": [{"input_tokens": 3000, "output_tokens": 200, "model": "m",
                                                              "fallback_reason": "Cloudflare: hết lượt"}],
                                   "draft": {"ket_luan": "Theo Điều 13, phạt 8 triệu."}}, 40, None, [], 12.34)
     assert written["giay_thay_ket_luan"] == 12.3 and written["so_tu"] == 6 and written["mo_dau_theo"]
     assert summarize([written])["token_ra"] == 200
     assert summarize([written])["model"] == {"m": 1} and summarize([written])["du_phong"] == 1, "đếm câu dùng dự phòng"
+    versioned = question_row(item, {**state, "prompt_versions": {"write_answer": "ab12cd34"}}, 1, None, [])
+    assert summarize([versioned, versioned])["phien_ban_prompt"] == {"write_answer:ab12cd34": 2}
+    value = {"ngay": date(2026, 1, 1), "luc": datetime(2026, 1, 1, 7, 30), "diem": Decimal("0.5"), "ma": {"1": [1, 0, 9]}}
+    assert from_json(to_json(value)) == {**value, "diem": 0.5}, "ngày đọc lại đúng kiểu"
     print("PASS")
 
 
@@ -233,13 +308,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Đo cả luồng trả lời trên bộ câu hỏi")
     parser.add_argument("file", nargs="?", type=Path, default=DEFAULT_FILE)
     parser.add_argument("--out", type=Path, help="ghi chi tiết từng câu ra file JSON")
+    parser.add_argument("--luu-goi", type=Path, help="thư mục ghi khung + gói ngữ cảnh + bản nháp của từng câu")
     parser.add_argument("--check", action="store_true", help="chạy bài tự kiểm")
     args = parser.parse_args()
+    if args.luu_goi:
+        args.luu_goi.mkdir(parents=True, exist_ok=True)
     if args.check:
         self_check()
         return
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None  # psycopg async (code-standards.md)
-    total = asyncio.run(measure(args.file, args.out), loop_factory=loop_factory)
+    total = asyncio.run(measure(args.file, args.out, args.luu_goi), loop_factory=loop_factory)
     print("\nthứ tự gọi: " + " → ".join(f"{provider.name} ({provider.model}, thông số "
                                        f"{config.sampling_of(provider.model)})" for provider in providers()))
     print(json.dumps(total, ensure_ascii=False))
