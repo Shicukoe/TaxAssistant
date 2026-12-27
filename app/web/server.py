@@ -134,6 +134,7 @@ def has_proxy_secret(request: Request) -> bool:
 
 def with_security_headers(response):
     response.headers.update(SECURITY_HEADERS)
+    response.headers["X-App-Version"] = config.APP_VERSION  # script tự cập nhật kiểm qua địa chỉ internet
     # Vercel lưu đệm theo header của app — trang đã đăng nhập không bao giờ được nằm trong bộ đệm dùng chung
     response.headers.setdefault("Cache-Control", "no-store")
     return response
@@ -495,6 +496,7 @@ def self_check() -> None:
     assert client.post("/dang-nhap", headers={PROXY_SECRET_HEADER: secret[:-1] + "x"}).status_code == 403
     page = client.get("/dang-nhap", headers={PROXY_SECRET_HEADER: secret})
     assert page.status_code == 200 and page.headers["cache-control"] == "no-store"
+    assert page.headers["x-app-version"] == config.APP_VERSION
     static = client.get("/static/app.css", headers={PROXY_SECRET_HEADER: secret})
     assert static.status_code == 200 and static.headers["cache-control"] == "no-cache"
     config.INTERNET_PROXY_SECRET = "ngan"  # mã ngắn: cổng internet không bao giờ nhận, kể cả khi gửi đúng mã đó

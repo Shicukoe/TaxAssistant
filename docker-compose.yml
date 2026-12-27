@@ -91,6 +91,8 @@ services:
     build:
       context: .
       target: web
+      args:
+        APP_VERSION: ${APP_VERSION:-dev}  # scripts/deploy_new_commits.sh đặt = commit đang lên
     image: taxassistant-web
     env_file: .env
     environment:

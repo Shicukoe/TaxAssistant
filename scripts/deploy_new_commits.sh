@@ -17,6 +17,7 @@ set -uo pipefail
 
 QUIET_MINUTES=10          # có câu hỏi trong chừng này phút → chờ (khởi động lại web huỷ câu đang chạy)
 WEB_READY_SECONDS=120     # web phải trả /dang-nhap 200 trong chừng này giây sau khi bật lại
+INTERNET_READY_SECONDS=120  # địa chỉ internet (Vercel → Funnel) phải trả đúng bản mới trong chừng này giây
 
 log() { echo "$(date '+%F %T') [tu-cap-nhat] $*"; }
 
@@ -51,6 +52,7 @@ main() {
 
   # Đưa máy về đúng commit $1 rồi chạy: build, migration, bật lại, chờ web trả lời.
   release() {
+    export APP_VERSION="${1:0:12}"  # Dockerfile gắn vào image → header X-App-Version
     git reset -q --hard "$1" \
       && docker compose --profile pipeline build -q web pipeline \
       && docker compose run --rm -T web python -m app.db.setup_database \
@@ -66,6 +68,28 @@ main() {
     done
     echo "web không trả /dang-nhap 200 sau ${WEB_READY_SECONDS} giây"
     docker compose logs --tail 40 web
+    return 1
+  }
+
+  # Sau khi lên: gọi app qua địa chỉ internet (.env WEB_INTERNET_ORIGIN; trống → bỏ qua). Header X-App-Version phải là
+  # commit vừa lên. Không đạt → log + email; không quay về vì bản mới đã chạy đúng trên máy, lỗi nằm ở Vercel / Funnel.
+  check_internet_path() {
+    local commit=$1 origin headers="" waited=0
+    origin=$(grep -E '^WEB_INTERNET_ORIGIN=' .env 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '\r"' | sed 's#/*$##')
+    [ -n "$origin" ] || return 0
+    while [ "$waited" -lt "$INTERNET_READY_SECONDS" ]; do
+      headers=$(curl -s -D - -o /dev/null --max-time 15 "$origin/dang-nhap" | tr -d '\r')
+      if grep -qi "^x-app-version: ${commit:0:12}$" <<< "$headers"; then
+        log "qua internet ($origin): đúng bản ${commit:0:7}"; return 0
+      fi
+      sleep 5; waited=$((waited + 5))
+    done
+    local seen
+    seen=$(grep -iE '^HTTP/|^x-app-version:|^x-vercel-error:' <<< "$headers" | tr '\n' ' ')
+    log "qua internet ($origin) KHÔNG trả bản ${commit:0:7} sau ${INTERNET_READY_SECONDS} giây: ${seen:-không kết nối được}"
+    alert "Địa chỉ internet không trả bản mới ${commit:0:7}" "Bản ${commit:0:7} đã lên máy chủ và chạy đúng trên 127.0.0.1, nhưng $origin không trả bản này sau ${INTERNET_READY_SECONDS} giây.
+Thấy: ${seen:-không kết nối được}
+Xem: trên Windows máy chủ 'tailscale funnel status' (phải có :8443 → http://127.0.0.1:8001); curl -I http://127.0.0.1:8001/dang-nhap (phải 403); trang Vercel của project. Mạng riêng (tailscale serve) không bị ảnh hưởng."
     return 1
   }
 
@@ -158,6 +182,7 @@ else:
   if release "$target" > "$build_log" 2>&1; then
     echo "$target" > "$deployed_file"
     note "đã lên ${target:0:7} sau $((SECONDS - started)) giây"
+    check_internet_path "$target"
     # Dọn sau khi đã lên: image cũ mất tên khi build ra bản mới (image treo); cache build giữ tối đa 3 GB, xoá phần
     # lâu nhất. Không xoá theo thời gian: cache trúng không cập nhật mốc "dùng gần nhất", lớp thư viện đang dùng
     # trông như cũ. Không `image prune -a`: image pipeline không có container chạy nhưng lượt thứ Hai cần.

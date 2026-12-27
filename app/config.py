@@ -50,6 +50,9 @@ PIPELINE_STATUS_FILE = PROJECT_ROOT / os.getenv("PIPELINE_STATUS_FILE", "./data/
 JAVA_EXE = Path(os.getenv("JAVA_EXE", "D:/tools/java/jdk-21.0.12.1+1-jre/bin/java.exe"))
 TIKA_APP_JAR = Path(os.getenv("TIKA_APP_JAR", "D:/tools/tika/tika-app-4.1.0.jar"))
 
+# Commit đang chạy (Dockerfile gắn lúc build, scripts/deploy_new_commits.sh đặt) — header X-App-Version
+APP_VERSION = os.getenv("APP_VERSION", "dev")
+
 # --- Web app (app/web) — nghe 127.0.0.1; máy khác vào qua tailscale serve (HTTPS, docs/architecture.md) ---
 WEB_HOST = os.getenv("WEB_HOST", "127.0.0.1")
 WEB_PORT = int(os.getenv("WEB_PORT", "8000"))

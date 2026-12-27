@@ -18,6 +18,10 @@ RUN pip install ".[answer]" && rm -rf build taxassistant.egg-info
 
 FROM libraries AS web
 COPY app ./app
+# Commit đang chạy → header X-App-Version (scripts/deploy_new_commits.sh kiểm qua địa chỉ internet sau mỗi lần lên).
+# Đặt sau COPY: đổi commit chỉ build lại lớp này, không đụng lớp thư viện.
+ARG APP_VERSION=dev
+ENV APP_VERSION=${APP_VERSION}
 USER app
 CMD ["python", "-m", "app.web.server"]
 
