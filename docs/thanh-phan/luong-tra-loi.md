@@ -134,9 +134,9 @@ Chi tiết từng guardrail: `../danh-gia.md`, mục 5. Thứ tự trong `check_
 4. Sửa thứ trong tuần ghi sai cạnh một ngày đủ năm.
 5. Con số và ngày có căn cứ — căn cứ của một điểm gồm câu dẫn của khoản chứa nó (c).
 6. Câu đầu trả lời thẳng theo ý định (b3), dẫn khối khớp khoảng (b4).
-7. **Không có căn cứ** (không có Điều, không trích dẫn nào đối chiếu đạt, hoặc `tra_loi` chép nguyên câu ví dụ của prompt mà con số không có trong căn cứ — b7; cờ `co_can_cu` của model chỉ ghi lại, không quyết) → kết luận là câu mẫu "Chưa tìm thấy quy định khớp…" kèm gợi ý hỏi rõ hơn; không hiện chữ model đoán, không hiện trích dẫn.
+7. **Không có căn cứ** (không có Điều, không trích dẫn nào đối chiếu đạt; cờ `co_can_cu` của model chỉ ghi lại, không quyết) → kết luận là câu mẫu "Chưa tìm thấy quy định khớp…" kèm gợi ý hỏi rõ hơn; không hiện chữ model đoán, không hiện trích dẫn.
 
-Mỗi phép kiểm ghi một dòng cùng dạng vào `guardrail_checks`: `{tang, ten, dat, hanh_dong, chi_tiet}`. Tầng 1 hành vi theo ý định, tầng 3 trường hợp biên.
+Tầng và hành động của từng phép kiểm khai báo ở một bảng (`GUARDRAILS`). Mỗi phép kiểm ghi một dòng cùng dạng vào `guardrail_checks`: `{tang, ten, dat, hanh_dong, chi_tiet}`. Tầng 1 hành vi theo ý định, tầng 3 trường hợp biên.
 
 ## Hiện ra
 
@@ -153,7 +153,7 @@ Chỉ bước cuối (`save_answer`) ghi database, trong một transaction: `que
 | Thêm một ý định | một dòng trong `POLICIES` (`answer_policies.py`) + một ca trong bài tự kiểm |
 | Đọc thêm một dạng biểu thức (ngày, tiền, dẫn chiếu) | `read_legal_expressions.py` + bài tự kiểm (cả cặp diễn đạt) |
 | Thêm một dữ kiện code tính | `compute_facts.py`, đưa vào `<du_kien>` trong `write_answer.facts_block` |
-| Thêm một guardrail | `check_answer.py`, ghi bằng `guardrail_result`; thêm dòng vào `../danh-gia.md` |
+| Thêm một guardrail | một dòng trong `GUARDRAILS` (`check_answer.py`: tầng, hành động) + `guardrail_result` trong `check_citations`; thêm dòng vào `../danh-gia.md` |
 | Đổi prompt của một tầng | hằng số prompt trong module của tầng đó (`frame_question.py`, `write_answer.py`); đo lại tầng đó và cả luồng |
 | Đổi cách hiện câu trả lời | `present_answer.py` + `app/web/static/hoi.js` |
 | Đổi model | Cloudflare: `CLOUDFLARE_MODEL`; OpenRouter: `OPENROUTER_MODEL` (chỉ `:free`); trên máy: `LLM_MODEL_FILE`, `LLM_MODEL`. Model mới thì thêm vào `config.SAMPLING_BY_MODEL` (thông số theo model card), đo lại |

@@ -33,6 +33,12 @@ TAX_NAME = re.compile(
     r"|gtgt|tndn|tncn|ttdb|bvmt)\b|\bthue (?:tai nguyen|xuat khau|nhap khau|su dung dat(?: phi)?(?: nong nghiep)?)\b"
     r"|\b(?:le phi|thue) (?:mon bai|truoc ba)\b")
 
+# --- Chữ lạ ---
+# Chữ ngoài bảng chữ Latin (có dấu tiếng Việt), số, dấu câu thường gặp: model nhỏ đôi khi sinh một ký tự chữ Hán,
+# Kirin… lạc vào câu ("thu nhập宅") — không phải chữ của câu trả lời
+FOREIGN_SCRIPT = re.compile(r"[Ͱ-ϿЀ-ӿ֐-ۿ฀-๿ᄀ-ᇿ぀-ヿ"
+                            r"㐀-䶿一-鿿가-힯豈-﫿]+")
+
 # --- Con số ---
 NUMBER_PATTERN = re.compile(r"\d+(?:[.,]\d+)*\s*%?")
 # Khoảng "từ 61 ngày đến 90 ngày", "từ trên 20 triệu đồng đến 50 triệu đồng" (đã bỏ dấu)

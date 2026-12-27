@@ -19,7 +19,7 @@ from datetime import date
 
 from app.answer.answer_policies import BY_INTENT, detect_intent
 from app.answer.call_model import ModelUnavailableError, ask_model_for_json
-from app.answer.read_legal_expressions import find_as_of_date, remove_diacritics
+from app.answer.read_legal_expressions import FOREIGN_SCRIPT, find_as_of_date, remove_diacritics
 
 # Loại tin nhắn. Hai loại nhận bằng quy tắc, rẽ nhánh riêng trong answer_question: chào hỏi, khái niệm. Ba loại không phải
 # câu hỏi thuế (lời gọi phân tích) → câu trả lời mẫu (answer_simple_questions.FALLBACK_ANSWERS).
@@ -207,7 +207,8 @@ def analysis_message(previous_question: str, question: str) -> str:
 
 
 def one_line(text: str | None) -> str:
-    return " ".join((text or "").split())
+    """Một dòng, bỏ ký tự lạ (chuỗi chạm giới hạn độ dài có khi kết thúc bằng một ký tự chữ khác: "mức xử phạt,ร")."""
+    return " ".join(FOREIGN_SCRIPT.sub("", text or "").split())
 
 
 def read_analysis(labels: dict, question: str, previous_question: str = "") -> Analysis:
@@ -284,6 +285,7 @@ def self_check() -> None:
     assert (analysis.kind, analysis.search_parts) == (ABOUT_APP, ["sao trả lời lâu vậy"])
     analysis = read_analysis(labels(), "tncn bn")
     assert (analysis.kind, analysis.search_text, analysis.search_parts) == (TAX_QUESTION, "Thuế TNCN?", ["Thuế TNCN?"])
+    assert read_analysis(labels(cau_tim="Thuế TNCN,ร"), "tncn bn").search_text == "Thuế TNCN,", "bỏ ký tự lạ"
     assert read_analysis(labels(cau_tim=""), "tncn bn").search_text == "tncn bn", "không viết lại → câu gốc"
     invented = read_analysis(labels(cau_tim="Hộ kinh doanh thu 100 triệu nộp gì?"), "hkd nộp thuế ntn")
     assert invented.search_text == "hkd nộp thuế ntn", "con số model tự thêm → bỏ bản viết lại"

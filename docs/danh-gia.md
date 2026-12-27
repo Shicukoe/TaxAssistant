@@ -50,6 +50,8 @@ Công đoạn rủi ro nhất: các công cụ tra cứu luật thương mại d
 
 ### Guardrail khi chạy
 
+Tầng, hành động và tên của từng phép kiểm ở tầng kiểm khai báo ở một bảng trong code (`check_answer.GUARDRAILS`) — khớp với bảng này. "Chế độ đo" = `chi_do`: ghi lại, không đổi câu trả lời. Phép kiểm vá lỗi của một prompt hay model cũ thì bỏ khi hai lần chạy cả bộ 22 câu và câu của mẹ không chạm lần nào.
+
 | | Kiểm | Không đạt thì |
 |---|---|---|
 | a | Đoạn trích là **chữ gốc của khối theo mã** model ghi, code cắt từ đoạn đã lưu — vẫn kiểm lại khớp từng chữ với đoạn đã lưu trước khi hiện | Bỏ đoạn trích |
@@ -63,7 +65,6 @@ Công đoạn rủi ro nhất: các công cụ tra cứu luật thương mại d
 | c | **Mọi con số và ngày** trong câu trả lời phải có trong đoạn trích đã qua kiểm, câu hỏi, mốc thời gian, hoặc dữ kiện code tính. So chuỗi, rồi so **theo giá trị** các con số có đơn vị ("8 triệu" = "8.000.000 đồng"; hai đầu của "từ 5 đến 8 triệu"). Căn cứ của một điểm gồm cả câu dẫn của khoản chứa nó và phần đầu Điều (mức phạt thường nằm ở câu dẫn). Trừ dấu `[n]`, số của chỗ dẫn ("khoản 1 Điều 9", số hiệu văn bản), số thứ tự đầu dòng. Ngày đầy đủ và câu "ngày X là thứ Y" kiểm nguyên ngày | Gắn cờ "con số chưa có căn cứ" (hiện cả khi mở lại hội thoại); thứ trong tuần ghi sai cạnh một ngày đủ năm → code sửa |
 | c3 | Ký tự ngoài chữ Latin / tiếng Việt (chữ Hán, Kirin…) lọt vào câu trả lời; dấu giữ chỗ `[n]` chép nguyên từ hướng dẫn; dấu căn cứ trong ngoặc lồng `[[2]]` (gộp thành `[2]`) | Bỏ ký tự / dấu đó, ghi lại |
 | d | Không tìm được đoạn nào, hoặc không trích dẫn nào đối chiếu đạt (cờ `co_can_cu` của model không quyết: model 2B ghi false ở 5/22 câu có trích dẫn đạt) | Không tìm được thì không gọi model. Kết luận là câu mẫu "Chưa tìm thấy quy định khớp…" kèm gợi ý hỏi rõ hơn; không hiện chữ model đoán, không hiện trích dẫn |
-| b7 | `tra_loi` chép nguyên câu ví dụ của prompt mà con số không có trong căn cứ (ngữ cảnh không có câu trả lời thì model nhỏ chép ví dụ) | Coi như không có căn cứ (d) |
 | h | Tin nhắn không phải câu hỏi thuế (lời gọi phân tích: `chao`, `ung_dung`, `khac`) | Câu trả lời mẫu theo loại, không tìm, không gọi model viết. Lời gọi phân tích lỗi → coi là câu hỏi thuế, một ý là câu gốc |
 | e | Nhãn hết hiệu lực, bị thay / chấm dứt, công văn, OCR, cách ly lấy theo dữ liệu, không theo lời model | — |
 | f | Model quá giờ hoặc lỗi — Cloudflare / OpenRouter (mạng, hết lượt miễn phí, token, quá tốc độ, máy chủ, bộ lọc nội dung, không còn nhà cung cấp hợp chính sách dữ liệu) hoặc `llama-server` (`LLM_TIMEOUT_SECONDS`) | Cloudflare lỗi → model miễn phí trên OpenRouter, câu trả lời ghi rõ; cả hai lỗi → báo người hỏi tầng nào lỗi, không trả câu dở (`thanh-phan/luong-tra-loi.md`, Gọi model) |

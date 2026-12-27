@@ -8,14 +8,13 @@ b. mã khối phải thuộc bảng mã của câu hỏi này (grammar đã ép,
    thứ tự căn cứ hiện ra, dấu trỏ tới căn cứ không có thì bỏ;
 b3. câu đầu trả lời thẳng theo ý định (answer_policies) — chế độ đo;
 b4. có dữ kiện khoảng mà câu trả lời không dẫn khối khớp khoảng — chế độ đo;
-b5. model ghi mã khối có dấu chấm vào chữ ("theo khoản 1.4.a") → đổi thành dấu [n], mã chưa có trong căn cứ thì thêm
-    vào; "khoản 2" để nguyên (chỗ dẫn của luật);
+b5. mã khối có dấu chấm nằm ngoài ngoặc vuông trong chữ ("theo khoản 1.4.a"; mã trong ngoặc: tầng viết đã đổi) → đổi
+    thành dấu [n], mã chưa có trong căn cứ thì thêm vào; "khoản 2" để nguyên (chỗ dẫn của luật);
 b6. đầu câu trả lời / giải thích chép dòng nguồn hoặc chỗ dẫn ("Nghị định 252/2026/NĐ-CP — 3. …") — chế độ đo: ghi
     phần chép, không sửa chữ. Nhận diện bằng mẫu chung (read_legal_expressions.COPIED_SOURCE_PIECES) và tên Điều có
     trong ngữ cảnh của chính câu hỏi;
-d. không có căn cứ (không trích dẫn nào đối chiếu đạt, hoặc b7: tra_loi chép nguyên câu ví dụ của prompt mà con
-   số không có trong căn cứ; cờ co_can_cu của model chỉ ghi lại) → kết luận là câu mẫu nói thật, kèm
-   gợi ý hỏi rõ hơn; không hiện chữ model đoán, không hiện trích dẫn;
+d. không có căn cứ (không trích dẫn nào đối chiếu đạt; cờ co_can_cu của model chỉ ghi lại) → kết luận là câu mẫu nói
+   thật, kèm gợi ý hỏi rõ hơn; không hiện chữ model đoán, không hiện trích dẫn;
 c. con số trong câu trả lời phải có trong đoạn trích đã kiểm (so chuỗi, và so theo giá trị với con số có đơn vị: "8 triệu"
    = "8.000.000 đồng") — không thì gắn cờ; trừ số trong câu hỏi, năm của mốc, số hiệu văn bản, số của chỗ dẫn ("khoản 1
    Điều 9"), số thứ tự đầu dòng, dữ kiện code tính. Căn cứ của một điểm gồm cả câu dẫn của khoản chứa nó và phần đầu
@@ -24,7 +23,8 @@ c. con số trong câu trả lời phải có trong đoạn trích đã kiểm (
 e. chữ OCR không bao giờ được trích — chỉ hiện số hiệu + link (quy tắc bất biến số 2).
 
 Mỗi phép kiểm ghi một dòng cùng dạng vào guardrail_checks (guardrail_result): tầng (1 hành vi theo ý định, 2 ngữ
-nghĩa, 3 trường hợp biên — docs/danh-gia.md), tên, đạt hay không, hành động đã làm, chi tiết. Bộ đo đếm lỗi theo từng
+nghĩa, 3 trường hợp biên — docs/danh-gia.md), tên, đạt hay không, hành động đã làm, chi tiết. Tầng và hành động của
+từng phép kiểm khai báo ở một bảng: GUARDRAILS. Bộ đo đếm lỗi theo từng
 phép kiểm (measure_answers) — biết ngay lỗi nằm ở tầng nào, bước nào.
 
 Bài tự kiểm: python -m app.answer.check_answer --check
@@ -44,13 +44,11 @@ from app.answer.load_articles import expiry_note, label_position, load_chunk_tex
 from app.answer.pack_context import ContextPackage
 from app.answer.present_answer import SHOWN_STATES
 from app.answer.read_legal_expressions import (
-    COPIED_SOURCE_PIECES, NUMBER_PATTERN, REFERENCE_NUMBERS, REFERENCE_WORDS, SOURCE_OPENING, Quantity,
+    COPIED_SOURCE_PIECES, FOREIGN_SCRIPT, NUMBER_PATTERN, REFERENCE_NUMBERS, REFERENCE_WORDS, SOURCE_OPENING, Quantity,
     find_quantities, find_ranges, readable_number,
 )
 from app.answer.write_answer import conclusion_text
 
-# Câu ví dụ của một prompt viết trước đây — b7 còn đo xem model có tự viết đúng câu này không
-OLD_EXAMPLE_ANSWER = "Bị phạt từ 8 đến 15 triệu đồng."
 MAX_QUOTE_CHARS = 1500  # khối rất dài (Điều không chia khoản): hiện phần đầu — vẫn là chữ gốc liền một mạch
 SOURCE_MARK = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 MENTION_PREFIX = r"(?:(?:theo|tại|ở)\s+)?(?:quy định tại\s+)?(?:khoản|điểm|khối|mã|đoạn|điều)\s+"
@@ -59,11 +57,6 @@ PLACEHOLDER_MARK = re.compile(r"\s*\[[nN]\]")
 NESTED_MARK = re.compile(r"\[\s*(\[\d+(?:\s*,\s*\d+)*\])\s*\]")  # "[[2]]" → "[2]"
 # Dấu đứng đầu câu do b5 đổi "Theo Điều 1.4.a, phạt …" → "[1], phạt …": chuyển dấu về cuối câu
 LEADING_MARK = re.compile(r"(^|(?<=[.!?] ))(\[\d+(?:\s*,\s*\d+)*\]),?\s+([^.!?]+)([.!?]?)")
-# Chữ ngoài bảng chữ Latin (có dấu tiếng Việt), số, dấu câu thường gặp: model nhỏ đôi khi sinh một ký tự chữ Hán,
-# Kirin… lạc vào câu ("thu nhập宅") — không phải chữ của câu trả lời
-FOREIGN_SCRIPT = re.compile(r"[Ͱ-ϿЀ-ӿ֐-ۿ฀-๿ᄀ-ᇿ぀-ヿ"
-                            r"㐀-䶿一-鿿가-힯豈-﫿]+")
-
 
 def clean_model_text(text: str) -> tuple[str, list[str]]:
     """Bỏ dấu giữ chỗ [n] và ký tự ngoài chữ Latin / tiếng Việt; dấu căn cứ trong ngoặc lồng ("[[2]]") thành "[2]".
@@ -73,9 +66,38 @@ def clean_model_text(text: str) -> tuple[str, list[str]]:
     return FOREIGN_SCRIPT.sub("", text), foreign
 
 
-def guardrail_result(layer: int, name: str, passed: bool, action: str = "", detail=None) -> dict:
-    """Một dòng kết quả guardrail — cùng dạng cho mọi phép kiểm."""
-    return {"tang": layer, "ten": name, "dat": passed, "hanh_dong": action if not passed else "", "chi_tiet": detail}
+MEASURE_ONLY = "chi_do"  # ghi lại, không đổi câu trả lời
+
+
+@dataclass(frozen=True)
+class Guardrail:
+    layer: int  # 1 hành vi theo ý định, 3 trường hợp biên (docs/danh-gia.md)
+    action: str  # việc code làm khi không đạt; MEASURE_ONLY: chỉ ghi lại
+    question: str  # phép kiểm hỏi gì
+
+
+# Mọi guardrail của tầng kiểm — một chỗ biết phép kiểm nào sửa câu trả lời, phép nào chỉ đo. Thêm phép kiểm = thêm một
+# dòng ở đây, một dòng trong check_citations và một dòng trong docs/danh-gia.md (mục 5)
+GUARDRAILS = {
+    "co_can_cu": Guardrail(1, "tra_loi_khong_co_can_cu", "d: có ít nhất một trích dẫn đối chiếu đạt"),
+    "a_khop_nguyen_van": Guardrail(3, "bo_trich_dan", "đoạn trích đúng từng chữ với Điều đã lưu"),
+    "b_ma_khoi_co_that": Guardrail(3, "bo_trich_dan", "mã khối thuộc bảng mã của câu hỏi"),
+    "b2_dau_tro_can_cu": Guardrail(3, "bo_dau", "dấu [n] trỏ tới căn cứ có thật"),
+    "b3_cau_dau_thang": Guardrail(1, MEASURE_ONLY, "câu đầu trả lời thẳng theo ý định"),
+    "b4_dan_khoi_khop_khoang": Guardrail(1, MEASURE_ONLY, "có dữ kiện khoảng thì dẫn khối khớp khoảng"),
+    "b5_ma_khoi_trong_chu": Guardrail(3, "doi_thanh_dau", "không còn mã khối nằm ngoài ngoặc trong chữ"),
+    "b6_khong_chep_nguon": Guardrail(1, MEASURE_ONLY, "đầu câu không chép dòng nguồn"),
+    "c_con_so_co_can_cu": Guardrail(3, "gan_co", "mọi con số, ngày có trong căn cứ"),
+    "c2_thu_trong_tuan": Guardrail(3, "sua", "thứ trong tuần đúng với ngày"),
+    "c3_chu_la": Guardrail(3, "bo_ky_tu", "không có ký tự ngoài chữ Latin / tiếng Việt"),
+}
+
+
+def guardrail_result(name: str, passed: bool, detail: object = None) -> dict:
+    """Một dòng kết quả guardrail — cùng dạng cho mọi phép kiểm; tầng và hành động lấy từ GUARDRAILS."""
+    rule = GUARDRAILS[name]
+    return {"tang": rule.layer, "ten": name, "dat": passed, "hanh_dong": "" if passed else rule.action,
+            "chi_tiet": detail}
 
 
 def cite_mentioned_codes(draft: dict, table: dict) -> tuple[dict, list[str]]:
@@ -356,11 +378,7 @@ async def check_citations(draft: dict, package: ContextPackage) -> CheckedAnswer
         unmarked, [basis, question, f"{as_of:%d/%m/%Y}"], notes, as_of.year)
     # có căn cứ = có trích dẫn đã đối chiếu đạt — code quyết bằng bằng chứng; cờ co_can_cu của model nhỏ không đáng tin
     # (đo 29/11/2026: 5/22 câu có trích dẫn đạt mà model vẫn ghi false)
-    # b7: chép câu ví dụ của prompt mà con số không có trong căn cứ → model không tìm thấy câu trả lời, không phải đáp án
-    # (đo 29/11/2026: "bán nhà đất nộp thuế bao nhiêu" → "Bị phạt từ 8 đến 15 triệu đồng.")
-    copied_example = (" ".join((draft.get("tra_loi") or "").split()) == OLD_EXAMPLE_ANSWER
-                      and bool(unverified_numbers))
-    has_cause = bool(verified) and not copied_example
+    has_cause = bool(verified)
     if notes and has_cause:
         draft["ket_luan"] = with_calendar_notes(draft["ket_luan"], question, notes, as_of.year)
     intent = package.intent
@@ -368,25 +386,23 @@ async def check_citations(draft: dict, package: ContextPackage) -> CheckedAnswer
     cited_codes = {c.get("ma") for c in verified}
     states = [c["trang_thai"] for c in citations]
     checks = [
-        guardrail_result(1, "co_can_cu", has_cause, "tra_loi_khong_co_can_cu", {"y_dinh": intent}),
-        guardrail_result(3, "a_khop_nguyen_van", "bo_khong_khop" not in states, "bo_trich_dan",
-                         states.count("bo_khong_khop")),
-        guardrail_result(3, "b_ma_khoi_co_that", "bo_doan_khong_ton_tai" not in states, "bo_trich_dan",
+        guardrail_result("co_can_cu", has_cause, {"y_dinh": intent}),
+        guardrail_result("a_khop_nguyen_van", "bo_khong_khop" not in states, states.count("bo_khong_khop")),
+        guardrail_result("b_ma_khoi_co_that", "bo_doan_khong_ton_tai" not in states,
                          states.count("bo_doan_khong_ton_tai")),
-        guardrail_result(3, "b2_dau_tro_can_cu", dropped_marks == 0, "bo_dau", dropped_marks),
-        guardrail_result(3, "b5_ma_khoi_trong_chu", not mentioned, "doi_thanh_dau", mentioned),
-        guardrail_result(1, "b6_khong_chep_nguon", not copied, "bo_phan_chep", copied),
-        guardrail_result(3, "c_con_so_co_can_cu", not unverified_numbers, "gan_co", unverified_numbers),
-        guardrail_result(3, "c2_thu_trong_tuan", not weekday_fixes, "sua", weekday_fixes),
-        guardrail_result(3, "c3_chu_la", not foreign, "bo_ky_tu", foreign),
-        guardrail_result(1, "b7_chep_cau_vi_du", not copied_example, "tra_loi_khong_co_can_cu"),
+        guardrail_result("b2_dau_tro_can_cu", dropped_marks == 0, dropped_marks),
+        guardrail_result("b5_ma_khoi_trong_chu", not mentioned, mentioned),
+        guardrail_result("b6_khong_chep_nguon", not copied, copied),
+        guardrail_result("c_con_so_co_can_cu", not unverified_numbers, unverified_numbers),
+        guardrail_result("c2_thu_trong_tuan", not weekday_fixes, weekday_fixes),
+        guardrail_result("c3_chu_la", not foreign, foreign),
     ]
     if intent in BY_INTENT and has_cause:
-        checks.append(guardrail_result(1, "b3_cau_dau_thang", BY_INTENT[intent].answers_directly(first), "chi_do",
+        checks.append(guardrail_result("b3_cau_dau_thang", BY_INTENT[intent].answers_directly(first),
                                        {"y_dinh": intent, "cau_dau": first[:120]}))
     if range_facts:
-        checks.append(guardrail_result(1, "b4_dan_khoi_khop_khoang", bool(cited_codes & {f["ma"] for f in range_facts}),
-                                       "chi_do", [f["ma"] for f in range_facts]))
+        checks.append(guardrail_result("b4_dan_khoi_khop_khoang", bool(cited_codes & {f["ma"] for f in range_facts}),
+                                       [f["ma"] for f in range_facts]))
     if not has_cause:  # d: nói thật, không hiện chữ model đoán (vẫn lưu trong model_calls để xem lại)
         draft = {**draft, "ket_luan": NO_BASIS_ANSWER}
         unverified_numbers = []
@@ -435,7 +451,9 @@ def self_check() -> None:
     spans_table = {"1": [1, 0, 17], "1.4": [1, 17, article.index("a) ")], "1.4.a": [1, article.index("a) "), len(article)]}
     assert lead_in("1.4.a", spans_table, [{"chunk_id": 7}], {7: article}) == \
         ["Điều 13. Xử phạt", "4. Phạt tiền từ 8.000.000 đồng đối với:"], "điểm đọc cùng câu dẫn của khoản"
-    assert guardrail_result(3, "x", True, "bo")["hanh_dong"] == "", "đạt thì không có hành động"
+    assert guardrail_result("b2_dau_tro_can_cu", True)["hanh_dong"] == "", "đạt thì không có hành động"
+    assert guardrail_result("c3_chu_la", False, ["宅"]) == {
+        "tang": 3, "ten": "c3_chu_la", "dat": False, "hanh_dong": "bo_ky_tu", "chi_tiet": ["宅"]}
     assert clean_model_text("TNCN (thu nhập宅 tạm nộp) là 20% [n].") == ("TNCN (thu nhập tạm nộp) là 20%.", ["宅"])
     assert clean_model_text("Phạt 8 triệu [1].") == ("Phạt 8 triệu [1].", []), "dấu thật giữ nguyên"
     assert clean_model_text("Hạn 30 ngày [[2]]. Xem [[1, 3]].")[0] == "Hạn 30 ngày [2]. Xem [1, 3].", "ngoặc lồng"
