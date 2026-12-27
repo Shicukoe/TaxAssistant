@@ -71,7 +71,7 @@ python -m app.db.setup_database && python -m app.db.check_database
 | Database | `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` (bí mật), `PGDATABASE`; Docker thêm `POSTGRES_ADMIN_PASSWORD` (bí mật) |
 | Model viết | `LLM_BASE_URL`, `LLM_MODEL`, `LLM_MODEL_FILE` (Docker), `LLM_SEED`, `LLM_ANSWER_MAX_TOKENS`, `LLM_TIMEOUT_SECONDS`. Thông số lấy mẫu tự chọn theo `LLM_MODEL` (`SAMPLING_BY_MODEL`); `LLM_ANSWER_TEMPERATURE`, `LLM_TOP_P`, `LLM_TOP_K` chỉ ghi khi muốn ghi đè |
 | Embedding | `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_MODEL_VERSION` (đổi → tính lại mọi vector) |
-| Web | `WEB_HOST`, `WEB_PORT`, `WEB_PUBLIC_ORIGIN` (chống CSRF), `AUTH_SECRET` (bí mật), `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` (bí mật) |
+| Web | `WEB_HOST`, `WEB_PORT`, `WEB_PUBLIC_ORIGIN` (chống CSRF), `AUTH_SECRET` (bí mật), `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` (bí mật), `ACCOUNT_APPROVER_EMAIL` (người duyệt tài khoản mới) |
 | Dữ liệu | `RAW_DATA_DIR`, `CONVERTED_DATA_DIR`, `FETCH_DELAY_SECONDS`, `FETCH_USER_AGENT`, `JAVA_EXE`, `TIKA_APP_JAR`, `PIPELINE_STATUS_FILE` |
 | Docker | `MODELS_DIR`, `TIKA_DIR`, `WEB_HOST_PORT` |
 

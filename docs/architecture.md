@@ -66,7 +66,7 @@ Chatbot tra cứu pháp luật thuế Việt Nam, tự host. Người dùng hỏ
 | Điều phối pipeline | Dagster | Mỗi công đoạn một asset, log riêng, bài kiểm chất lượng dữ liệu |
 | Đóng gói | Docker Compose: `db`, `llm`, `embed`, `web` (+ `pipeline` khi cần); mặc định CPU, `docker-compose.gpu.yml` cho GPU NVIDIA | Một lệnh dựng đủ trên máy chủ |
 | Truy cập | Tailscale `serve` (HTTPS trong mạng riêng) | Không mở gì ra internet |
-| Đăng nhập | Email + mật khẩu (Argon2id), mã OTP qua SMTP | Theo các cheat sheet OWASP |
+| Đăng nhập | Email + mật khẩu (Argon2id), mã OTP qua SMTP; tài khoản mới chờ một người duyệt | Theo các cheat sheet OWASP |
 | Cấu hình | python-dotenv, `.env` | Bí mật không nằm trong code |
 
 ## Chạy ở đâu

@@ -38,7 +38,7 @@ Trong Docker, `docker/initdb/` tạo user và extension khi volume database còn
 | `model_calls` | Đúng request gửi model và chữ model trả — dữ liệu đánh giá / fine-tune (quy tắc bất biến số 15) |
 | `answer_feedback` | `dung` / `sai` / `chua_du` + ghi chú |
 
-**Tài khoản:** `users` (`is_admin`, `allow_training`, `disabled_at`), `sessions` (chỉ SHA-256 của mã phiên), `email_codes` (chỉ HMAC của mã OTP), `login_attempts`, `conversations` (chủ sở hữu, `hidden_at`).
+**Tài khoản:** `users` (`is_admin`, `allow_training`, `approved_at` — trống là đang chờ duyệt, `disabled_at`), `sessions` (chỉ SHA-256 của mã phiên), `email_codes` (chỉ HMAC của mã OTP), `login_attempts`, `conversations` (chủ sở hữu, `hidden_at`).
 
 **Checkpoint LangGraph** (`checkpoints`, `checkpoint_blobs`, `checkpoint_writes`, `checkpoint_migrations`, do `PostgresSaver.setup()` tạo): trạng thái lúc chạy, gồm bản nháp trước guardrail. Không hiện câu trả lời từ đây.
 

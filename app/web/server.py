@@ -27,7 +27,8 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from app import config
 from app.answer.answer_graph import build_answer_graph
 from app.answer.present_answer import turn_view
-from app.web import authenticate_users, manage_conversations, read_library, read_performance, send_email_codes
+from app.web import (approve_accounts, authenticate_users, manage_conversations, read_library, read_performance,
+                     send_email_codes)
 from app.web.run_answer_jobs import AnswerJobs, ndjson_line
 
 log = logging.getLogger(__name__)
@@ -57,8 +58,9 @@ SAMPLE_QUESTIONS = [
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Đăng ký / quên mật khẩu cần gửi mã — thiếu cấu hình thì dừng ngay, kèm cách sửa, thay vì lỗi 500 lúc đăng ký
-    for name in ("AUTH_SECRET", "SMTP_USER", "SMTP_PASSWORD"):
+    # Đăng ký / quên mật khẩu cần gửi mã, tài khoản mới cần người duyệt — thiếu cấu hình thì dừng ngay, kèm cách sửa,
+    # thay vì lỗi 500 lúc đăng ký hay tài khoản chờ mãi không ai duyệt
+    for name in ("AUTH_SECRET", "SMTP_USER", "SMTP_PASSWORD", "ACCOUNT_APPROVER_EMAIL"):
         config.require_env(name)
     async with AsyncPostgresSaver.from_conn_string(config.DATABASE_CONNECTION) as checkpointer:
         await checkpointer.setup()
@@ -137,7 +139,8 @@ def account_page(request: Request, mode: str, **context):
 
 @app.get("/dang-nhap")
 async def login_page(request: Request, xong: str = ""):
-    done = {"dang_ky": "Đã tạo tài khoản — đăng nhập để dùng.", "mat_khau": "Đã đổi mật khẩu — đăng nhập lại."}
+    done = {"dang_ky": "Đã tạo tài khoản — đang chờ duyệt. Bạn sẽ nhận email khi tài khoản dùng được.",
+            "mat_khau": "Đã đổi mật khẩu — đăng nhập lại."}
     return account_page(request, "dang_nhap", thong_bao=done.get(xong))
 
 
@@ -190,6 +193,7 @@ async def confirm_registration(request: Request):
     if error:
         return account_page(request, "dang_ky", buoc=2, loi=error, email=fields.get("email", "")[:254],
                             ten=fields.get("ten", "")[:80])
+    approve_accounts.announce_new_account(fields.get("email", ""), fields.get("ten", ""))
     return RedirectResponse("/dang-nhap?xong=dang_ky", status_code=303)
 
 
@@ -229,9 +233,11 @@ def set_thread_cookie(response, thread_id: str) -> None:
 
 
 async def shell_context(request: Request, page: str) -> dict:
-    """Phần có mặt trên mọi trang: người đăng nhập, mã CSRF, danh sách cuộc hội thoại của người này."""
+    """Phần có mặt trên mọi trang: người đăng nhập, mã CSRF, danh sách cuộc hội thoại của người này; với người duyệt
+    thêm số tài khoản đang chờ (None với người khác — thanh bên không hiện mục Duyệt tài khoản)."""
     user = current_user(request)
-    return {"trang": page, "user": user, "csrf": request.state.session.csrf_token,
+    waiting = len(await approve_accounts.list_pending_accounts()) if approve_accounts.is_approver(user) else None
+    return {"trang": page, "user": user, "csrf": request.state.session.csrf_token, "so_cho_duyet": waiting,
             "threads": await read_library.list_threads(user.id), "current_thread": thread_id_of(request)}
 
 
@@ -355,6 +361,35 @@ async def rate_answer(request: Request):
         return JSONResponse({"ok": False}, 400)
     saved = await manage_conversations.save_feedback(answer_id, current_user(request).id, verdict, note)
     return JSONResponse({"ok": saved}, 200 if saved else 404)
+
+
+# ---------------------------------------------------------------- Duyệt tài khoản
+
+# Người không phải người duyệt nhận 404 như đường dẫn không có — không lộ là trang tồn tại
+NOT_FOUND = "Không có trang này."
+
+
+@app.get("/duyet-tai-khoan")
+async def approval_page(request: Request, xong: str = ""):
+    if not approve_accounts.is_approver(current_user(request)):
+        return PlainTextResponse(NOT_FOUND, 404)
+    done = {"duyet": "Đã duyệt — người đăng ký nhận email báo.", "tu_choi": "Đã từ chối — tài khoản bị khoá."}
+    return templates.TemplateResponse(request, "duyet_tai_khoan.html", {
+        **await shell_context(request, "duyet_tai_khoan"), "accounts": await approve_accounts.list_pending_accounts(),
+        "thong_bao": done.get(xong)})
+
+
+@app.post("/duyet-tai-khoan")
+async def decide_account(request: Request):
+    if not approve_accounts.is_approver(current_user(request)):
+        return PlainTextResponse(NOT_FOUND, 404)
+    fields = await form_fields(request)
+    decisions = {"duyet": approve_accounts.approve_account, "tu_choi": approve_accounts.reject_account}
+    action, account = fields.get("viec", ""), fields.get("tai_khoan", "")
+    # isdecimal (không isdigit: "²" qua isdigit nhưng int() báo lỗi); ≤ 18 chữ số thì vừa bigint
+    if action in decisions and account.isdecimal() and len(account) <= 18 and await decisions[action](int(account)):
+        return RedirectResponse(f"/duyet-tai-khoan?xong={action}", status_code=303)
+    return RedirectResponse("/duyet-tai-khoan", status_code=303)  # đã xử lý ở thẻ khác, hoặc form sai
 
 
 # ---------------------------------------------------------------- Tra cứu

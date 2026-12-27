@@ -32,6 +32,7 @@ MAX_PASSWORD_CHARS = 128  # chặn mật khẩu cực dài làm tốn CPU khi b�
 MAX_FAILED_LOGINS = 5
 LOGIN_LOCK_WINDOW = timedelta(minutes=15)
 EMAIL_PATTERN = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")  # cùng mẫu với CHECK của users.email (migration 011)
+AWAITING_APPROVAL = "Tài khoản đang chờ duyệt — bạn sẽ nhận email khi tài khoản dùng được."
 
 password_hasher = PasswordHasher()
 
@@ -90,7 +91,8 @@ def verify_password(password_hash: str, password: str) -> bool:
 
 
 async def check_login(email: str, password: str) -> tuple[User | None, str | None]:
-    """(người dùng, None) nếu đúng; (None, thông báo) nếu sai. Thông báo không cho biết email có tài khoản hay không."""
+    """(người dùng, None) nếu đúng; (None, thông báo) nếu sai. Thông báo không cho biết email có tài khoản hay không —
+    trừ khi mật khẩu đúng mà tài khoản còn chờ duyệt: người nhập đúng mật khẩu chính là chủ tài khoản."""
     wrong = "Email hoặc mật khẩu không đúng."
     email = normalize_email(email)
     if not email:
@@ -102,13 +104,15 @@ async def check_login(email: str, password: str) -> tuple[User | None, str | Non
         if failed >= MAX_FAILED_LOGINS:
             return None, "Nhập sai nhiều lần — thử lại sau 15 phút."
         row = await (await conn.execute(
-            "select id, email, display_name, is_admin, password_hash from users "
+            "select id, email, display_name, is_admin, password_hash, approved_at is not null from users "
             "where email = %s and disabled_at is null", (email,))).fetchone()
         matched = await asyncio.to_thread(verify_password, row[4] if row else dummy_hash(), password)
         matched = matched and row is not None
         await conn.execute("insert into login_attempts (email, succeeded) values (%s, %s)", (email, matched))
         if not matched:
             return None, wrong
+        if not row[5]:
+            return None, AWAITING_APPROVAL
         if password_hasher.check_needs_rehash(row[4]):  # thông số thư viện đổi → băm lại lúc còn mật khẩu gốc
             await conn.execute("update users set password_hash = %s where id = %s", (await hash_password(password), row[0]))
         return User(*row[:4]), None
@@ -125,7 +129,7 @@ async def create_session(user_id: int) -> str:
 
 
 async def find_session(token: str) -> Session | None:
-    """Phiên còn hạn (chưa quá hạn tuyệt đối, chưa quá SESSION_IDLE không dùng) của tài khoản chưa bị khoá."""
+    """Phiên còn hạn (chưa quá hạn tuyệt đối, chưa quá SESSION_IDLE không dùng) của tài khoản đã duyệt, chưa bị khoá."""
     if not token:
         return None
     async with await psycopg.AsyncConnection.connect(config.DATABASE_CONNECTION) as conn:
@@ -134,7 +138,7 @@ async def find_session(token: str) -> Session | None:
                                                          else s.last_seen_at end
                from users u
                where s.token_sha256 = %(digest)s and u.id = s.user_id and u.disabled_at is null
-                 and s.expires_at > now() and s.last_seen_at > now() - %(idle)s
+                 and u.approved_at is not null and s.expires_at > now() and s.last_seen_at > now() - %(idle)s
                returning u.id, u.email, u.display_name, u.is_admin, s.csrf_token""",
             {"digest": token_digest(token), "touch": SESSION_TOUCH_INTERVAL, "idle": SESSION_IDLE})).fetchone()
     return Session(User(*row[:4]), row[4]) if row else None

@@ -83,6 +83,13 @@ def send_email(message: EmailMessage) -> None:
         log.error("Gửi email thất bại: %s", type(error).__name__)
 
 
+def send_in_background(message: EmailMessage) -> None:
+    """Gửi ở nền: trang trả lời ngay, thời gian trả lời không phụ thuộc máy chủ SMTP."""
+    task = asyncio.create_task(asyncio.to_thread(send_email, message))
+    sending_tasks.add(task)
+    task.add_done_callback(sending_tasks.discard)
+
+
 async def request_code(email_text: str, purpose: str) -> None:
     """Ghi mã mới (nếu được phép) rồi gửi email ở nền. Không trả gì: người gọi luôn hiện cùng một câu."""
     email = normalize_email(email_text)
@@ -106,9 +113,7 @@ async def request_code(email_text: str, purpose: str) -> None:
             await conn.execute(
                 "insert into email_codes (email, purpose, code_hmac, expires_at) values (%s, %s, %s, now() + %s)",
                 (email, purpose, code_hmac(email, purpose, code) if code else None, CODE_LIFETIME))
-    task = asyncio.create_task(asyncio.to_thread(send_email, code_email(email, purpose, code)))
-    sending_tasks.add(task)
-    task.add_done_callback(sending_tasks.discard)
+    send_in_background(code_email(email, purpose, code))
 
 
 async def use_code(conn: psycopg.AsyncConnection, email: str, purpose: str, code: str) -> bool:

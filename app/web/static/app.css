@@ -387,6 +387,9 @@ input:focus, select:focus { outline: none; border-color: var(--focus-ring); box-
   padding: 8px 20px; border-radius: var(--radius-small); border: none; background: var(--accent-primary); color: var(--accent-contrast); font-weight: 600;
 }
 .filters button:hover { background: var(--accent-strong); }
+/* Duyệt tài khoản: hai nút cạnh nhau; Từ chối là nút viền, khác hẳn nút Duyệt để không bấm nhầm */
+.row-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.page .button-quiet { background: transparent; color: var(--text-primary); border: 1px solid var(--border-default); }
 .doc-list { list-style: none; padding: 0; margin: 16px 0 0; }
 .doc-list .group { margin: 22px 0 8px; font-size: 13px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-muted); }
 .doc-list .doc { padding: 10px 14px; margin-bottom: 8px; background: var(--bg-surface); border: 1px solid var(--border-default);

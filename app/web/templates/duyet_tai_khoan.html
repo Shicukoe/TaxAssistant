@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Duyệt tài khoản — Tax Assistant{% endblock %}
+{% block content %}
+<div class="page">
+<h1 class="page-title">Duyệt tài khoản</h1>
+{% if thong_bao %}<p class="callout callout-ok" role="status">{{ thong_bao }}</p>{% endif %}
+{% if accounts %}
+<div class="table-wrap">
+<table class="data">
+  <thead><tr><th>Tên</th><th>Email</th><th class="wide-only">Đăng ký lúc</th><th></th></tr></thead>
+  <tbody>
+  {% for a in accounts %}
+    <tr>
+      <td>{{ a.display_name }}</td>
+      <td>{{ a.email }}</td>
+      <td class="nowrap wide-only">{{ a.created_at.strftime('%d/%m %H:%M') }}</td>
+      <td>
+        <form method="post" action="/duyet-tai-khoan" class="row-actions">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="tai_khoan" value="{{ a.id }}">
+          <button type="submit" name="viec" value="duyet" class="button">Duyệt</button>
+          <button type="submit" name="viec" value="tu_choi" class="button button-quiet">Từ chối</button>
+        </form>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}<p class="muted">Không có tài khoản nào đang chờ duyệt.</p>{% endif %}
+</div>
+{% endblock %}

@@ -24,6 +24,7 @@
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></symbol>
   <symbol id="i-logout" viewBox="0 0 24 24"><path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/></symbol>
+  <symbol id="i-user-check" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M16 11l2 2 4-4"/></symbol>
 </svg>
 <div class="shell">
   <aside class="sidebar" id="sidebar" aria-label="Thanh bên">
@@ -53,6 +54,10 @@
     <div class="sidebar-bottom">
       <a class="nav-item" href="/hieu-nang" {% if trang == 'hieu_nang' %}aria-current="page"{% endif %}>
         <svg class="icon"><use href="#i-chart"/></svg>Hiệu năng</a>
+      {% if so_cho_duyet is not none %}
+      <a class="nav-item" href="/duyet-tai-khoan" {% if trang == 'duyet_tai_khoan' %}aria-current="page"{% endif %}>
+        <svg class="icon"><use href="#i-user-check"/></svg>Duyệt tài khoản{% if so_cho_duyet %} ({{ so_cho_duyet }}){% endif %}</a>
+      {% endif %}
       <button type="button" class="nav-item" id="theme-toggle">
         <svg class="icon theme-icon-dark"><use href="#i-moon"/></svg><svg class="icon theme-icon-light"><use href="#i-sun"/></svg>
         <span class="theme-label-dark">Giao diện tối</span><span class="theme-label-light">Giao diện sáng</span></button>
