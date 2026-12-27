@@ -51,7 +51,7 @@ moj_document_list ──► moj_documents ──┬─────────�
 |---|---|---|---|
 | `source_health` | `check_sources` | `nguon_<tên>` cho **từng trang** (vbpl_sitemap, moj_gateway, congbao, vanban_chinhphu, gdt): trả lời đúng **nội dung mong đợi**, không chỉ mã 200 | cảnh báo |
 | `other_source_documents` | `discover_from_other_sources` | `ty_le_loi` ≤ 5%; `rss_congbao_co_the_sot`: cả 50 mục RSS đều mới hơn lần chạy trước → có thể đã sót văn bản | cảnh báo |
-| `moj_document_list` | `update_document_list` | `sitemap_day_du`: sitemap phải có ≥ 90% số văn bản đã biết. Thấp hơn nghĩa là sitemap đang hỏng, không cập nhật | chặn |
+| `moj_document_list` | `update_document_list` | `sitemap_day_du`: các file dưới mục "Trung ương" của sitemap phải có ≥ 250 ứng viên thuế (12/2026: 505). Thấp hơn nghĩa là sitemap đang hỏng, không cập nhật. Không so với số văn bản đã biết: từ 12/2026 sitemap chỉ liệt kê văn bản sửa gần đây, văn bản cũ rơi khỏi sitemap là bình thường | chặn |
 | | | `doc_duoc_moi_sitemap`: mọi file sitemap đều đọc được | cảnh báo |
 | `moj_documents` | `download_documents` | `ty_le_loi` ≤ 5% | chặn |
 | `moj_attachments` | `download_attachments` | `ty_le_loi` ≤ 5% | cảnh báo |

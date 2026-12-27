@@ -32,8 +32,9 @@ from app.ingest.stage_report import StageReport
 # Tỷ lệ lỗi tối đa của mỗi công đoạn trước khi bài kiểm báo trượt.
 MAX_FAILURE_SHARE_DOWNLOAD = 0.05
 MAX_FAILURE_SHARE_DATABASE = 0.01
-# Sitemap lần này phải còn ít nhất bấy nhiêu phần danh sách đã biết, nếu không là sitemap có vấn đề.
-MIN_SITEMAP_SHARE_OF_KNOWN = 0.9
+# Các file "Trung ương" của sitemap phải có ít nhất bấy nhiêu ứng viên thuế (12/2026: 505), không thì sitemap hỏng.
+# Không so với danh sách đã biết: sitemap chỉ còn liệt kê văn bản sửa gần đây (docs/nguon-du-lieu.md).
+MIN_CENTRAL_TAX_CANDIDATES = 250
 
 # Nguồn sập (SourceUnavailableError, lỗi mạng): thử lại cả công đoạn sau 10 phút, rồi 20 phút.
 # Văn bản đã tải ở lần trước được bỏ qua nên chạy lại không tốn gì thêm.
@@ -119,7 +120,7 @@ def other_source_documents() -> dg.MaterializeResult:
     description="Đọc sitemap vbpl.vn → data/raw/moj/sitemap.tsv (chỉ thêm, không xoá).",
     check_specs=[
         dg.AssetCheckSpec("sitemap_day_du", asset="moj_document_list", blocking=True,
-                          description="Sitemap lần này còn ít nhất 90% số văn bản đã biết."),
+                          description=f"Sitemap trung ương có ít nhất {MIN_CENTRAL_TAX_CANDIDATES} ứng viên thuế."),
         dg.AssetCheckSpec("doc_duoc_moi_sitemap", asset="moj_document_list",
                           description="Không file sitemap con nào lỗi."),
     ],
@@ -130,7 +131,7 @@ def moj_document_list() -> dg.MaterializeResult:
     def checks(report: StageReport) -> list[dg.AssetCheckResult]:
         found, known = report.counts["ung_vien_trong_sitemap"], report.counts["tong_trong_danh_sach"]
         return [
-            dg.AssetCheckResult(check_name="sitemap_day_du", passed=found >= MIN_SITEMAP_SHARE_OF_KNOWN * known,
+            dg.AssetCheckResult(check_name="sitemap_day_du", passed=found >= MIN_CENTRAL_TAX_CANDIDATES,
                                 metadata={"trong_sitemap": found, "da_biet": known}),
             dg.AssetCheckResult(check_name="doc_duoc_moi_sitemap", passed=report.failure_count == 0,
                                 severity=dg.AssetCheckSeverity.WARN, metadata={"sitemap_loi": report.failure_count}),

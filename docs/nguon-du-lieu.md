@@ -74,7 +74,7 @@ File 404 chủ yếu là .doc của văn bản trước 2003; danh sách ở `da
 **Văn bản không chia Điều:** 669 văn bản có chữ nhưng không có "Điều" nào — chủ yếu thông tư thập niên 1990–2000, chia theo Phần / Mục / I. / 1. (419 văn bản có đề mục kiểu này, 250 không có). 387 văn bản trong số đó vẫn ghi "còn hiệu lực".
 - **Rủi ro:** không có tài liệu công bố; tên máy chủ có chữ "bientap" (biên tập) → có thể là cổng nội bộ và tắt bất cứ lúc nào. Không có robots.txt, không có điều khoản.
 
-Danh sách văn bản lấy từ `vbpl.vn/sitemap.xml`: 37 file, khoảng 172.000 văn bản, trong đó khoảng 7.000 liên quan thuế.
+Danh sách văn bản lấy từ `vbpl.vn/sitemap.xml`. Đến 11/2026: 37 file, khoảng 172.000 văn bản, trong đó khoảng 7.000 liên quan thuế. **Từ đầu 12/2026** (kiểm 27/12/2026): 5 file, mỗi file đúng 5.000 link, chia theo chú thích trong `sitemap.xml` — `0` trang tĩnh, `1–2` trung ương, `3–4` địa phương; mọi `lastmod` từ 04/2026 trở đi. Tức là sitemap chỉ còn liệt kê khoảng 10.000 văn bản trung ương sửa gần đây (có 505 ứng viên thuế), văn bản mới vẫn xuất hiện. Code đọc file theo chú thích "Trung ương", không theo số file; danh sách đã biết (`sitemap.tsv`) chỉ thêm, không xoá, nên văn bản cũ rơi khỏi sitemap vẫn giữ link. Văn bản mới mà sitemap bỏ sót (bị cắt ở 5.000) chỉ còn trông vào congbao và vanban.chinhphu.vn.
 - Phải dùng User-Agent kiểu trình duyệt, nếu không bị chặn (lỗi 403).
 - Không truy cập `/api/` và `/Pages/` của vbpl.vn — robots.txt cấm.
 

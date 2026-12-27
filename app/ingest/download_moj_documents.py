@@ -42,8 +42,9 @@ SITEMAP_INDEX_URL = "https://vbpl.vn/sitemap.xml"
 MOJ_DOCUMENT_API = "https://vbpl-bientap-gateway.moj.gov.vn/api/qtdc/public/doc/"
 # Đường chính trang vbpl.vn dùng để hiện file đính kèm (tìm thấy trong JS của trang).
 MOJ_ATTACHMENT_API = MOJ_DOCUMENT_API + "minio/buckets/vbpl/"
-# Theo chú thích trong sitemap.xml: file 1–12 là văn bản trung ương, 13–36 là địa phương.
-CENTRAL_GOVERNMENT_SITEMAPS = range(1, 13)
+# sitemap.xml chia file con bằng chú thích (<!-- Trung ương -->, <!-- Địa phương -->). Số file đổi theo thời gian
+# (11/2026: 1–12 trung ương; 12/2026: 1–2) nên đọc theo chú thích, không theo số (docs/nguon-du-lieu.md).
+CENTRAL_GOVERNMENT_SECTION = "trung ương"
 
 MOJ_RAW_DIR = config.RAW_DATA_DIR / "moj"
 SOURCE_URLS_FILE = MOJ_RAW_DIR / "sitemap.tsv"
@@ -280,6 +281,15 @@ def load_saved_tax_documents(report: StageReport | None = None) -> list[dict]:
     return [d for d in load_saved_documents(report) if is_tax_document(d)]
 
 
+def central_government_sitemaps(index: str) -> list[str]:
+    """Số các file sitemap con nằm dưới chú thích "Trung ương" (tới chú thích kế tiếp). Không có mục đó → rỗng."""
+    parts = re.split(r"<!--\s*(.*?)\s*-->", index)  # [trước, tên 1, phần 1, tên 2, phần 2, ...]
+    for name, body in zip(parts[1::2], parts[2::2], strict=True):
+        if unicodedata.normalize("NFC", name).casefold() == CENTRAL_GOVERNMENT_SECTION:
+            return re.findall(r"https://vbpl\.vn/sitemap/(\d+)\.xml", body)
+    return []
+
+
 def update_document_list() -> StageReport:
     """Đọc sitemap trung ương, gộp ứng viên mới vào sitemap.tsv. Không xoá dòng cũ:
     văn bản bị gỡ khỏi sitemap vẫn giữ link gốc để trích dẫn."""
@@ -288,8 +298,10 @@ def update_document_list() -> StageReport:
         index = http_get(SITEMAP_INDEX_URL).decode()
     except Exception as e:
         raise SourceUnavailableError(f"[vbpl_sitemap] không đọc được {SITEMAP_INDEX_URL}: {e}") from e
-    numbers = [n for n in re.findall(r"https://vbpl\.vn/sitemap/(\d+)\.xml", index)
-               if int(n) in CENTRAL_GOVERNMENT_SITEMAPS]
+    numbers = central_government_sitemaps(index)
+    if not numbers:
+        raise SourceUnavailableError("[vbpl_sitemap] sitemap.xml không còn mục \"Trung ương\" — cấu trúc đổi, xem lại "
+                                     "docs/nguon-du-lieu.md")
     found: dict[str, str] = {}
     for n in numbers:
         time.sleep(config.FETCH_DELAY_SECONDS)
@@ -369,6 +381,17 @@ def main() -> None:
 
 
 def self_check() -> None:
+    index = """<sitemapindex>
+  <!-- Trang tĩnh -->
+  <sitemap><loc>https://vbpl.vn/sitemap/0.xml</loc></sitemap>
+  <!-- Trung ương -->
+  <sitemap><loc>https://vbpl.vn/sitemap/1.xml</loc></sitemap>
+  <sitemap><loc>https://vbpl.vn/sitemap/2.xml</loc></sitemap>
+  <!-- Địa phương -->
+  <sitemap><loc>https://vbpl.vn/sitemap/3.xml</loc></sitemap>
+</sitemapindex>"""
+    assert central_government_sitemaps(index) == ["1", "2"]
+    assert central_government_sitemaps(index.replace("<!-- Trung ương -->", "")) == []
     base = "https://vbpl.vn/van-ban/chi-tiet/"
     assert document_id_from_url(base + "luat-quan-ly-thue-so-108-2025-qh15--187043") == "187043"
     uuid = "de1284f0-b0b9-11f1-bafa-e53f8f5caa8a"
