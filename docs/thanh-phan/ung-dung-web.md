@@ -20,7 +20,6 @@ FastAPI + uvicorn, HTML render bằng Jinja2 từ server, JS thuần chỉ ở c
 | `email_admins.py` | Email cho mọi tài khoản quản trị — dùng chung cho đăng ký mới, pipeline lỗi, tự cập nhật lỗi (có lệnh dòng lệnh cho script) |
 | `manage_conversations.py` | Nhận chủ cuộc hội thoại, ẩn, lưu đánh giá |
 | `read_library.py` | Dữ liệu trang Tra cứu và trang văn bản (địa chỉ Điều / khoản / điểm), các lượt đã lưu, danh sách hội thoại; tìm lại văn bản theo số hiệu |
-| `read_performance.py` | Dữ liệu trang Hiệu năng: số câu, thời gian, tốc độ model, bộ nhớ GPU, lần cập nhật dữ liệu gần nhất |
 | `manage_users.py` | Lệnh quản trị tài khoản trên máy chủ. Trang web chỉ có cho việc duyệt tài khoản mới |
 | `templates/`, `static/` | Jinja2 (tự thoát HTML), CSS, JS (`hoi.js` — trang Hỏi đáp; `theme.js` — sáng / tối) |
 
@@ -42,7 +41,6 @@ FastAPI + uvicorn, HTML render bằng Jinja2 từ server, JS thuần chỉ ở c
 | `GET /tra-cuu` | Danh sách văn bản theo thứ bậc; tìm theo số hiệu / tên; lọc còn hiệu lực |
 | `GET /van-ban/{mã}` | Trang văn bản; mã không còn (văn bản đã nạp lại) mà có `?so_hieu=` → chuyển sang văn bản cùng số hiệu |
 | `GET /ban-goc/{mã}` | Tải file gốc |
-| `GET /hieu-nang` | Trang Hiệu năng |
 
 Công khai (không cần phiên) chỉ các đường dẫn tài khoản trong `PUBLIC_PATHS` và `/static/`. Chỉ cho quản trị: các đường dẫn trong `ADMIN_PATHS` — người khác nhận 404 như đường dẫn không có (không lộ là trang tồn tại).
 
@@ -50,7 +48,7 @@ Công khai (không cần phiên) chỉ các đường dẫn tài khoản trong `
 
 | Vai trò | Được làm |
 |---|---|
-| Người dùng (đã duyệt) | Hỏi đáp, Tra cứu, Hiệu năng, chấm câu trả lời; chỉ thấy hội thoại của mình |
+| Người dùng (đã duyệt) | Hỏi đáp, Tra cứu, chấm câu trả lời; chỉ thấy hội thoại của mình |
 | Quản trị (`users.is_admin`) | Thêm: duyệt / từ chối tài khoản mới, khung debug trong câu trả lời, nhận email (người đăng ký mới, pipeline lỗi, tự cập nhật lỗi) |
 
 Quyền chỉ đổi bằng `manage_users.py` trên máy chủ, không có trang web đổi quyền. Tài khoản chờ duyệt hoặc bị khoá không có phiên, không có quyền gì.

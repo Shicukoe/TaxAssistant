@@ -49,7 +49,6 @@ Chatbot tra cứu pháp luật thuế Việt Nam. Người dùng hỏi bằng ti
 - Vi phạm trả lời dạng *nếu … thì …*, đủ mọi trường hợp. Bot **không kết luận** khách đã vi phạm.
 
 **Vận hành**
-- Trang Hiệu năng: số câu, thời gian trả lời, tốc độ model.
 - Dữ liệu tự cập nhật hằng tuần.
 - Lịch sử hỏi đáp và nhãn của người hỏi được lưu làm dữ liệu đánh giá / fine-tune (chỉ tài khoản cho phép).
 

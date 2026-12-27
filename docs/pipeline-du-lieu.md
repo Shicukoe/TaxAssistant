@@ -109,7 +109,7 @@ Các ngưỡng trên là tạm, sẽ chỉnh sau vài lần chạy thật.
 
 `python -m app.pipeline.run_weekly_update` (cũng là lệnh của `bash scripts/run_pipeline.sh` và của container `pipeline`) chạy job `cap_nhat_du_lieu` một lần, rồi:
 
-- ghi kết quả vào `data/pipeline_status.json`: lúc chạy, mã lần chạy, đạt hay không, công đoạn hỏng, bài kiểm mức lỗi không qua (`bai_kiem_loi_khong_dat`), bài kiểm cảnh báo. Trang **Hiệu năng** hiện file này;
+- ghi kết quả vào `data/pipeline_status.json`: lúc chạy, mã lần chạy, đạt hay không, công đoạn hỏng, bài kiểm mức lỗi không qua (`bai_kiem_loi_khong_dat`), bài kiểm cảnh báo;
 - **không đạt** (có công đoạn hỏng, hoặc bài kiểm mức lỗi không qua — loại chặn lẫn loại báo lỗi) → gửi email cho mọi tài khoản quản trị (`users.is_admin`) bằng SMTP của app. Thư chỉ có tên công đoạn, tên bài kiểm, mã lần chạy — không có chữ văn bản hay bí mật. Bài kiểm loại cảnh báo (ví dụ còn văn bản cách ly) chỉ ghi vào file;
 - thoát với mã 1 khi không đạt — cron / Docker thấy lỗi.
 

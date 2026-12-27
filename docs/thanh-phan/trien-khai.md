@@ -40,7 +40,7 @@ docker compose up -d
 
 Git Bash: thêm `MSYS_NO_PATHCONV=1` trước các dòng `docker compose exec` (không thì `/tmp/...` bị đổi thành đường dẫn Windows). Ngoài database, máy mới cần `MODELS_DIR` (kiểm SHA-256 sau khi chép; `qwen3.5-2b/` chỉ cần khi bật `model-tren-may`), `data/raw` + `data/converted` (khi pipeline đọc lại bản gốc), `TIKA_DIR` (chỉ pipeline), `.env` viết tại máy với bí mật mới. Thư mục `data/` do Docker tạo thuộc `root` → trả cho uid 1000 trước khi giải nén.
 
-Lịch trên máy chủ (cron): sao lưu database hằng đêm, cập nhật dữ liệu hằng tuần lúc không ai hỏi, tự cập nhật code 5 phút một lần (dưới đây). Cập nhật lỗi → email cho tài khoản quản trị và hiện ở trang Hiệu năng (`../pipeline-du-lieu.md`, Báo khi cập nhật lỗi).
+Lịch trên máy chủ (cron): sao lưu database hằng đêm, cập nhật dữ liệu hằng tuần lúc không ai hỏi, tự cập nhật code 5 phút một lần (dưới đây). Cập nhật lỗi → email cho tài khoản quản trị (`../pipeline-du-lieu.md`, Báo khi cập nhật lỗi).
 
 ## Mở ra internet (Vercel + Tailscale Funnel)
 

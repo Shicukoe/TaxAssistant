@@ -27,8 +27,7 @@ from app import config
 from app.answer.answer_question import answer_in_conversation
 from app.answer.call_model import model_is_ready
 from app.answer.present_answer import turn_view
-from app.web import (approve_accounts, authenticate_users, manage_conversations, read_library, read_performance,
-                     send_email_codes)
+from app.web import approve_accounts, authenticate_users, manage_conversations, read_library, send_email_codes
 from app.web.run_answer_jobs import AnswerJobs, ndjson_line
 
 log = logging.getLogger(__name__)
@@ -419,12 +418,6 @@ async def library_page(request: Request, q: str = "", con_hieu_luc: int = 0, cap
         **await shell_context(request, "tra_cuu"), "documents": documents, "has_next": has_next, "page": page,
         "q": q[:200], "con_hieu_luc": bool(con_hieu_luc), "cap": rank, "ranks": read_library.RANK_NAMES,
     })
-
-
-@app.get("/hieu-nang")
-async def performance_page(request: Request):
-    return templates.TemplateResponse(request, "hieu_nang.html", {
-        **await shell_context(request, "hieu_nang"), "p": await read_performance.load_performance(current_user(request).id)})
 
 
 @app.get("/van-ban/{document_id}")

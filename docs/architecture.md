@@ -37,7 +37,7 @@ internet:    trình duyệt ──HTTPS──► <tên>.vercel.app ──(gắn 
 | Pipeline | `app/pipeline/` | Nối các công đoạn thành job Dagster, bài kiểm, lịch, báo khi lỗi | `pipeline-du-lieu.md` |
 | Luồng trả lời | `app/answer/` | Hiểu câu hỏi, tìm Điều, đưa căn cứ, model viết, guardrail, lưu | `thanh-phan/luong-tra-loi.md` |
 | Guardrail và bài đo | `app/answer/` | Từng phép kiểm, cách đo, số đo hiện tại | `danh-gia.md` |
-| Ứng dụng web | `app/web/` | Đăng nhập, Hỏi đáp (stream), Tra cứu, Hiệu năng | `thanh-phan/ung-dung-web.md`, `ui-context.md` |
+| Ứng dụng web | `app/web/` | Đăng nhập, Hỏi đáp (stream), Tra cứu, Duyệt tài khoản | `thanh-phan/ung-dung-web.md`, `ui-context.md` |
 | Cơ sở dữ liệu | `app/db/` | Schema, migration, quyền | `thanh-phan/co-so-du-lieu.md` |
 | Triển khai, cấu hình | `docker-compose*.yml`, `Dockerfile`, `scripts/`, `app/config.py` | Dịch vụ, cổng, biến môi trường, lệnh | `thanh-phan/trien-khai.md` |
 

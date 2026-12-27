@@ -45,7 +45,7 @@ RAW_DATA_DIR = PROJECT_ROOT / os.getenv("RAW_DATA_DIR", "./data/raw")
 # XHTML Tika đọc từ file đính kèm (app/ingest/read_attachments.py) — tạo lại được từ bản gốc.
 CONVERTED_DATA_DIR = PROJECT_ROOT / os.getenv("CONVERTED_DATA_DIR", "./data/converted")
 # Apache Tika 4.1.0 cần Java 17 trở lên; cả hai để ở ổ D, ngoài repo (docs/thanh-phan/du-lieu-luat.md).
-# Kết quả lần cập nhật dữ liệu gần nhất (app/pipeline/run_weekly_update.py) — trang Hiệu năng đọc file này.
+# Kết quả lần cập nhật dữ liệu gần nhất (app/pipeline/run_weekly_update.py ghi).
 PIPELINE_STATUS_FILE = PROJECT_ROOT / os.getenv("PIPELINE_STATUS_FILE", "./data/pipeline_status.json")
 JAVA_EXE = Path(os.getenv("JAVA_EXE", "D:/tools/java/jdk-21.0.12.1+1-jre/bin/java.exe"))
 TIKA_APP_JAR = Path(os.getenv("TIKA_APP_JAR", "D:/tools/tika/tika-app-4.1.0.jar"))

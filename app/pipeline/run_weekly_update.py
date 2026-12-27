@@ -5,7 +5,7 @@ Trên máy chủ, cron chạy lệnh này lúc không ai trông (docker compose 
 trong log trên máy chủ, không ai biết. Lệnh này:
   1. chạy job cap_nhat_du_lieu (app/pipeline/definitions.py) trong tiến trình, lịch sử ghi vào DAGSTER_HOME như cách
      chạy bằng dagster;
-  2. ghi kết quả vào data/pipeline_status.json — trang Hiệu năng đọc file này;
+  2. ghi kết quả vào data/pipeline_status.json — xem lần cập nhật gần nhất trên máy chủ;
   3. có công đoạn hỏng, hoặc bài kiểm mức lỗi (ERROR — loại chặn công đoạn sau lẫn loại không chặn) không qua → gửi
      email cho mọi tài khoản is_admin. Bài kiểm mức cảnh báo (WARN, ví dụ còn văn bản cách ly) chỉ ghi vào file.
 Không gửi nội dung văn bản hay bí mật — chỉ tên công đoạn, tên bài kiểm, mã lần chạy.
@@ -50,7 +50,7 @@ def alert_text(status: dict) -> tuple[str, str]:
 
 
 def write_status(status: dict) -> None:
-    """Ghi nguyên tử: .tmp rồi đổi tên (docs/code-standards.md) — trang Hiệu năng không đọc phải file dở."""
+    """Ghi nguyên tử: .tmp rồi đổi tên (docs/code-standards.md) — không ai đọc phải file dở."""
     path = config.PIPELINE_STATUS_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
