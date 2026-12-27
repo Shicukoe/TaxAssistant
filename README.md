@@ -4,6 +4,8 @@
 
 TaxAssistant answers an accountant's tax questions and shows the exact clause each answer rests on. A language model decides *which* clauses support the answer; code copies their text from the law database and checks it character by character, so a quote cannot be invented. Every answer is tied to a date and only uses law in force on that date.
 
+**Live:** [taxassistantvn.vercel.app](https://taxassistantvn.vercel.app) — sign-up is open; new accounts wait for admin approval.
+
 <p align="center">
   <img src="docs/images/answer-penalty-light.png" width="49%" alt="Answer: fined 8 to 15 million, with point a, clause 4, Article 13 quoted under it">
   <img src="docs/images/answer-deadline-dark.png" width="49%" alt="Answer: deadline moved from Saturday 31/10 to Monday 2/11, with the calendar computed by code">
