@@ -10,7 +10,7 @@
 
 FROM python:3.12-slim-trixie AS libraries
 ENV PYTHONUNBUFFERED=1 PYTHONUTF8=1 PYTHONIOENCODING=utf-8 PYTHONPATH=/app \
-    PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_DEFAULT_TIMEOUT=60
 WORKDIR /app
 RUN useradd --create-home --uid 1000 app
 COPY pyproject.toml ./
@@ -26,11 +26,12 @@ USER app
 CMD ["python", "-m", "app.web.server"]
 
 FROM libraries AS pipeline
-# Tika 4.1.0 cần Java 17 trở lên; laptop chạy Java 21
+# Tika 4.1.0 cần Java 17 trở lên; laptop chạy Java 21. Java và thư viện Python hai lớp riêng: pip đứt mạng thì lần build
+# sau không phải tải lại Java.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends openjdk-21-jre-headless \
-    && rm -rf /var/lib/apt/lists/* \
-    && pip install ".[ingest,pipeline]" && rm -rf build taxassistant.egg-info
+    && rm -rf /var/lib/apt/lists/*
+RUN pip install ".[ingest,pipeline]" && rm -rf build taxassistant.egg-info
 COPY app ./app
 USER app
 # chạy job, ghi data/pipeline_status.json, email cho quản trị khi lỗi (app/pipeline/run_weekly_update.py)

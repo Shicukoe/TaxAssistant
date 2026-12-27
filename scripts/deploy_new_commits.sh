@@ -3,7 +3,8 @@
 #   */5 * * * * bash ~/taxassistant/scripts/deploy_new_commits.sh >> ~/taxassistant/logs/tu-cap-nhat.log 2>&1
 #
 # Chỉ lên commit mới của origin/main khi: mọi bài kiểm GitHub Actions đạt (.github/workflows/kiem-tra.yml), không ai
-# hỏi trong 10 phút, pipeline không chạy. Có migration mới → sao lưu database trước. Web không lên → quay về bản cũ và
+# hỏi trong 10 phút, pipeline không chạy. Build trước, web đang chạy không bị đụng; build hỏng (thường do mạng) thì lượt
+# sau thử lại, 3 lần mới bỏ. Có migration mới → sao lưu database trước. Web không lên → quay về bản cũ. Bỏ một commit thì
 # email cho quản trị. Mỗi quyết định ghi một dòng log; trạng thái lặp lại (đang chờ, mất mạng) chỉ ghi khi đổi.
 #
 #   bash scripts/deploy_new_commits.sh            chạy một lượt
@@ -17,6 +18,7 @@ set -uo pipefail
 
 QUIET_MINUTES=10          # có câu hỏi trong chừng này phút → chờ (khởi động lại web huỷ câu đang chạy)
 WEB_READY_SECONDS=120     # web phải trả /dang-nhap 200 trong chừng này giây sau khi bật lại
+BUILD_TRIES=3             # build một commit hỏng chừng này lần thì bỏ commit đó
 INTERNET_READY_SECONDS=120  # địa chỉ internet (Vercel → Funnel) phải trả đúng bản mới trong chừng này giây
 
 log() { echo "$(date '+%F %T') [tu-cap-nhat] $*"; }
@@ -27,6 +29,7 @@ main() {
   cd "${TAXASSISTANT_DIR:-$(dirname "$(readlink -f "$0")")/..}" || { log "không vào được thư mục repo"; exit 1; }
   mkdir -p logs
   local deployed_file=logs/tu-cap-nhat-da-len.txt failed_file=logs/tu-cap-nhat-hong.txt
+  local build_failed_file=logs/tu-cap-nhat-build-hong.txt
   local state_file=logs/tu-cap-nhat-trang-thai.txt build_log=logs/tu-cap-nhat-build.log
   local backup_dir=${TAXASSISTANT_BACKUP_DIR:-/mnt/e/taxassistant-backup}
 
@@ -50,12 +53,15 @@ main() {
     fi
   }
 
-  # Đưa máy về đúng commit $1 rồi chạy: build, migration, bật lại, chờ web trả lời.
-  release() {
+  # Đưa code về đúng commit $1 và build image. Container đang chạy không bị đụng.
+  build_images() {
     export APP_VERSION="${1:0:12}"  # Dockerfile gắn vào image → header X-App-Version
-    git reset -q --hard "$1" \
-      && docker compose --profile pipeline build -q web pipeline \
-      && docker compose run --rm -T web python -m app.db.setup_database \
+    git reset -q --hard "$1" && docker compose --profile pipeline build -q web pipeline
+  }
+
+  # Chạy image vừa build: migration, bật lại, chờ web trả lời.
+  start_release() {
+    docker compose run --rm -T web python -m app.db.setup_database \
       && docker compose up -d \
       && wait_for_web
   }
@@ -147,13 +153,16 @@ else:
   esac
 
   # 5. Không cắt ngang người đang hỏi
-  local web_log
-  if ! web_log=$(docker compose logs --since "${QUIET_MINUTES}m" web 2>&1); then
-    note "không đọc được log web (Docker?): ${web_log:0:200}"; exit 0
-  fi
-  if grep -q '"POST /api/hoi ' <<< "$web_log"; then
-    note "có người hỏi trong ${QUIET_MINUTES} phút — chờ để lên ${target:0:7}"; exit 0
-  fi
+  nobody_is_asking() {
+    local web_log
+    if ! web_log=$(docker compose logs --since "${QUIET_MINUTES}m" web 2>&1); then
+      note "không đọc được log web (Docker?): ${web_log:0:200}"; return 1
+    fi
+    if grep -q '"POST /api/hoi ' <<< "$web_log"; then
+      note "có người hỏi trong ${QUIET_MINUTES} phút — chờ để lên ${target:0:7}"; return 1
+    fi
+  }
+  nobody_is_asking || exit 0
 
   local migrations
   migrations=$(git diff --name-only --diff-filter=A "$deployed" "$target" -- app/db/migrations | xargs -r -n1 basename)
@@ -162,13 +171,36 @@ else:
     exit 0
   fi
 
-  # 6. Migration mới → sao lưu trước (migration chỉ đi tiến, không lùi được). Tên theo mẫu cron sao lưu xoá sau 14 ngày.
+  # 6. Build trước — vài phút khi phải cài lại thư viện, web vẫn chạy bản cũ. Hỏng thì trả code về bản đang chạy và để
+  # lượt sau thử lại: mạng nghẽn giữa lúc tải thư viện không phải lỗi của commit.
+  local started=$SECONDS
+  if ! build_images "$target" > "$build_log" 2>&1; then
+    git reset -q --hard "$deployed"
+    echo "$target" >> "$build_failed_file"
+    local tries
+    tries=$(grep -cx "$target" "$build_failed_file")
+    log "build ${target:0:7} hỏng lần $tries/$BUILD_TRIES — web vẫn chạy ${deployed:0:7} (chi tiết: $build_log)"
+    [ "$tries" -lt "$BUILD_TRIES" ] && exit 1
+    echo "$target" >> "$failed_file"
+    alert "Tự cập nhật hỏng: không build được ${target:0:7}" "Build ${target:0:7} ($subject) hỏng $tries lần — bỏ commit này, chờ commit sửa. Web vẫn chạy ${deployed:0:7}, không bị đụng.
+
+40 dòng cuối của $build_log:
+$(tail -n 40 "$build_log")"
+    exit 1
+  fi
+  # Trong lúc build có thể có người hỏi: chờ lượt sau, lúc đó build trúng cache nên chỉ mất vài giây
+  if ! nobody_is_asking; then
+    git reset -q --hard "$deployed"; exit 0
+  fi
+
+  # 7. Migration mới → sao lưu trước (migration chỉ đi tiến, không lùi được). Tên theo mẫu cron sao lưu xoá sau 14 ngày.
   local backup=""
   if [ -n "$migrations" ]; then
     backup="$backup_dir/taxassistant-truoc-cap-nhat-$(date +%F-%H%M)-${target:0:7}.dump"
     mkdir -p "$backup_dir"
     if ! docker compose exec -T db pg_dump -U taxassistant -Fc taxassistant > "$backup"; then
       rm -f "$backup"
+      git reset -q --hard "$deployed"
       note "sao lưu trước migration hỏng — không cập nhật ${target:0:7}" \
         && alert "Tự cập nhật dừng: sao lưu hỏng" "Không sao lưu được database trước migration của ${target:0:7}."
       exit 1
@@ -176,10 +208,9 @@ else:
     log "đã sao lưu database: $backup"
   fi
 
-  # 7. Lên bản mới; hỏng thì quay về bản cũ và báo
+  # 8. Lên bản mới; hỏng thì quay về bản cũ và báo
   log "lên ${deployed:0:7} → ${target:0:7} ($subject)"
-  local started=$SECONDS
-  if release "$target" > "$build_log" 2>&1; then
+  if start_release >> "$build_log" 2>&1; then
     echo "$target" > "$deployed_file"
     note "đã lên ${target:0:7} sau $((SECONDS - started)) giây"
     check_internet_path "$target"
@@ -193,7 +224,7 @@ else:
   echo "$target" >> "$failed_file"
   log "HỎNG khi lên ${target:0:7} — quay về ${deployed:0:7} (chi tiết: $build_log)"
   local outcome
-  if release "$deployed" >> "$build_log" 2>&1; then
+  if build_images "$deployed" >> "$build_log" 2>&1 && start_release >> "$build_log" 2>&1; then
     outcome="Đã quay về ${deployed:0:7}, web chạy lại bình thường."
   else
     outcome="QUAY VỀ CŨNG HỎNG — web có thể đang tắt. Vào máy xem ngay: docker compose ps; docker compose logs web"

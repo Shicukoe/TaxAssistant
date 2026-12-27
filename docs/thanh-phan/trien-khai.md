@@ -93,9 +93,9 @@ Push lên nhánh `main` → GitHub Actions kiểm → máy chủ tự kéo về.
 3. pipeline không chạy;
 4. code trên máy không bị sửa tay, và commit mới đi tiếp từ commit đang chạy.
 
-Có migration mới → sao lưu database trước (`taxassistant-truoc-cap-nhat-*.dump` trong thư mục sao lưu). Lên bản mới = build image (gắn commit vào image: `APP_VERSION`, web trả trong header `X-App-Version`) → migration → bật lại → chờ `/dang-nhap` trả 200 trong 2 phút → **kiểm qua internet:** `.env` có `WEB_INTERNET_ORIGIN` thì gọi `/dang-nhap` qua địa chỉ đó (Vercel → Funnel → web), header `X-App-Version` phải đúng commit vừa lên trong 2 phút; không đạt → log + email quản trị kèm mã lỗi Vercel (không quay về — bản mới chạy đúng trên máy, lỗi nằm ở Vercel / Funnel) → dọn image treo (`docker image prune`) và giữ cache build tối đa 3 GB. Không lên được → quay về commit cũ, đánh dấu commit hỏng (không thử lại, chờ commit sửa), email quản trị kèm 40 dòng log cuối. Migration đã chạy không lùi được — migration luôn phải tương thích với code cũ (thêm cột/bảng, không xoá/đổi tên trong cùng commit).
+Lên bản mới = **build image** (gắn commit vào image: `APP_VERSION`, web trả trong header `X-App-Version`; web đang chạy không bị đụng) → kiểm lại không ai vừa hỏi → có migration mới thì sao lưu database (`taxassistant-truoc-cap-nhat-*.dump` trong thư mục sao lưu) → migration → bật lại → chờ `/dang-nhap` trả 200 trong 2 phút → **kiểm qua internet:** `.env` có `WEB_INTERNET_ORIGIN` thì gọi `/dang-nhap` qua địa chỉ đó (Vercel → Funnel → web), header `X-App-Version` phải đúng commit vừa lên trong 2 phút; không đạt → log + email quản trị kèm mã lỗi Vercel (không quay về — bản mới chạy đúng trên máy, lỗi nằm ở Vercel / Funnel) → dọn image treo (`docker image prune`) và giữ cache build tối đa 3 GB. Build hỏng (thường do mạng nghẽn khi tải thư viện) → web vẫn chạy bản cũ, lượt sau build lại; hỏng 3 lần thì đánh dấu commit hỏng. Build xong mà không lên được → quay về commit cũ, đánh dấu commit hỏng. Commit hỏng không thử lại, chờ commit sửa; email quản trị kèm 40 dòng log cuối. Migration đã chạy không lùi được — migration luôn phải tương thích với code cũ (thêm cột/bảng, không xoá/đổi tên trong cùng commit).
 
-Trạng thái trong `logs/`: `tu-cap-nhat-da-len.txt` (commit đang chạy), `tu-cap-nhat-hong.txt` (commit bỏ qua), `tu-cap-nhat-build.log` (log lần lên gần nhất). Log chỉ ghi khi trạng thái đổi. Xem trước không đổi gì: `bash scripts/deploy_new_commits.sh --chi-xem`.
+Trạng thái trong `logs/`: `tu-cap-nhat-da-len.txt` (commit đang chạy), `tu-cap-nhat-hong.txt` (commit bỏ qua), `tu-cap-nhat-build-hong.txt` (mỗi lần build hỏng một dòng), `tu-cap-nhat-build.log` (log lần lên gần nhất). Log chỉ ghi khi trạng thái đổi. Xem trước không đổi gì: `bash scripts/deploy_new_commits.sh --chi-xem`.
 
 Dockerfile cài thư viện trước khi chép code: đổi code chỉ build lại lớp code (vài giây); đổi `pyproject.toml` mới cài lại thư viện.
 
@@ -128,6 +128,7 @@ python -m app.db.setup_database && python -m app.db.check_database
 | Nhóm | Biến |
 |---|---|
 | Database | `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` (bí mật), `PGDATABASE`; Docker thêm `POSTGRES_ADMIN_PASSWORD` (bí mật) |
+| Model kiểm ủng hộ (chỉ ghi lại) | `SUPPORT_CHECK_MODEL` (một model Workers AI có trong `config.SAMPLING_BY_MODEL`; để trống = tắt) |
 | Thứ tự gọi model | `LLM_PROVIDERS` (vd. `cloudflare,openrouter`; bỏ trống = những nơi đã có khoá, chưa có khoá nào thì `local`) |
 | Model viết — Cloudflare | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` (bí mật; token chỉ quyền Workers AI), `CLOUDFLARE_MODEL`, `CLOUDFLARE_TIMEOUT_SECONDS` |
 | Model viết — OpenRouter (dự phòng) | `OPENROUTER_API_KEY` (bí mật), `OPENROUTER_MODEL` (phải tận cùng `:free`), `OPENROUTER_DATA_COLLECTION` (`deny` mặc định / `allow`), `OPENROUTER_TIMEOUT_SECONDS` |
