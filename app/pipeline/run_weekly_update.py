@@ -6,8 +6,8 @@ trong log trên máy chủ, không ai biết. Lệnh này:
   1. chạy job cap_nhat_du_lieu (app/pipeline/definitions.py) trong tiến trình, lịch sử ghi vào DAGSTER_HOME như cách
      chạy bằng dagster;
   2. ghi kết quả vào data/pipeline_status.json — trang Hiệu năng đọc file này;
-  3. có công đoạn hỏng, hoặc bài kiểm loại chặn (ERROR) không qua → gửi email cho mọi tài khoản is_admin. Bài kiểm loại
-     cảnh báo (WARN, ví dụ còn văn bản cách ly) chỉ ghi vào file, không gửi.
+  3. có công đoạn hỏng, hoặc bài kiểm mức lỗi (ERROR — loại chặn công đoạn sau lẫn loại không chặn) không qua → gửi
+     email cho mọi tài khoản is_admin. Bài kiểm mức cảnh báo (WARN, ví dụ còn văn bản cách ly) chỉ ghi vào file.
 Không gửi nội dung văn bản hay bí mật — chỉ tên công đoạn, tên bài kiểm, mã lần chạy.
 
 Chạy:  python -m app.pipeline.run_weekly_update        (bash scripts/run_pipeline.sh cũng gọi lệnh này)
@@ -29,11 +29,11 @@ log = logging.getLogger(__name__)
 
 def summarize_run(success: bool, run_id: str, failed_steps: list[str], checks: list[tuple[str, bool, str]]) -> dict:
     """Kết quả một lần chạy. checks: (tên 'asset:bài_kiểm', đạt, mức 'ERROR' | 'WARN')."""
-    blocking = sorted(name for name, passed, severity in checks if not passed and severity == "ERROR")
+    errors = sorted(name for name, passed, severity in checks if not passed and severity == "ERROR")
     warnings = sorted(name for name, passed, severity in checks if not passed and severity != "ERROR")
     return {"luc": datetime.now().isoformat(timespec="seconds"), "run_id": run_id,
-            "dat": success and not failed_steps and not blocking,
-            "cong_doan_loi": sorted(failed_steps), "bai_kiem_chan_khong_dat": blocking,
+            "dat": success and not failed_steps and not errors,
+            "cong_doan_loi": sorted(failed_steps), "bai_kiem_loi_khong_dat": errors,
             "bai_kiem_canh_bao": warnings}
 
 
@@ -42,8 +42,8 @@ def alert_text(status: dict) -> tuple[str, str]:
     lines = [f"Lần cập nhật dữ liệu lúc {status['luc']} không đạt (mã lần chạy {status['run_id']})."]
     if status["cong_doan_loi"]:
         lines += ["", "Công đoạn hỏng:"] + [f"- {name}" for name in status["cong_doan_loi"]]
-    if status["bai_kiem_chan_khong_dat"]:
-        lines += ["", "Bài kiểm loại chặn không qua:"] + [f"- {name}" for name in status["bai_kiem_chan_khong_dat"]]
+    if status["bai_kiem_loi_khong_dat"]:
+        lines += ["", "Bài kiểm mức lỗi không qua:"] + [f"- {name}" for name in status["bai_kiem_loi_khong_dat"]]
     lines += ["", "Xem log: logs/pipeline-<ngày>.log trên máy chủ, hoặc giao diện Dagster (Runs → mã lần chạy).",
               "Câu trả lời của bot vẫn chạy bằng dữ liệu của lần cập nhật đạt gần nhất."]
     return f"Cập nhật dữ liệu lỗi — {status['luc'][:10]}", "\n".join(lines)
@@ -77,11 +77,13 @@ def self_check() -> None:
     checks = [("moj_documents:ty_le_loi", True, "ERROR"), ("database_documents:van_ban_cach_ly", False, "WARN")]
     status = summarize_run(True, "abc", [], checks)
     assert status["dat"] and status["bai_kiem_canh_bao"] == ["database_documents:van_ban_cach_ly"], "cảnh báo không làm hỏng"
-    status = summarize_run(False, "abc", ["moj_documents"], [("moj_document_list:sitemap_day_du", False, "ERROR")])
+    status = summarize_run(True, "abc", [], [("moj_document_list:vbpl_sitemap", False, "ERROR")])
+    assert not status["dat"], "bài kiểm mức lỗi không chặn vẫn làm lượt chạy không đạt → có email"
+    status = summarize_run(False, "abc", ["moj_documents"], [("moj_document_list:vbpl_sitemap", False, "ERROR")])
     assert not status["dat"] and status["cong_doan_loi"] == ["moj_documents"]
-    assert status["bai_kiem_chan_khong_dat"] == ["moj_document_list:sitemap_day_du"]
+    assert status["bai_kiem_loi_khong_dat"] == ["moj_document_list:vbpl_sitemap"]
     subject, body = alert_text(status)
-    assert "moj_documents" in body and "sitemap_day_du" in body and "abc" in body
+    assert "moj_documents" in body and "vbpl_sitemap" in body and "abc" in body
     assert subject.startswith("Cập nhật dữ liệu lỗi")
     print("PASS")
 

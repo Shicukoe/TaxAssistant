@@ -103,7 +103,7 @@ def find_reposted_copies(paths: list[Path]) -> dict[str, RepostedDocument]:
             doc = json.loads(path.read_bytes())["data"]
         except (OSError, ValueError, KeyError):
             continue  # vòng nạp chính sẽ ghi lỗi của file này
-        if not moj.is_tax_document(doc) or (key := same_document_key(doc)) is None:
+        if not moj.is_central_tax_document(doc) or (key := same_document_key(doc)) is None:
             continue
         groups.setdefault(key, []).append(PostedCopy(path, doc["id"], text_quality(doc), doc.get("effStatus"),
                                                      doc.get("effFrom"), doc.get("effTo")))
@@ -254,7 +254,7 @@ def save_documents_to_database() -> StageReport:
             try:
                 body = path.read_bytes()
                 doc = json.loads(body)["data"]
-                if not moj.is_tax_document(doc):
+                if not moj.is_central_tax_document(doc):
                     continue
                 merged = reposted.get(doc["id"])
                 if merged and merged.text_copy.id != doc["id"]:

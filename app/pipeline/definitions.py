@@ -23,6 +23,7 @@ from app.ingest import discover_from_other_sources as other_sources
 from app.ingest import download_from_congbao as congbao
 from app.ingest import download_moj_documents as moj
 from app.ingest import embed_chunks as embeddings
+from app.ingest import find_new_documents as find
 from app.ingest import link_consolidated_documents as consolidated
 from app.ingest import link_replaced_documents as replaced
 from app.ingest import read_attachments as attachments
@@ -32,9 +33,15 @@ from app.ingest.stage_report import StageReport
 # Tỷ lệ lỗi tối đa của mỗi công đoạn trước khi bài kiểm báo trượt.
 MAX_FAILURE_SHARE_DOWNLOAD = 0.05
 MAX_FAILURE_SHARE_DATABASE = 0.01
-# Các file "Trung ương" của sitemap phải có ít nhất bấy nhiêu ứng viên thuế (12/2026: 505), không thì sitemap hỏng.
-# Không so với danh sách đã biết: sitemap chỉ còn liệt kê văn bản sửa gần đây (docs/nguon-du-lieu.md).
+# Hai đường tìm văn bản mới (docs/pipeline-du-lieu.md, "Phát hiện văn bản mới không phụ thuộc một sitemap").
+# Mục "Trung ương" của sitemap vbpl.vn phải có ít nhất bấy nhiêu ứng viên thuế (12/2026: 505). Không so với danh
+# sách đã biết: sitemap chỉ còn liệt kê văn bản sửa gần đây (docs/nguon-du-lieu.md).
 MIN_CENTRAL_TAX_CANDIDATES = 250
+# Sitemap phapluat.gov.vn phải có ít nhất bấy nhiêu văn bản ban hành trong 30 ngày qua (12/2026: 967).
+MIN_RECENT_PHAPLUAT_DOCUMENTS = 100
+# Văn bản mới nhất trong danh sách lên cổng quá bấy nhiêu ngày → bước tìm đã hỏng theo cách nào đó.
+# Khoảng trống dài nhất giữa hai văn bản thuế mới đo được 05–12/2026: 21 ngày.
+MAX_DAYS_WITHOUT_NEW_DOCUMENT = 35
 
 # Nguồn sập (SourceUnavailableError, lỗi mạng): thử lại cả công đoạn sau 10 phút, rồi 20 phút.
 # Văn bản đã tải ở lần trước được bỏ qua nên chạy lại không tốn gì thêm.
@@ -116,27 +123,47 @@ def other_source_documents() -> dg.MaterializeResult:
 @dg.asset(
     group_name="bo_tu_phap",
     deps=[source_health],
-    retry_policy=SOURCE_RETRY,
-    description="Đọc sitemap vbpl.vn → data/raw/moj/sitemap.tsv (chỉ thêm, không xoá).",
+    description="Tìm văn bản thuế mới: sitemap vbpl.vn + sitemap phapluat.gov.vn → data/raw/moj/sitemap.tsv (chỉ thêm, "
+                "không xoá). Một đường hỏng chỉ báo lỗi, không làm dừng các công đoạn sau.",
+    # Mọi bài kiểm ở đây không chặn: danh sách chỉ thêm, không xoá, nên danh sách thiếu không làm hỏng gì — văn bản
+    # đã biết vẫn phải được tải lại và nạp. Mức lỗi (ERROR) vẫn gửi email cho quản trị.
     check_specs=[
-        dg.AssetCheckSpec("sitemap_day_du", asset="moj_document_list", blocking=True,
-                          description=f"Sitemap trung ương có ít nhất {MIN_CENTRAL_TAX_CANDIDATES} ứng viên thuế."),
+        dg.AssetCheckSpec("vbpl_sitemap", asset="moj_document_list", blocking=False,
+                          description=f"Đọc được sitemap vbpl.vn, nhận ra mục \"Trung ương\", có ít nhất "
+                                      f"{MIN_CENTRAL_TAX_CANDIDATES} ứng viên thuế."),
+        dg.AssetCheckSpec("phapluat_sitemap", asset="moj_document_list", blocking=False,
+                          description=f"Đọc được sitemap phapluat.gov.vn, có ít nhất {MIN_RECENT_PHAPLUAT_DOCUMENTS} "
+                                      "văn bản ban hành trong 30 ngày qua."),
+        dg.AssetCheckSpec("con_van_ban_moi", asset="moj_document_list", blocking=False,
+                          description=f"Văn bản mới nhất trong danh sách lên cổng chưa quá "
+                                      f"{MAX_DAYS_WITHOUT_NEW_DOCUMENT} ngày (thời điểm đọc từ mã UUID)."),
         dg.AssetCheckSpec("doc_duoc_moi_sitemap", asset="moj_document_list",
-                          description="Không file sitemap con nào lỗi."),
+                          description="Không file sitemap con nào (của cả hai trang) lỗi."),
     ],
 )
 def moj_document_list() -> dg.MaterializeResult:
-    _require_alive("vbpl_sitemap")
-
     def checks(report: StageReport) -> list[dg.AssetCheckResult]:
-        found, known = report.counts["ung_vien_trong_sitemap"], report.counts["tong_trong_danh_sach"]
+        counts = report.counts
+        days = counts.get("ngay_tu_van_ban_moi_nhat")
         return [
-            dg.AssetCheckResult(check_name="sitemap_day_du", passed=found >= MIN_CENTRAL_TAX_CANDIDATES,
-                                metadata={"trong_sitemap": found, "da_biet": known}),
-            dg.AssetCheckResult(check_name="doc_duoc_moi_sitemap", passed=report.failure_count == 0,
-                                severity=dg.AssetCheckSeverity.WARN, metadata={"sitemap_loi": report.failure_count}),
+            dg.AssetCheckResult(
+                check_name="vbpl_sitemap", severity=dg.AssetCheckSeverity.ERROR,
+                passed=counts["vbpl_nhan_ra_muc_trung_uong"] == 1 and counts["vbpl_ung_vien"] >= MIN_CENTRAL_TAX_CANDIDATES,
+                metadata={"ung_vien": counts["vbpl_ung_vien"],
+                          "nhan_ra_muc_trung_uong": counts["vbpl_nhan_ra_muc_trung_uong"]}),
+            dg.AssetCheckResult(
+                check_name="phapluat_sitemap", severity=dg.AssetCheckSeverity.ERROR,
+                passed=counts["phapluat_ban_hanh_30_ngay"] >= MIN_RECENT_PHAPLUAT_DOCUMENTS,
+                metadata={"ban_hanh_30_ngay": counts["phapluat_ban_hanh_30_ngay"],
+                          "can_xem": counts["phapluat_can_xem"], "them": counts["phapluat_them"]}),
+            dg.AssetCheckResult(
+                check_name="con_van_ban_moi", severity=dg.AssetCheckSeverity.ERROR,
+                passed=days is not None and days <= MAX_DAYS_WITHOUT_NEW_DOCUMENT,
+                metadata={"so_ngay": -1 if days is None else days}),
+            dg.AssetCheckResult(check_name="doc_duoc_moi_sitemap", passed=counts["file_sitemap_loi"] == 0,
+                                severity=dg.AssetCheckSeverity.WARN, metadata={"file_loi": counts["file_sitemap_loi"]}),
         ]
-    return _materialize(moj.update_document_list, checks)
+    return _materialize(find.update_document_list, checks)
 
 
 @dg.asset(

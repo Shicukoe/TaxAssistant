@@ -1,4 +1,4 @@
-"""Tải văn bản thuế về đĩa: danh sách lấy từ sitemap vbpl.vn, nội dung lấy từ cổng JSON Bộ Tư pháp.
+"""Tải văn bản thuế về đĩa: danh sách do find_new_documents lập, nội dung lấy từ cổng JSON Bộ Tư pháp.
 
 Chạy:
     python -m app.ingest.download_moj_documents           chạy cả ba công đoạn bên dưới
@@ -6,7 +6,8 @@ Chạy:
 Trong pipeline, Dagster gọi từng công đoạn riêng (app/pipeline/definitions.py).
 
 Ba công đoạn, mỗi cái trả về một StageReport:
-    update_document_list()   sitemap → data/raw/moj/sitemap.tsv (id → link vbpl.vn, chỉ thêm, không xoá)
+    update_document_list()   (ở find_new_documents) sitemap vbpl.vn + phapluat.gov.vn → data/raw/moj/sitemap.tsv
+                             (id → link bản gốc, chỉ thêm, không xoá)
     download_documents()     JSON của văn bản mới + tải lại văn bản thuế còn hiệu lực
                              → data/raw/moj/{id}.json; bản cũ bị cổng sửa → history/{id}/{thời điểm}.json
     download_attachments()   PDF/DOC của văn bản mà JSON không có chữ → data/raw/moj/files/{id}/{tên file}
@@ -28,7 +29,6 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -38,13 +38,9 @@ from app.ingest.stage_report import StageReport
 
 log = logging.getLogger(__name__)
 
-SITEMAP_INDEX_URL = "https://vbpl.vn/sitemap.xml"
 MOJ_DOCUMENT_API = "https://vbpl-bientap-gateway.moj.gov.vn/api/qtdc/public/doc/"
 # Đường chính trang vbpl.vn dùng để hiện file đính kèm (tìm thấy trong JS của trang).
 MOJ_ATTACHMENT_API = MOJ_DOCUMENT_API + "minio/buckets/vbpl/"
-# sitemap.xml chia file con bằng chú thích (<!-- Trung ương -->, <!-- Địa phương -->). Số file đổi theo thời gian
-# (11/2026: 1–12 trung ương; 12/2026: 1–2) nên đọc theo chú thích, không theo số (docs/nguon-du-lieu.md).
-CENTRAL_GOVERNMENT_SECTION = "trung ương"
 
 MOJ_RAW_DIR = config.RAW_DATA_DIR / "moj"
 SOURCE_URLS_FILE = MOJ_RAW_DIR / "sitemap.tsv"
@@ -60,10 +56,6 @@ MAX_CONSECUTIVE_FAILURES = 10
 RETRY_WAIT_SECONDS = (5, 15)
 RETRYABLE_HTTP_CODES = {429, 500, 502, 503, 504}
 
-# Lọc thô trên link (không dấu) nên "thue" khớp cả "thuê bao", "cho thuê". Lệ phí môn bài, trước bạ, phí và lệ phí,
-# tiền sử dụng đất: tên không có chữ "thuế" (docs/nguon-du-lieu.md, Mở rộng phạm vi). Không lọc "le-phi" chung —
-# phần lớn là lệ phí cấp phép, đăng ký không liên quan.
-TAX_WORDS_IN_URL = re.compile(r"thue|hoa-don|mon-bai|le-phi-truoc-ba|phi-va-le-phi|tien-su-dung-dat")
 # Lọc chính xác, có dấu. "hóa"/"hoá" là hai cách bỏ dấu đều gặp trong văn bản thật.
 TAX_WORDS_IN_TITLE = re.compile(
     r"thuế|hóa đơn|hoá đơn|môn bài|lệ phí trước bạ|phí và lệ phí|tiền sử dụng đất|tiền thuê đất|thuê mặt nước",
@@ -75,7 +67,6 @@ EXTRA_TAX_DOCUMENTS = {
 }
 # Chỉ chấp nhận đúng hai dạng ID đã thấy — ID đi thẳng vào tên file.
 VALID_DOCUMENT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d+")
-SITEMAP_XML_NAMESPACE = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
 # Những trường mà đổi thì coi là văn bản đã bị sửa. Các trường như reviewStatus đổi liên tục
 # mà không đổi nội dung nên không tính.
 SIGNIFICANT_FIELDS = (
@@ -104,6 +95,17 @@ def is_tax_document(doc: dict) -> bool:
         return True
     texts = [doc.get("title") or ""] + [f.get("name") or "" for f in doc.get("documentFields") or []]
     return any(TAX_WORDS_IN_TITLE.search(unicodedata.normalize("NFC", t)) for t in texts)
+
+
+def is_central_document(doc: dict) -> bool:
+    """Văn bản của cơ quan trung ương theo trường organization.orgType của cổng ("0" trung ương, "1" địa phương).
+    Chỉ loại khi cổng ghi rõ là địa phương: 12/2026 mọi văn bản đã tải đều có trường này."""
+    return str((doc.get("organization") or {}).get("orgType")) != "1"
+
+
+def is_central_tax_document(doc: dict) -> bool:
+    """Phạm vi của kho: văn bản thuế của cơ quan trung ương (docs/project-overview.md)."""
+    return is_central_document(doc) and is_tax_document(doc)
 
 
 def is_in_force(doc: dict) -> bool:
@@ -185,7 +187,7 @@ def fetch_attachment(doc_id: str, file_name: str) -> bytes:
         raise
 
 
-def _write_atomically(path: Path, body: bytes) -> None:
+def write_atomically(path: Path, body: bytes) -> None:
     """Ghi ra file tạm rồi đổi tên: bị ngắt giữa chừng không để lại file cụt."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temp_path = path.with_name(path.name + ".tmp")
@@ -228,11 +230,11 @@ def download_and_save(
                     report.count("khong_doi")
                 else:
                     archived = _archive_old_version(save_path)
-                    _write_atomically(save_path, body)
+                    write_atomically(save_path, body)
                     report.count("thay_doi")
                     log.info("THAY ĐỔI %s — bản cũ: %s", label, archived.name)
             else:
-                _write_atomically(save_path, body)
+                write_atomically(save_path, body)
                 report.count("tai_moi")
             failures_in_a_row = 0
         except FileNotFoundError as e:
@@ -278,56 +280,7 @@ def load_saved_documents(report: StageReport | None = None) -> list[dict]:
 
 
 def load_saved_tax_documents(report: StageReport | None = None) -> list[dict]:
-    return [d for d in load_saved_documents(report) if is_tax_document(d)]
-
-
-def central_government_sitemaps(index: str) -> list[str]:
-    """Số các file sitemap con nằm dưới chú thích "Trung ương" (tới chú thích kế tiếp). Không có mục đó → rỗng."""
-    parts = re.split(r"<!--\s*(.*?)\s*-->", index)  # [trước, tên 1, phần 1, tên 2, phần 2, ...]
-    for name, body in zip(parts[1::2], parts[2::2], strict=True):
-        if unicodedata.normalize("NFC", name).casefold() == CENTRAL_GOVERNMENT_SECTION:
-            return re.findall(r"https://vbpl\.vn/sitemap/(\d+)\.xml", body)
-    return []
-
-
-def update_document_list() -> StageReport:
-    """Đọc sitemap trung ương, gộp ứng viên mới vào sitemap.tsv. Không xoá dòng cũ:
-    văn bản bị gỡ khỏi sitemap vẫn giữ link gốc để trích dẫn."""
-    report = StageReport("danh_sach_van_ban")
-    try:
-        index = http_get(SITEMAP_INDEX_URL).decode()
-    except Exception as e:
-        raise SourceUnavailableError(f"[vbpl_sitemap] không đọc được {SITEMAP_INDEX_URL}: {e}") from e
-    numbers = central_government_sitemaps(index)
-    if not numbers:
-        raise SourceUnavailableError("[vbpl_sitemap] sitemap.xml không còn mục \"Trung ương\" — cấu trúc đổi, xem lại "
-                                     "docs/nguon-du-lieu.md")
-    found: dict[str, str] = {}
-    for n in numbers:
-        time.sleep(config.FETCH_DELAY_SECONDS)
-        try:
-            root = ET.fromstring(http_get(f"https://vbpl.vn/sitemap/{n}.xml"))
-        except Exception as e:
-            report.fail(f"sitemap/{n}.xml", e, log)
-            continue
-        for loc in root.iterfind("s:url/s:loc", SITEMAP_XML_NAMESPACE):
-            url = loc.text.strip()
-            doc_id = document_id_from_url(url)
-            if doc_id and (TAX_WORDS_IN_URL.search(url) or doc_id in EXTRA_TAX_DOCUMENTS):
-                found.setdefault(doc_id, url)
-        log.info("sitemap %s.xml: %d ứng viên", n, len(found))
-    if report.failure_count == len(numbers):
-        raise SourceUnavailableError("[vbpl_sitemap] không đọc được sitemap con nào")
-
-    known = read_source_urls()
-    report.count("ung_vien_trong_sitemap", len(found))
-    report.count("ung_vien_moi", len(found.keys() - known.keys()))
-    merged = {**known, **found}
-    MOJ_RAW_DIR.mkdir(parents=True, exist_ok=True)
-    _write_atomically(SOURCE_URLS_FILE, "".join(f"{i}\t{u}\n" for i, u in merged.items()).encode("utf-8"))
-    report.count("tong_trong_danh_sach", len(merged))
-    log.info(report.summary())
-    return report
+    return [d for d in load_saved_documents(report) if is_central_tax_document(d)]
 
 
 def download_documents() -> StageReport:
@@ -375,23 +328,14 @@ def download_attachments() -> StageReport:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    from app.ingest.find_new_documents import update_document_list  # import muộn: module đó import module này
+
     for stage in (update_document_list, download_documents, download_attachments):
         report = stage()
         print(report.summary(), flush=True)
 
 
 def self_check() -> None:
-    index = """<sitemapindex>
-  <!-- Trang tĩnh -->
-  <sitemap><loc>https://vbpl.vn/sitemap/0.xml</loc></sitemap>
-  <!-- Trung ương -->
-  <sitemap><loc>https://vbpl.vn/sitemap/1.xml</loc></sitemap>
-  <sitemap><loc>https://vbpl.vn/sitemap/2.xml</loc></sitemap>
-  <!-- Địa phương -->
-  <sitemap><loc>https://vbpl.vn/sitemap/3.xml</loc></sitemap>
-</sitemapindex>"""
-    assert central_government_sitemaps(index) == ["1", "2"]
-    assert central_government_sitemaps(index.replace("<!-- Trung ương -->", "")) == []
     base = "https://vbpl.vn/van-ban/chi-tiet/"
     assert document_id_from_url(base + "luat-quan-ly-thue-so-108-2025-qh15--187043") == "187043"
     uuid = "de1284f0-b0b9-11f1-bafa-e53f8f5caa8a"
@@ -409,6 +353,10 @@ def self_check() -> None:
     assert is_tax_document({"title": "Nghị định quy định về tiền sử dụng đất, tiền thuê đất"})
     assert is_tax_document({"id": "177591", "title": "Nghị quyết về phát triển kinh tế tư nhân"}), "danh sách cố định"
     assert not is_tax_document({"title": "Nghị định quy định lệ phí cấp giấy phép xây dựng"})
+    assert is_central_tax_document({"title": "Luật Thuế thu nhập cá nhân", "organization": {"orgType": "0"}})
+    assert not is_central_tax_document({"title": "Quyết định bảng giá tính lệ phí trước bạ tỉnh A",
+                                        "organization": {"orgType": "1"}}), "văn bản địa phương không vào kho"
+    assert is_central_tax_document({"title": "Luật Quản lý thuế", "organization": None}), "thiếu trường → không loại"
     assert is_in_force({"effStatus": {"code": "CHL"}}) and not is_in_force({"effStatus": {"code": "HHL"}})
 
     # Đúng khung HTML rỗng 83 ký tự thấy trên cổng.

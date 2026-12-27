@@ -40,7 +40,9 @@ class Source:
 
 
 SOURCES = {
-    "vbpl_sitemap": Source("vbpl_sitemap", "phát hiện văn bản mới (nguồn chính)", ("vbpl.vn",), None),
+    "vbpl_sitemap": Source("vbpl_sitemap", "phát hiện văn bản mới (đường 1: link có tên văn bản)", ("vbpl.vn",), None),
+    "phapluat_sitemap": Source("phapluat_sitemap", "phát hiện văn bản mới (đường 2: danh sách đủ, chỉ có mã)",
+                               ("phapluat.gov.vn",), None),
     "moj_gateway": Source("moj_gateway", "chữ văn bản + file đính kèm (nguồn chính)",
                           ("vbpl-bientap-gateway.moj.gov.vn",), None),
     "congbao": Source("congbao", "phát hiện văn bản mới (RSS) + bản gốc Word/PDF (dự phòng)",
@@ -74,12 +76,20 @@ def _get(url: str, data: bytes | None = None, content_type: str | None = None) -
 
 
 def probe_vbpl_sitemap() -> str:
-    from app.ingest.download_moj_documents import SITEMAP_INDEX_URL
-    root = ET.fromstring(_get(SITEMAP_INDEX_URL))
+    from app.ingest.find_new_documents import VBPL_SITEMAP_INDEX_URL
+    root = ET.fromstring(_get(VBPL_SITEMAP_INDEX_URL))
     count = sum(1 for element in root.iter() if element.tag.endswith("loc"))
     if count == 0:
         raise ContentMismatch("sitemap.xml không còn thẻ <loc> nào")
     return f"{count} sitemap con"
+
+
+def probe_phapluat_sitemap() -> str:
+    from app.ingest.find_new_documents import PHAPLUAT_SITEMAP_INDEX_URL, sitemap_entries
+    files = [url for url, _ in sitemap_entries(_get(PHAPLUAT_SITEMAP_INDEX_URL))]
+    if not files:
+        raise ContentMismatch("sitemap.xml không còn file con nào")
+    return f"{len(files)} sitemap con, {sum('legal' in url for url in files)} file văn bản"
 
 
 def probe_moj_gateway() -> str:
@@ -118,6 +128,7 @@ def probe_gdt() -> str:
 
 PROBES: dict[str, Callable[[], str]] = {
     "vbpl_sitemap": probe_vbpl_sitemap,
+    "phapluat_sitemap": probe_phapluat_sitemap,
     "moj_gateway": probe_moj_gateway,
     "congbao": probe_congbao,
     "vanban_chinhphu": probe_vanban_chinhphu,
@@ -165,6 +176,7 @@ def self_check() -> None:
     assert source_name_for_url("https://congbaocdn.chinhphu.vn/x.pdf") == "congbao"
     assert source_name_for_url("https://datafiles.chinhphu.vn/cpp/files/vbpq/a.pdf") == "vanban_chinhphu"
     assert source_name_for_url("https://vbpl.vn/sitemap/1.xml") == "vbpl_sitemap"
+    assert source_name_for_url("https://phapluat.gov.vn/sitemaps/legal-1.xml") == "phapluat_sitemap"
     assert source_name_for_url("https://example.org/") == "example.org"
     assert set(PROBES) == set(SOURCES), "mỗi nguồn phải có hàm kiểm sống"
     print("PASS")

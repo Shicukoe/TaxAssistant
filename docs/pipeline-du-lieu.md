@@ -21,9 +21,9 @@ Pipeline tự động lấy văn bản luật về, kiểm chất lượng rồi
 
 | Khái niệm Dagster | Nghĩa | Trong dự án |
 |---|---|---|
-| **Asset** | Một bộ dữ liệu, cùng hàm tạo ra nó | 5 asset, mỗi asset gọi đúng một hàm công đoạn trong `app/ingest/` |
-| **Asset check** | Bài kiểm chạy sau khi tạo asset. Loại *blocking* không qua thì asset phụ thuộc không chạy | 6 bài, xem bảng dưới |
-| **Job** | Một nhóm asset chạy cùng nhau | `cap_nhat_du_lieu`: cả 5 asset, chạy lần lượt trong một tiến trình để giữ nhịp 2 giây/lần với máy chủ |
+| **Asset** | Một bộ dữ liệu, cùng hàm tạo ra nó | Mỗi asset gọi đúng một hàm công đoạn trong `app/ingest/` |
+| **Asset check** | Bài kiểm chạy sau khi tạo asset. Loại *blocking* không qua thì asset phụ thuộc không chạy. Mức *lỗi* (ERROR) không qua thì email quản trị, kể cả bài không chặn | Xem bảng dưới: cột Loại ghi **chặn** (lỗi + chặn), **báo lỗi** (lỗi, không chặn), **cảnh báo** (chỉ ghi lại) |
+| **Job** | Một nhóm asset chạy cùng nhau | `cap_nhat_du_lieu`: mọi asset, chạy lần lượt trong một tiến trình để giữ nhịp 2 giây/lần với máy chủ |
 | **Schedule** | Lịch hẹn chạy một job | `cap_nhat_hang_tuan`: thứ Hai 9:00 giờ Việt Nam |
 | **Daemon** | Tiến trình nền canh lịch hẹn | Chỉ sống khi `dagster dev` đang mở |
 | **Run** | Một lần chạy job, có log riêng | Xem trong giao diện, mục Runs |
@@ -40,19 +40,21 @@ source_health  (kiểm sống từng trang — mỗi trang một bài kiểm ngu
    │                              → đối chiếu Bộ Tư pháp → tải bản gốc văn bản Bộ Tư pháp chưa có)
    ▼
 moj_document_list ──► moj_documents ──┬──────────────────────────► database_documents ──► consolidated_links
-(danh sách, sitemap)  (JSON Bộ Tư pháp) │                              ▲   (JSON rỗng → chữ   (nối văn bản hợp nhất,
-                                        ├──► moj_attachments ──┐       │    từ file đính kèm)  kiểm JSON đúng văn bản)
-                                        │    (file đính kèm)   ├──► converted_attachments
+(danh sách: sitemap   (JSON Bộ Tư pháp) │                              ▲   (JSON rỗng → chữ   (nối văn bản hợp nhất,
+vbpl.vn +                               ├──► moj_attachments ──┐       │    từ file đính kèm)  kiểm JSON đúng văn bản)
+phapluat.gov.vn)                        │    (file đính kèm)   ├──► converted_attachments
                                         └──► congbao_documents ┘    (Tika: .doc/RTF/PDF → XHTML)
                                              (tìm bù trên congbao)
 ```
 
 | Asset | Hàm gọi | Bài kiểm | Loại |
 |---|---|---|---|
-| `source_health` | `check_sources` | `nguon_<tên>` cho **từng trang** (vbpl_sitemap, moj_gateway, congbao, vanban_chinhphu, gdt): trả lời đúng **nội dung mong đợi**, không chỉ mã 200 | cảnh báo |
+| `source_health` | `check_sources` | `nguon_<tên>` cho **từng trang** (vbpl_sitemap, phapluat_sitemap, moj_gateway, congbao, vanban_chinhphu, gdt): trả lời đúng **nội dung mong đợi**, không chỉ mã 200 | cảnh báo |
 | `other_source_documents` | `discover_from_other_sources` | `ty_le_loi` ≤ 5%; `rss_congbao_co_the_sot`: cả 50 mục RSS đều mới hơn lần chạy trước → có thể đã sót văn bản | cảnh báo |
-| `moj_document_list` | `update_document_list` | `sitemap_day_du`: các file dưới mục "Trung ương" của sitemap phải có ≥ 250 ứng viên thuế (12/2026: 505). Thấp hơn nghĩa là sitemap đang hỏng, không cập nhật. Không so với số văn bản đã biết: từ 12/2026 sitemap chỉ liệt kê văn bản sửa gần đây, văn bản cũ rơi khỏi sitemap là bình thường | chặn |
-| | | `doc_duoc_moi_sitemap`: mọi file sitemap đều đọc được | cảnh báo |
+| `moj_document_list` | `find_new_documents.update_document_list` | `vbpl_sitemap`: đọc được, nhận ra mục "Trung ương", có ≥ 250 ứng viên thuế (12/2026: 505). Không so với số văn bản đã biết: sitemap chỉ liệt kê văn bản sửa gần đây | báo lỗi |
+| | | `phapluat_sitemap`: đọc được, có ≥ 100 văn bản ban hành trong 30 ngày qua (12/2026: 967) | báo lỗi |
+| | | `con_van_ban_moi`: văn bản mới nhất trong danh sách lên cổng chưa quá 35 ngày (thời điểm lên cổng đọc từ mã UUID của văn bản; khoảng trống dài nhất giữa hai văn bản thuế mới đo được 05–12/2026: 21 ngày). Bắt mọi kiểu hỏng của bước phát hiện, kể cả kiểu chưa ai nghĩ tới | báo lỗi |
+| | | `doc_duoc_moi_sitemap`: mọi file sitemap con của cả hai trang đều đọc được | cảnh báo |
 | `moj_documents` | `download_documents` | `ty_le_loi` ≤ 5% | chặn |
 | `moj_attachments` | `download_attachments` | `ty_le_loi` ≤ 5% | cảnh báo |
 | `congbao_documents` | `download_missing_from_congbao` | `ty_le_loi` ≤ 5% | cảnh báo |
@@ -68,7 +70,7 @@ Các ngưỡng trên là tạm, sẽ chỉnh sau vài lần chạy thật.
 
 | Việc | Thứ tự nguồn |
 |---|---|
-| Phát hiện văn bản mới | sitemap vbpl.vn → RSS "văn bản mới ban hành" của congbao → docid mới của vanban.chinhphu.vn |
+| Phát hiện văn bản mới | sitemap vbpl.vn **và** sitemap phapluat.gov.vn (gộp, mục dưới) → RSS "văn bản mới ban hành" của congbao → docid mới của vanban.chinhphu.vn |
 | Lấy chữ / bản gốc | JSON Bộ Tư pháp → file đính kèm Bộ Tư pháp → congbao (Word trước, PDF sau) → vanban.chinhphu.vn |
 | Công văn | gdt.gov.vn (đang chặn script) → vanban.chinhphu.vn (công văn Bộ Tài chính) — làm ở bước Công văn |
 
@@ -78,7 +80,14 @@ Các ngưỡng trên là tạm, sẽ chỉnh sau vài lần chạy thật.
 - Văn bản thuế có trên nguồn khác mà Bộ Tư pháp chưa có → liệt kê trong báo cáo (`chua_co_tren_bo_tu_phap`). Danh sách dài ra theo thời gian là dấu hiệu cổng Bộ Tư pháp chậm hoặc hỏng.
 - **Giới hạn:** nhiều nguồn giúp pipeline không dừng khi một trang hỏng, nhưng trang **đổi định dạng / API** thì vẫn phải sửa code đọc trang đó. `source_health` kiểm cả nội dung nên phát hiện được sớm.
 
-**Khi `source_health` báo một nguồn chết:** công đoạn dùng nguồn đó dừng ngay với lỗi `[tên nguồn] source_health báo nguồn chết` và **không thử lại** (thử lại 10/20 phút vô ích vì `source_health` không chạy lại giữa chừng); lần chạy sau tự kiểm lại. Nhánh `other_source_documents` bỏ qua đúng nguồn chết, nguồn còn lại vẫn chạy.
+**Phát hiện văn bản mới không phụ thuộc một sitemap** (từ 28/12/2026, sau 3 tuần dữ liệu đứng yên vì vbpl.vn đổi sitemap):
+
+- **Đường 1 — sitemap vbpl.vn.** Link có tên văn bản nên lọc thô được theo chữ thuế trên link. Đọc **mọi** file con mà `sitemap.xml` liệt kê; chú thích mục (`<!-- Trung ương -->`, `<!-- Địa phương -->`) chỉ dùng để biết lấy ứng viên ở file nào. Không nhận ra mục "Trung ương" → lấy ứng viên từ mọi file và báo lỗi `vbpl_sitemap` (pipeline vẫn chạy).
+- **Đường 2 — sitemap phapluat.gov.vn** (Cổng Pháp luật quốc gia, cùng mã văn bản với vbpl.vn). Chỉ có mã + ngày ban hành, không có tên. Lấy mã ban hành trong 90 ngày qua (văn bản lên cổng trễ tới 76 ngày) mà đường 1 không liệt kê và chưa từng xem → tải JSON từ cổng Bộ Tư pháp, đọc tên + cơ quan ban hành để phân loại. Văn bản thuế trung ương → vào danh sách như văn bản đường 1 (link bản gốc là trang phapluat.gov.vn); văn bản khác → lưu JSON ở `data/raw/moj/out_of_scope/` (bản gốc vẫn được giữ, và đã xem thì không tải lại). Lúc bình thường chỉ vài chục văn bản mỗi tuần (đo 27/12/2026: 13 văn bản ban hành trong 90 ngày không có trên sitemap vbpl.vn); khi đường 1 hỏng, đường 2 gánh cả, tối đa 800 văn bản mỗi lượt (khoảng 30 phút), mới nhất trước.
+- **Lọc phạm vi bằng chính văn bản:** trường `organization.orgType` trong JSON ("0" trung ương, "1" địa phương). Văn bản địa phương không bao giờ vào kho, dù lọt vào danh sách từ đường nào.
+- **Không đường nào chặn pipeline.** Một đường hỏng → báo lỗi (email), đường kia vẫn chạy; cả hai hỏng → văn bản đã biết vẫn được tải lại, nạp, tính vector như thường. Bài kiểm `con_van_ban_moi` là lưới cuối: không phụ thuộc cách phát hiện, chỉ hỏi "có văn bản thuế mới lên cổng gần đây không".
+
+**Khi `source_health` báo một nguồn chết:** công đoạn dùng nguồn đó dừng ngay với lỗi `[tên nguồn] source_health báo nguồn chết` và **không thử lại** (riêng hai sitemap: chỉ bỏ qua đường đó) (thử lại 10/20 phút vô ích vì `source_health` không chạy lại giữa chừng); lần chạy sau tự kiểm lại. Nhánh `other_source_documents` bỏ qua đúng nguồn chết, nguồn còn lại vẫn chạy.
 
 **Dữ liệu sạch — hàng đợi xem tay** (lớp 2, 3 của `architecture.md`):
 - `database_documents` kiểm từng văn bản khi nạp (bảng `document_checks`). Văn bản trượt phép kiểm nặng bị **cách ly**: tìm được, không trích. Bài kiểm `van_ban_cach_ly` liệt kê chúng (luôn vàng khi còn văn bản chờ).
@@ -100,8 +109,8 @@ Các ngưỡng trên là tạm, sẽ chỉnh sau vài lần chạy thật.
 
 `python -m app.pipeline.run_weekly_update` (cũng là lệnh của `bash scripts/run_pipeline.sh` và của container `pipeline`) chạy job `cap_nhat_du_lieu` một lần, rồi:
 
-- ghi kết quả vào `data/pipeline_status.json`: lúc chạy, mã lần chạy, đạt hay không, công đoạn hỏng, bài kiểm loại chặn không qua, bài kiểm cảnh báo. Trang **Hiệu năng** hiện file này;
-- **không đạt** (có công đoạn hỏng, hoặc bài kiểm loại chặn không qua) → gửi email cho mọi tài khoản quản trị (`users.is_admin`) bằng SMTP của app. Thư chỉ có tên công đoạn, tên bài kiểm, mã lần chạy — không có chữ văn bản hay bí mật. Bài kiểm loại cảnh báo (ví dụ còn văn bản cách ly) chỉ ghi vào file;
+- ghi kết quả vào `data/pipeline_status.json`: lúc chạy, mã lần chạy, đạt hay không, công đoạn hỏng, bài kiểm mức lỗi không qua (`bai_kiem_loi_khong_dat`), bài kiểm cảnh báo. Trang **Hiệu năng** hiện file này;
+- **không đạt** (có công đoạn hỏng, hoặc bài kiểm mức lỗi không qua — loại chặn lẫn loại báo lỗi) → gửi email cho mọi tài khoản quản trị (`users.is_admin`) bằng SMTP của app. Thư chỉ có tên công đoạn, tên bài kiểm, mã lần chạy — không có chữ văn bản hay bí mật. Bài kiểm loại cảnh báo (ví dụ còn văn bản cách ly) chỉ ghi vào file;
 - thoát với mã 1 khi không đạt — cron / Docker thấy lỗi.
 
 Câu trả lời của bot vẫn dùng dữ liệu của lần cập nhật đạt gần nhất: công đoạn hỏng không xoá dữ liệu đã nạp.

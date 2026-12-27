@@ -13,6 +13,7 @@ Lấy văn bản luật thuế về, giữ bản gốc, tách thành Điều / k
 | Nguồn | Vai trò |
 |---|---|
 | Cổng JSON Bộ Tư pháp (sitemap vbpl.vn + API văn bản) | Nguồn chính: danh sách, chữ, hiệu lực, file đính kèm |
+| phapluat.gov.vn (chỉ sitemap) | Danh sách đủ mã văn bản — đường phát hiện thứ hai, gánh cả khi sitemap vbpl.vn hỏng; chữ vẫn lấy từ cổng JSON Bộ Tư pháp |
 | congbao.chinhphu.vn | Dự phòng cho văn bản cổng chính không có; RSS phát hiện văn bản mới |
 | vanban.chinhphu.vn | Phát hiện văn bản mới (docid tăng dần) |
 
@@ -23,7 +24,8 @@ Không dùng thuvienphapluat.vn, luatvietnam.vn (điều khoản cấm thu thậ
 | File | Việc |
 |---|---|
 | `check_sources.py` | Kiểm sống từng nguồn, có kiểm **nội dung** mong đợi (không chỉ mã 200); bảng nguồn |
-| `download_moj_documents.py` | Sitemap → danh sách; tải JSON + file đính kèm → `data/raw/moj/`. Mọi lần tải đi qua `download_and_save` (nhịp `FETCH_DELAY_SECONDS`, User-Agent, thử lại lỗi tạm) |
+| `find_new_documents.py` | Tìm văn bản mới bằng hai đường (sitemap vbpl.vn, sitemap phapluat.gov.vn) → `data/raw/moj/sitemap.tsv`; một đường hỏng không làm dừng pipeline (`pipeline-du-lieu.md`) |
+| `download_moj_documents.py` | Danh sách → tải JSON + file đính kèm → `data/raw/moj/`; chỉ văn bản thuế của cơ quan trung ương (`organization.orgType`) vào kho. Mọi lần tải đi qua `download_and_save` (nhịp `FETCH_DELAY_SECONDS`, User-Agent, thử lại lỗi tạm) |
 | `download_from_congbao.py` | Tìm bù trên congbao văn bản cổng chính không có chữ |
 | `discover_from_other_sources.py` | RSS congbao + docid mới của vanban.chinhphu.vn → văn bản thuế mới |
 | `read_attachments.py` | Apache Tika đọc `.doc`, RTF, PDF → XHTML → dòng chữ; sửa mã TCVN3 còn sót. Chữ từ PDF là OCR |
