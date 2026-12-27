@@ -158,6 +158,11 @@ else:
   if release "$target" > "$build_log" 2>&1; then
     echo "$target" > "$deployed_file"
     note "đã lên ${target:0:7} sau $((SECONDS - started)) giây"
+    # Dọn sau khi đã lên: image cũ mất tên khi build ra bản mới (image treo); cache build giữ tối đa 3 GB, xoá phần
+    # lâu nhất. Không xoá theo thời gian: cache trúng không cập nhật mốc "dùng gần nhất", lớp thư viện đang dùng
+    # trông như cũ. Không `image prune -a`: image pipeline không có container chạy nhưng lượt thứ Hai cần.
+    docker image prune -f > /dev/null 2>&1 || log "không dọn được image cũ (không ảnh hưởng bản đang chạy)"
+    docker buildx prune -f --max-used-space 3gb > /dev/null 2>&1 || log "không dọn được cache build (không ảnh hưởng)"
     exit 0
   fi
   echo "$target" >> "$failed_file"

@@ -61,7 +61,7 @@ Push lên nhánh `main` → GitHub Actions kiểm → máy chủ tự kéo về.
 3. pipeline không chạy;
 4. code trên máy không bị sửa tay, và commit mới đi tiếp từ commit đang chạy.
 
-Có migration mới → sao lưu database trước (`taxassistant-truoc-cap-nhat-*.dump` trong thư mục sao lưu). Lên bản mới = build image → migration → bật lại → chờ `/dang-nhap` trả 200 trong 2 phút. Không lên được → quay về commit cũ, đánh dấu commit hỏng (không thử lại, chờ commit sửa), email quản trị kèm 40 dòng log cuối. Migration đã chạy không lùi được — migration luôn phải tương thích với code cũ (thêm cột/bảng, không xoá/đổi tên trong cùng commit).
+Có migration mới → sao lưu database trước (`taxassistant-truoc-cap-nhat-*.dump` trong thư mục sao lưu). Lên bản mới = build image → migration → bật lại → chờ `/dang-nhap` trả 200 trong 2 phút → dọn image treo (`docker image prune`) và giữ cache build tối đa 3 GB. Không lên được → quay về commit cũ, đánh dấu commit hỏng (không thử lại, chờ commit sửa), email quản trị kèm 40 dòng log cuối. Migration đã chạy không lùi được — migration luôn phải tương thích với code cũ (thêm cột/bảng, không xoá/đổi tên trong cùng commit).
 
 Trạng thái trong `logs/`: `tu-cap-nhat-da-len.txt` (commit đang chạy), `tu-cap-nhat-hong.txt` (commit bỏ qua), `tu-cap-nhat-build.log` (log lần lên gần nhất). Log chỉ ghi khi trạng thái đổi. Xem trước không đổi gì: `bash scripts/deploy_new_commits.sh --chi-xem`.
 
