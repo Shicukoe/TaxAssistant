@@ -148,10 +148,10 @@ def turn_view(row: dict) -> dict:
 # Khung debug: ô nào của kết quả mỗi tầng — đủ để thấy lỗi nằm ở tầng nào (hiểu sai / tìm sai / viết sai).
 DEBUG_FIELDS = {
     "understand_question": ["as_of_date", "as_of_source", "tax_types", "kind", "concept_term", "label_source",
-                            "search_text", "intent"],
+                            "search_text", "search_parts", "intent", "follow_up", "model_parts", "premise",
+                            "missing_facts"],
     "look_up_definition": ["articles"],
-    "split_question": ["search_parts"],
-    "search_articles": ["articles", "search_warning"],
+    "search_articles": ["articles", "search_warning", "search_parts"],
     "add_referenced_articles": ["articles"],
     "add_deadline_rule": ["calendar_notes", "articles"],
     "pack_context": ["intent", "range_facts", "unit_table"],

@@ -19,7 +19,7 @@ câu hỏi + lượt trước (questions.khung)
 understand_question ──┬─ chào / nói về app / ngoài thuế ─► câu mẫu ───────────────────┐
 (frame_question)      ├─ khái niệm ─► look_up_definition ─(thấy)─► check_citations ───┤
                       │                      └─(không thấy)─► search_articles         │
-                      └─ còn lại ─► split_question ─► search_articles                 │
+                      └─ còn lại (1–5 câu tìm) ─────► search_articles                 │
                                                         │                             │
                           add_referenced_articles ◄─────┘                             │
                                     │                                                 │
@@ -34,11 +34,10 @@ understand_question ──┬─ chào / nói về app / ngoài thuế ─► c�
 
 | Bước | File | Nhận | Trả | Gọi model |
 |---|---|---|---|---|
-| `understand_question` | `frame_question.py` | câu hỏi, lượt trước (`PreviousTurn`: câu tìm, mốc) | `QuestionFrame`: mốc (+ nguồn), loại thuế (từ khoá), loại tin nhắn, thuật ngữ khái niệm, câu tìm viết lại, ý định | Định tuyến (T=0, JSON schema, ~300 token) — trừ câu chào, câu khái niệm nhận bằng quy tắc |
+| `understand_question` | `frame_question.py` | câu hỏi, lượt trước (`PreviousTurn`: câu tìm, mốc) | `QuestionFrame`: mốc (+ nguồn), loại thuế (từ khoá), loại tin nhắn, thuật ngữ khái niệm, câu tìm viết lại, 1–5 câu tìm (câu nhiều ý), hỏi tiếp hay không, ý định; ghi lại các ý model tách, tiền đề, dữ kiện thiếu | Một lời gọi phân tích (T=0, JSON schema) — trừ câu chào, câu khái niệm nhận bằng quy tắc |
 | câu mẫu | `answer_simple_questions.py` | loại tin nhắn | câu mẫu theo loại (chào, nói về app, ngoài thuế) | Không |
 | `look_up_definition` | `answer_simple_questions.py` | thuật ngữ, mốc | Điều định nghĩa + bản nháp = câu định nghĩa nguyên văn; không thấy → tìm thường | Không |
-| `split_question` | `frame_question.py` | khung | khung với 2–5 câu tìm (câu dài hoặc nhiều dấu hỏi) | Chỉ khi cần tách |
-| `search_articles` | `search_articles.py` | các câu tìm, mốc | `SearchResult`: ≤ 5 Điều (câu nhiều ý ≤ 8), chỗ tuyên bố chấm dứt khoản thu, cảnh báo tìm theo nghĩa | Embedding |
+| `search_articles` | `search_articles.py` | các câu tìm, mốc | `SearchResult`: ≤ 5 Điều (câu nhiều ý ≤ 8), chỗ tuyên bố chấm dứt khoản thu, cảnh báo tìm theo nghĩa, các ý phải trả lời (đã gộp ý cùng một quy định) | Embedding |
 | `add_referenced_articles` | `add_referenced_articles.py` | Điều, chỗ chấm dứt, mốc | thêm ≤ 2 Điều được dẫn chiếu trong cùng văn bản, khoản chấm dứt khoản thu | Không |
 | `add_deadline_rule` | `compute_facts.py` | câu hỏi, Điều, mốc | thêm Điều quy tắc ngày nghỉ, lịch đã tính | Không |
 | `pack_context` | `pack_context.py` | khung, Điều, lịch | `ContextPackage`: ngữ cảnh `<doan>`, bảng mã khối, dữ kiện khoảng — đúng thứ model viết sẽ đọc | Không |
@@ -51,13 +50,17 @@ Hàm điều phối `answer_question` nối các tầng và trả `AnsweredQuest
 ## Hiểu câu hỏi
 
 - **Mốc thời gian** (quy tắc): "năm YYYY" đã qua → 31/12/YYYY; năm hiện tại → hôm nay; ngày đủ năm → ngày đó; "hiện nay" hoặc không nhắc → hôm nay.
-- **Định tuyến** (một lời gọi ngắn): model đọc câu tìm kiếm của lượt trước (nếu có) và tin nhắn, trả `loai` và `cau_tim`.
+- **Phân tích** (một lời gọi, không stream, JSON schema, không persona): model đọc câu tìm kiếm của lượt trước (nếu có) và tin nhắn, trả theo thứ tự:
   - `loai`: `thue` (hỏi về thuế, phí, lệ phí, hoá đơn, kê khai, xử phạt, đất đai, hải quan); `chao` (chào, cảm ơn); `ung_dung` (nói về chính trợ lý: chậm, lỗi, khen chê, cách dùng); `khac` (không liên quan thuế).
-  - `cau_tim`: câu hỏi viết lại đầy đủ — viết đủ chữ viết tắt ("bn" → "bao nhiêu"), ghép ý của câu trước khi tin nhắn hỏi tiếp, dùng thuật ngữ luật, không thêm dữ kiện. Dùng để tìm Điều và để nhận ý định; model viết vẫn đọc câu gốc.
-  - Câu chào rõ ràng ("alo", "xin chào") và câu khái niệm ("thuế là gì") nhận bằng quy tắc, không gọi model. Lời gọi định tuyến lỗi → coi là câu hỏi thuế với câu gốc.
-- **Loại thuế** (từ khoá): chỉ để ghi lại và hiện ngữ cảnh, không lọc tìm kiếm.
-- **Hỏi nối tiếp:** mỗi cuộc hội thoại là một `thread_id`; câu tìm kiếm của lượt trước (đọc từ `questions.khung` của câu hỏi trước trong cùng cuộc hội thoại) đi vào lời gọi định tuyến, model quyết định tin nhắn có hỏi tiếp không — không đưa cả lịch sử vào model. Hỏi tiếp mà tin nhắn không nêu mốc → dùng mốc của lượt trước. Tin nhắn không phải câu hỏi thuế không làm "câu trước" của lượt sau.
-- **Ý định** (`answer_policies.py`, quy tắc theo dạng câu, tính trên `cau_tim`): `xac_nhan`, `muc_phat`, `thoi_han`, `ho_so_dieu_kien`, `dinh_muc`, `khac`. Mỗi ý định có một dòng gợi ý mềm cho câu đầu trong prompt và một phép kiểm câu đầu (chế độ đo). Câu không có từ để hỏi không bị ép thành `xac_nhan`.
+  - `hoi_tiep`: tin nhắn có hỏi tiếp câu trước không. Chỉ tính khi có lượt trước; hỏi tiếp mới mang mốc của lượt trước sang.
+  - `cau_tim`: câu hỏi viết lại đầy đủ — viết đủ chữ viết tắt ("bn" → "bao nhiêu"), ghép ý của câu trước khi hỏi tiếp, dùng thuật ngữ luật, không thêm dữ kiện. Dùng để tìm Điều (câu một ý), để nhận ý định, làm "câu trước" của lượt sau; model viết vẫn đọc câu gốc.
+  - `cac_y` (≤ 5): mỗi việc cần tra ở một mảng quy định khác nhau một phần tử — `cau_tim` (câu tìm ngắn bằng thuật ngữ luật), `y_dinh`, `doi_tuong`, `sac_thue`. Từ hai ý trở lên thì mỗi ý tìm riêng và tầng viết trả lời từng ý. Câu hỏi phân tích ("khoản chi nào được trừ, khoản nào bị loại, rủi ro truy thu, xử phạt") cần 5–6 mảng luật; tìm một lần với cả câu chỉ ra vài Điều của một hai mảng.
+  - `tien_de`: điều tin nhắn coi là đúng mà cần kiểm theo luật hiện hành; `thieu`: dữ kiện cần mà tin nhắn chưa nêu. Hiện chỉ ghi lại trong khung.
+  - Câu chào rõ ràng ("alo", "xin chào") và câu khái niệm ("thuế là gì", "thuế môn bài là gì vậy") nhận bằng quy tắc, không gọi model.
+- **Guardrail của tầng phân tích** (code, trên đầu ra model): nhãn ngoài danh sách → schema từ chối; con số trong câu tìm (cả câu và từng ý) phải có trong tin nhắn hoặc câu trước — có số lạ thì bỏ câu viết lại đó (cả câu → tìm bằng câu gốc; một ý → bỏ ý đó); ý rỗng, trùng → bỏ; quá 5 ý → giữ 5; lời gọi lỗi → khung mặc định: câu hỏi thuế, một ý là câu gốc (guardrail h).
+- **Loại thuế** (từ khoá): chỉ để ghi lại và hiện ngữ cảnh, không lọc tìm kiếm. `sac_thue` của model cũng chỉ ghi lại.
+- **Hỏi nối tiếp:** mỗi cuộc hội thoại là một `thread_id`; câu tìm kiếm của lượt trước (đọc từ `questions.khung` của câu hỏi trước trong cùng cuộc hội thoại) đi vào lời gọi phân tích, model quyết định tin nhắn có hỏi tiếp không — không đưa cả lịch sử vào model. Hỏi tiếp mà tin nhắn không nêu mốc → dùng mốc của lượt trước. Tin nhắn không phải câu hỏi thuế không làm "câu trước" của lượt sau.
+- **Ý định** (`answer_policies.py`, quy tắc theo dạng câu, tính trên `cau_tim`): `xac_nhan`, `muc_phat`, `thoi_han`, `ho_so_dieu_kien`, `dinh_muc`, `dinh_nghia`, `khac`. Mỗi ý định có một dòng gợi ý mềm cho câu đầu trong prompt và một phép kiểm câu đầu (chế độ đo). Câu không có từ để hỏi không bị ép thành `xac_nhan`. Ý định model ghi cho từng ý (`y_dinh`) chỉ được ghi lại; quy tắc vẫn là đường chính cho tới khi có bộ câu có nhãn ý định và model không kém quy tắc (quy tắc bất biến 12).
 
 ## Tìm Điều
 
@@ -68,7 +71,7 @@ Hàm điều phối `answer_question` nối các tầng và trả `AnsweredQuest
   - văn bản "… trong năm YYYY" mà nguồn không ghi ngày hết hiệu lực → hết hiệu lực từ 01/01 năm sau;
   - văn bản cũ hơn mốc 10 năm mà nguồn vẫn ghi còn hiệu lực → nhãn "cần kiểm hiệu lực", xếp sau;
   - văn bản mà JSON chứa nhầm văn bản khác không bao giờ làm căn cứ.
-- Câu nhiều ý: mỗi ý tìm riêng, lần lượt lấy Điều chưa có của từng ý.
+- Câu nhiều ý: mỗi ý tìm riêng, lần lượt lấy Điều chưa có của từng ý. Các ý chỉ khác nhau tên sắc thuế mà cùng tìm ra một văn bản đứng đầu (một nghị định gia hạn cho ba sắc thuế) thì code gộp thành một ý — không trả lời ba lần cùng một câu.
 - Kéo Điều được dẫn chiếu ("khoản 2 Điều 9 Luật này") trong cùng văn bản; bỏ dẫn chiếu sang văn bản khác và dẫn chiếu trong văn bản sửa đổi.
 
 ## Đưa căn cứ cho model

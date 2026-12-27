@@ -1,6 +1,6 @@
 """Luồng trả lời: các tầng nối tiếp (docs/thanh-phan/luong-tra-loi.md).
 
-hiểu câu hỏi → tách câu nhiều ý → tìm Điều → kéo Điều được dẫn chiếu (và khoản chấm dứt khoản thu) → thời hạn rơi
+hiểu câu hỏi (một lời gọi phân tích: loại, câu tìm, các ý) → tìm Điều (từng ý) → kéo Điều được dẫn chiếu (và khoản chấm dứt khoản thu) → thời hạn rơi
 vào ngày nghỉ → đóng gói ngữ cảnh → viết → kiểm trích dẫn → lưu.
 Rẽ nhánh sau bước hiểu câu hỏi: chào hỏi, nói về trợ lý, ngoài phạm vi → câu mẫu → lưu; khái niệm → tra định nghĩa
 → kiểm trích dẫn (không thấy định nghĩa → tìm thường). Luồng cố định, không phải agent.
@@ -18,7 +18,7 @@ import logging
 import sys
 import time
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import TypeVar
 
@@ -33,7 +33,7 @@ from app.answer.call_model import ModelUnavailableError, providers
 from app.answer.check_answer import CheckedAnswer, check_citations
 from app.answer.compute_facts import add_deadline_rule
 from app.answer.frame_question import (
-    CONCEPT, NOT_TAX_KINDS, PreviousTurn, QuestionFrame, split_question, understand_question,
+    CONCEPT, NOT_TAX_KINDS, PreviousTurn, QuestionFrame, understand_question,
 )
 from app.answer.pack_context import ContextPackage, pack_context
 from app.answer.present_answer import render_answer
@@ -129,12 +129,11 @@ async def answer_question(question: str, previous: PreviousTurn | None, *, on_st
                 parts=frame.search_parts, intent=None, articles=[article], context="", unit_table={}, range_facts=[],
                 calendar_notes=[])
             draft = Draft(content, [])
-    if package is None:
-        if frame.kind != CONCEPT:  # câu khái niệm không thấy định nghĩa: ngắn, một ý — tìm bằng cả câu
-            frame = await run_step(lambda: split_question(frame), MODEL_STEP_SECONDS)
-            on_step("split_question", frame)
-        found = await run_step(lambda: search_articles(frame.search_parts, frame.as_of_date), SEARCH_STEP_SECONDS)
+    if package is None:  # câu khái niệm không thấy định nghĩa: ngắn, một ý — tìm bằng cả câu
+        found = await run_step(lambda: search_articles(frame.search_parts, frame.as_of_date, frame.search_text),
+                               SEARCH_STEP_SECONDS)
         on_step("search_articles", found)
+        frame = replace(frame, search_parts=found.search_parts)
         articles = await run_step(
             lambda: add_referenced_articles(found.articles, found.ceased_sources, frame.as_of_date), OTHER_STEP_SECONDS)
         on_step("add_referenced_articles", {"articles": articles})

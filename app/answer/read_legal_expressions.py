@@ -27,6 +27,12 @@ DATED = re.compile(
     r"|ngày (?P<day2>\d{1,2}) tháng (?P<month2>\d{1,2}) năm (?P<year2>\d{4}))"
     r"(?:\s*(?:là|,|\()?\s*(?P<weekday>thứ (?:Hai|Ba|Tư|Năm|Sáu|Bảy)|Chủ nhật))?", re.IGNORECASE)
 
+# --- Tên sắc thuế, khoản thu (đã bỏ dấu) ---
+TAX_NAME = re.compile(
+    r"\b(?:thue )?(?:gia tri gia tang|thu nhap doanh nghiep|thu nhap ca nhan|tieu thu dac biet|bao ve moi truong"
+    r"|gtgt|tndn|tncn|ttdb|bvmt)\b|\bthue (?:tai nguyen|xuat khau|nhap khau|su dung dat(?: phi)?(?: nong nghiep)?)\b"
+    r"|\b(?:le phi|thue) (?:mon bai|truoc ba)\b")
+
 # --- Con số ---
 NUMBER_PATTERN = re.compile(r"\d+(?:[.,]\d+)*\s*%?")
 # Khoảng "từ 61 ngày đến 90 ngày", "từ trên 20 triệu đồng đến 50 triệu đồng" (đã bỏ dấu)

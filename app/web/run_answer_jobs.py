@@ -26,10 +26,9 @@ log = logging.getLogger(__name__)
 
 KEEP_FINISHED_SECONDS = 600
 STEP_NAMES = {  # tên bước hiện cho người dùng trong lúc chờ
-    "understand_question": "Đọc câu hỏi, lấy mốc thời gian",
+    "understand_question": "Đọc câu hỏi, tách ý, lấy mốc thời gian",
     "reply_small_talk": "Trả lời tin nhắn không phải câu hỏi thuế",
     "look_up_definition": "Tra định nghĩa trong Điều \"Giải thích từ ngữ\"",
-    "split_question": "Tách câu hỏi thành từng ý",
     "search_articles": "Tìm Điều luật liên quan",
     "add_referenced_articles": "Kéo thêm Điều được dẫn chiếu",
     "add_deadline_rule": "Kiểm thời hạn rơi vào ngày nghỉ",
@@ -221,7 +220,8 @@ async def self_check() -> None:
     assert {"viet_them": "Bị phạt"} in lines and {"viet_them": " 8 triệu"} in lines, "chỉ gửi phần chữ mới thêm"
     assert any(line.get("buoc") == "save_answer" for line in lines), lines
     from app.answer.search_articles import SearchResult
-    assert debug_view("search_articles", SearchResult([], [], "x")) == {"articles": [], "search_warning": "x"}
+    assert debug_view("search_articles", SearchResult([], [], "x", ["a"])) == {
+        "articles": [], "search_warning": "x", "search_parts": ["a"]}
     assert debug_view("add_deadline_rule", {"articles": [], "calendar_notes": []}) == {"calendar_notes": [],
                                                                                        "articles": []}
     assert [json.loads(line) async for line in jobs.follow(first)] == lines, "theo dõi lại → cùng các dòng từ đầu"

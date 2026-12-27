@@ -1,28 +1,28 @@
 """Khung câu hỏi — tầng hiểu câu hỏi của luồng trả lời (docs/thanh-phan/luong-tra-loi.md, Hiểu câu hỏi). Hợp đồng:
 câu hỏi + lượt trước (PreviousTurn) → QuestionFrame.
 
-- understand_question: mốc thời gian, loại thuế (quy tắc, quy tắc bất biến số 12); loại tin nhắn và câu tìm kiếm viết
-  lại do một lời gọi định tuyến ngắn. Câu chào rõ ràng, câu khái niệm nhận bằng quy tắc, không gọi model. Model đọc
-  câu tìm kiếm của lượt trước nên tự nhận ra hỏi nối tiếp; viết đủ chữ viết tắt và dùng thuật ngữ luật để tìm đúng Điều.
-  Ý định (answer_policies) tính trên câu tìm.
-- split_question: tách câu nhiều ý thành các câu tìm kiếm ngắn — mỗi ý tìm riêng. Câu hỏi phân tích ("khoản chi nào
-  được trừ, khoản nào bị loại, cần bổ sung hồ sơ gì, rủi ro truy thu, xử phạt") cần 5–6 mảng luật; tìm một lần với cả
-  câu chỉ ra vài Điều của một hai mảng. Câu ngắn một ý, hoặc câu hỏi nối tiếp → giữ nguyên, không gọi model. Câu tách
-  ra chỉ dùng để tìm, không đưa vào câu trả lời.
+- Quy tắc (quy tắc bất biến số 12): mốc thời gian, loại thuế; câu chào rõ ràng, câu khái niệm — không gọi model.
+- Một lời gọi phân tích (không stream, JSON, không persona): loại tin nhắn, hỏi tiếp hay không, câu tìm viết lại
+  (đủ chữ viết tắt, thuật ngữ luật, ghép ý câu trước), các ý cần tra (≤ 5, mỗi ý một câu tìm — câu nhiều ý tìm từng
+  ý), tiền đề, dữ kiện thiếu. Câu hỏi phân tích ("khoản chi nào được trừ, khoản nào bị loại, cần bổ sung hồ sơ gì, rủi
+  ro truy thu, xử phạt") cần 5–6 mảng luật; tìm một lần với cả câu chỉ ra vài Điều của một hai mảng.
+- Guardrail trên đầu ra model (read_analysis): con số model ghi phải có trong tin nhắn hoặc câu trước; ý rỗng, trùng
+  bị bỏ; lời gọi lỗi → khung mặc định một ý = câu gốc. Ý định do quy tắc tính trên câu tìm (answer_policies); ý định,
+  đối tượng, sắc thuế, tiền đề, dữ kiện thiếu model ghi chỉ được lưu lại.
 
 Chạy bài tự kiểm: python -m app.answer.frame_question --check
 """
 
 import re
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from datetime import date
 
-from app.answer.answer_policies import detect_intent
+from app.answer.answer_policies import BY_INTENT, detect_intent
 from app.answer.call_model import ModelUnavailableError, ask_model_for_json
 from app.answer.read_legal_expressions import find_as_of_date, remove_diacritics
 
 # Loại tin nhắn. Hai loại nhận bằng quy tắc, rẽ nhánh riêng trong answer_question: chào hỏi, khái niệm. Ba loại không phải
-# câu hỏi thuế (định tuyến) → câu trả lời mẫu (answer_simple_questions.FALLBACK_ANSWERS).
+# câu hỏi thuế (lời gọi phân tích) → câu trả lời mẫu (answer_simple_questions.FALLBACK_ANSWERS).
 TAX_QUESTION, SMALL_TALK, CONCEPT, ABOUT_APP, OUT_OF_SCOPE = "tra_cuu", "chao_hoi", "khai_niem", "ung_dung", "ngoai_pham_vi"
 NOT_TAX_KINDS = (SMALL_TALK, ABOUT_APP, OUT_OF_SCOPE)
 
@@ -43,12 +43,14 @@ SMALL_TALK_PATTERN = re.compile(
     r"^(?:(?:xin )?chao(?: ban| em| anh| chi| co| bot| tro ly)?|hi|hello|hey|alo|hel+o+l*|test|thu|cam on(?: ban| nhe)?"
     r"|thanks?|thank you|ok|oke|okay|vang|da)[\s.!?,]*$"
 )
-# Câu hỏi khái niệm (đã bỏ dấu): "thuế là gì", "khái niệm hóa đơn", "thế nào là hộ kinh doanh".
+# Câu hỏi khái niệm (đã bỏ dấu): "thuế là gì", "khái niệm hóa đơn", "thế nào là hộ kinh doanh". Tiểu từ cuối câu
+# ("vậy", "v", "ạ", "nhỉ", "thế", "hả") không đổi nghĩa — "Thuế môn bài là gì v" vẫn là câu khái niệm.
+QUESTION_END = r"(?:\s+(?:vay|v|z|a|nhi|the|ha|nhe|day|ban|ah))*[\s.!?]*$"
 CONCEPT_PATTERNS = [
-    re.compile(r"^(?:cho (?:toi|minh|em) hoi )?(?:khai niem|dinh nghia)(?: ve| cua)? (?P<term>.+?)[\s.!?]*$"),
-    re.compile(r"^(?:cho (?:toi|minh|em) hoi )?the nao (?:la|duoc goi la) (?P<term>.+?)[\s.!?]*$"),
+    re.compile(r"^(?:cho (?:toi|minh|em) hoi )?(?:khai niem|dinh nghia)(?: ve| cua)? (?P<term>.+?)" + QUESTION_END),
+    re.compile(r"^(?:cho (?:toi|minh|em) hoi )?the nao (?:la|duoc goi la) (?P<term>.+?)" + QUESTION_END),
     re.compile(r"^(?:cho (?:toi|minh|em) hoi )?(?P<term>.+?) (?:la gi|la cai gi|nghia la gi|co nghia la gi"
-               r"|duoc hieu (?:la gi|nhu the nao)|duoc dinh nghia (?:la gi|nhu the nao))[\s.!?]*$"),
+               r"|duoc hieu (?:la gi|nhu the nao)|duoc dinh nghia (?:la gi|nhu the nao))" + QUESTION_END),
 ]
 MAX_CONCEPT_WORDS = 8  # dài hơn thì là câu hỏi tình huống, không phải hỏi khái niệm
 
@@ -66,34 +68,80 @@ def detect_simple_question(question: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-ROUTE_KINDS = {"thue": TAX_QUESTION, "chao": SMALL_TALK, "ung_dung": ABOUT_APP, "khac": OUT_OF_SCOPE}
-ROUTE_SCHEMA = {
+ANALYSIS_KINDS = {"thue": TAX_QUESTION, "chao": SMALL_TALK, "ung_dung": ABOUT_APP, "khac": OUT_OF_SCOPE}
+MAX_PARTS = 5
+ANALYSIS_SCHEMA = {
     "type": "object",
     "properties": {
-        "loai": {"enum": list(ROUTE_KINDS)},
-        "cau_tim": {"type": "string", "maxLength": 200},
+        "loai": {"enum": list(ANALYSIS_KINDS)},
+        "hoi_tiep": {"type": "boolean"},
+        "cau_tim": {"type": "string", "maxLength": 500},
+        "cac_y": {"type": "array", "maxItems": MAX_PARTS, "items": {
+            "type": "object",
+            "properties": {
+                "cau_tim": {"type": "string", "maxLength": 200},
+                "y_dinh": {"enum": list(BY_INTENT)},
+                "doi_tuong": {"type": "string", "maxLength": 80},
+                "sac_thue": {"type": "string", "maxLength": 80},
+            },
+            "required": ["cau_tim", "y_dinh", "doi_tuong", "sac_thue"],
+            "additionalProperties": False}},
+        "tien_de": {"type": "string", "maxLength": 200},
+        "thieu": {"type": "string", "maxLength": 200},
     },
-    "required": ["loai", "cau_tim"],
+    "required": ["loai", "hoi_tiep", "cau_tim", "cac_y", "tien_de", "thieu"],
     "additionalProperties": False,
 }
-ROUTE_PROMPT = (
-    "Bạn đọc tin nhắn gửi trợ lý tra cứu pháp luật thuế Việt Nam và trả JSON.\n"
-    "loai: thue = hỏi về thuế, phí, lệ phí, hoá đơn, kê khai, nộp thuế, xử phạt, tiền sử dụng đất, tiền thuê đất, "
+ANALYSIS_PROMPT = (
+    "Đọc tin nhắn gửi trợ lý tra cứu pháp luật thuế Việt Nam và trả JSON mô tả tin nhắn hỏi gì. Không trả lời câu hỏi.\n"
+    "- loai: thue = hỏi về thuế, phí, lệ phí, hoá đơn, kê khai, nộp thuế, xử phạt, tiền sử dụng đất, tiền thuê đất, "
     "hải quan; chao = chào, cảm ơn, xã giao; ung_dung = nói về chính trợ lý (chậm, lỗi, khen, chê, cách dùng); "
     "khac = việc không liên quan tới thuế.\n"
-    "cau_tim: khi loai = thue, viết lại tin nhắn thành một câu hỏi đầy đủ, rõ nghĩa bằng thuật ngữ của văn bản luật "
-    "thuế; viết đủ chữ viết tắt, sửa lỗi gõ; tin nhắn hỏi tiếp câu trước thì ghép ý của câu trước vào, giữ đúng con "
-    "số trong tin nhắn. Không thêm con số hay dữ kiện tin nhắn không nêu. Loại khác: chuỗi rỗng.\n"
+    "- hoi_tiep: true khi tin nhắn hỏi tiếp câu trước (\"còn … thì sao\", thiếu đối tượng hay việc mà câu trước đã nêu).\n"
+    "- cau_tim: khi loai = thue, viết lại tin nhắn thành một câu hỏi đầy đủ, rõ nghĩa bằng thuật ngữ của văn bản luật "
+    "thuế; viết đủ chữ viết tắt, sửa lỗi gõ; hỏi tiếp thì ghép ý của câu trước vào. Loại khác: chuỗi rỗng.\n"
+    f"- cac_y: các việc cần tra, tối đa {MAX_PARTS}; mỗi việc sẽ được tìm riêng trong kho văn bản luật.\n"
+    "  + Câu hỏi một việc: một phần tử, cau_tim chép đúng cau_tim ở trên.\n"
+    "  + Cùng một quy định hỏi cho nhiều sắc thuế (gia hạn, hoàn, chậm nộp… thuế này và thuế kia): vẫn là một việc, "
+    "cau_tim nêu đủ các sắc thuế.\n"
+    "  + Hỏi chung phải nộp hay được miễn những gì: tách theo từng sắc thuế của đối tượng đó (doanh nghiệp: thuế thu "
+    "nhập doanh nghiệp, thuế giá trị gia tăng, lệ phí môn bài; hộ kinh doanh: thuế giá trị gia tăng, thuế thu nhập cá "
+    "nhân), mỗi việc hỏi cả phải nộp lẫn được miễn. Luật quy định riêng từng sắc thuế nên câu tìm chung kiểu \"các loại "
+    "thuế phải nộp\" không tìm ra gì.\n"
+    "  Mỗi phần tử: cau_tim = câu tìm ngắn bằng thuật ngữ luật, đọc riêng vẫn đủ nghĩa (nhắc lại đối tượng, con số của "
+    "tin nhắn); y_dinh = xac_nhan (có / không, đúng / sai), muc_phat (mức phạt), thoi_han (hạn, thời điểm), "
+    "ho_so_dieu_kien (hồ sơ, điều kiện, các khoản, các trường hợp), dinh_muc (thuế suất, mức, ngưỡng), dinh_nghia "
+    "(là gì), khac; doi_tuong = ai (doanh nghiệp, hộ kinh doanh, cá nhân…), tin nhắn không nêu thì chuỗi rỗng; "
+    "sac_thue = sắc thuế hoặc khoản thu (GTGT, TNDN, TNCN, lệ phí môn bài, hoá đơn, quản lý thuế…). Loại khác: "
+    "danh sách rỗng.\n"
+    "- tien_de: nhận định về luật mà tin nhắn coi là đúng, cần kiểm lại (như \"doanh thu dưới 100 triệu thì không phải "
+    "khai thuế\"); dữ kiện của khách (doanh thu, ngành nghề) không phải tiền đề; không có: chuỗi rỗng.\n"
+    "- thieu: dữ kiện cần để trả lời mà tin nhắn chưa nêu (như loại hình doanh nghiệp, kỳ tính thuế); không thiếu: "
+    "chuỗi rỗng.\n"
+    "Giữ đúng con số của tin nhắn; không thêm con số hay dữ kiện tin nhắn không nêu.\n"
     "Viết tắt hay gặp: hkd = hộ kinh doanh, dn = doanh nghiệp, tncn = thuế thu nhập cá nhân, tndn = thuế thu nhập "
     "doanh nghiệp, gtgt = thuế giá trị gia tăng, bn = bao nhiêu, ntn = như thế nào, k / ko = không, tr = triệu.\n"
     "Ví dụ:\n"
-    "Tin nhắn: dn nop to khai quy han khi nao → {\"loai\": \"thue\", \"cau_tim\": \"Doanh nghiệp nộp tờ khai thuế theo "
-    "quý chậm nhất khi nào?\"}\n"
+    "Tin nhắn: dn nop to khai quy han khi nao → {\"loai\": \"thue\", \"hoi_tiep\": false, \"cau_tim\": \"Doanh "
+    "nghiệp nộp tờ khai thuế theo quý chậm nhất khi nào?\", \"cac_y\": [{\"cau_tim\": \"Doanh nghiệp nộp tờ khai "
+    "thuế theo quý chậm nhất khi nào?\", \"y_dinh\": \"thoi_han\", \"doi_tuong\": \"doanh nghiệp\", \"sac_thue\": "
+    "\"quản lý thuế\"}], \"tien_de\": \"\", \"thieu\": \"\"}\n"
     "Câu trước: Thuế suất thuế giá trị gia tăng của hàng hoá thông thường là bao nhiêu?\n"
-    "Tin nhắn: còn nông sản thì sao → {\"loai\": \"thue\", \"cau_tim\": \"Thuế suất thuế giá trị gia tăng của nông sản "
-    "là bao nhiêu?\"}\n"
-    "Tin nhắn: trợ lý bị lỗi à, chờ mãi → {\"loai\": \"ung_dung\", \"cau_tim\": \"\"}\n"
-    "Tin nhắn: giá xăng hôm nay → {\"loai\": \"khac\", \"cau_tim\": \"\"}"
+    "Tin nhắn: còn nông sản thì sao → {\"loai\": \"thue\", \"hoi_tiep\": true, \"cau_tim\": \"Thuế suất thuế giá "
+    "trị gia tăng của nông sản là bao nhiêu?\", \"cac_y\": [{\"cau_tim\": \"Thuế suất thuế giá trị gia tăng của "
+    "nông sản là bao nhiêu?\", \"y_dinh\": \"dinh_muc\", \"doi_tuong\": \"\", \"sac_thue\": \"GTGT\"}], "
+    "\"tien_de\": \"\", \"thieu\": \"\"}\n"
+    "Tin nhắn: hkd bán tạp hoá thu 2 tỷ phải đóng những thuế gì, nộp trễ thuế gtgt với tncn thì sao → {\"loai\": "
+    "\"thue\", \"hoi_tiep\": false, \"cau_tim\": \"Hộ kinh doanh bán tạp hoá có doanh thu 2 tỷ đồng một năm phải nộp "
+    "những loại thuế nào, nộp chậm thuế giá trị gia tăng và thuế thu nhập cá nhân bị xử lý như thế nào?\", \"cac_y\": "
+    "[{\"cau_tim\": \"Hộ kinh doanh có doanh thu năm 2 tỷ đồng nộp thuế giá trị gia tăng hay được miễn\", \"y_dinh\": "
+    "\"dinh_muc\", \"doi_tuong\": \"hộ kinh doanh\", \"sac_thue\": \"GTGT\"}, {\"cau_tim\": \"Hộ kinh doanh có "
+    "doanh thu năm 2 tỷ đồng nộp thuế thu nhập cá nhân hay được miễn\", \"y_dinh\": \"dinh_muc\", \"doi_tuong\": "
+    "\"hộ kinh doanh\", \"sac_thue\": \"TNCN\"}, {\"cau_tim\": \"Tiền chậm nộp khi hộ kinh doanh nộp chậm thuế giá "
+    "trị gia tăng, thuế thu nhập cá nhân\", \"y_dinh\": \"muc_phat\", \"doi_tuong\": \"hộ kinh doanh\", "
+    "\"sac_thue\": \"quản lý thuế\"}], \"tien_de\": \"\", \"thieu\": \"\"}\n"
+    "Tin nhắn: trợ lý bị lỗi à, chờ mãi → {\"loai\": \"ung_dung\", \"hoi_tiep\": false, \"cau_tim\": \"\", "
+    "\"cac_y\": [], \"tien_de\": \"\", \"thieu\": \"\"}"
 )
 NUMBER = re.compile(r"\d+")
 
@@ -114,12 +162,17 @@ class QuestionFrame:
     as_of_source: str
     tax_types: list[str]  # từ khoá — chỉ để ghi lại và hiện ngữ cảnh
     concept_term: str | None  # thuật ngữ đã bỏ dấu của câu hỏi khái niệm ("thue")
-    label_source: str  # quy_tac / model / loi_dinh_tuyen / luot_truoc
+    label_source: str  # quy_tac / model / loi_phan_tich / luot_truoc
     # câu tìm của lượt này (đã viết đủ chữ, đã ghép ý câu trước); tin nhắn không phải câu hỏi thuế giữ câu tìm của lượt
     # trước — để lượt sau vẫn hỏi tiếp được câu thuế trước đó
     search_text: str
-    search_parts: list[str]  # câu nhiều ý → các câu tìm (split_question); một ý → [câu tìm]
-    intent: str  # ý định (answer_policies) — chọn hướng dẫn câu đầu, phép kiểm câu đầu
+    search_parts: list[str]  # câu tìm của từng ý; một ý → [câu tìm]
+    intent: str  # ý định (answer_policies, quy tắc) — chọn hướng dẫn câu đầu, phép kiểm câu đầu
+    follow_up: bool = False  # hỏi tiếp lượt trước (model nói, chỉ khi có lượt trước)
+    # các ý model tách: cau_tim, y_dinh, doi_tuong, sac_thue — chỉ ghi lại, ý định dùng quy tắc (quy tắc bất biến 12)
+    model_parts: list[dict] = field(default_factory=list)
+    premise: str = ""  # điều tin nhắn coi là đúng, cần kiểm theo luật (model ghi)
+    missing_facts: str = ""  # dữ kiện cần mà tin nhắn chưa nêu (model ghi)
     model_calls: list[dict] = field(default_factory=list)  # usage + request + chữ trả của từng lời gọi model
 
     def next_turn(self) -> PreviousTurn:
@@ -130,25 +183,52 @@ class QuestionFrame:
         return {key: value for key, value in asdict(self).items() if key != "model_calls"}
 
 
+@dataclass
+class Analysis:
+    """Đầu ra của lời gọi phân tích sau guardrail."""
+    kind: str
+    search_text: str  # câu tìm cả câu; câu gốc nếu model không viết lại hoặc viết thêm số
+    search_parts: list[str]
+    follow_up: bool
+    model_parts: list[dict]
+    premise: str
+    missing_facts: str
+
+
 def match_tax_types(question: str) -> list[str]:
     """Loại thuế bằng từ khoá — chỉ để ghi lại và hiện ngữ cảnh, không lọc tìm kiếm."""
     plain = remove_diacritics(question) + " "
     return [label for label, words in TAX_TYPE_KEYWORDS.items() if any(w in plain for w in words)]
 
 
-def route_message(previous_question: str, question: str) -> str:
-    """Nội dung gửi model định tuyến: câu tìm kiếm của lượt trước (nếu có) + tin nhắn."""
+def analysis_message(previous_question: str, question: str) -> str:
+    """Nội dung gửi model phân tích: câu tìm kiếm của lượt trước (nếu có) + tin nhắn."""
     return (f"Câu trước: {previous_question}\n" if previous_question else "") + f"Tin nhắn: {question}"
 
 
-def read_route(labels: dict, question: str, previous_question: str = "") -> tuple[str, str]:
-    """(loại tin nhắn, câu tìm kiếm). Câu hỏi thuế mà model không viết lại, hoặc viết lại có con số không có trong tin
-    nhắn và câu trước (model nhỏ tự thêm "100 triệu đồng") → tìm bằng câu gốc: con số quyết định đúng sai, không lấy
-    từ model (quy tắc bất biến số 12)."""
-    kind = ROUTE_KINDS.get(labels.get("loai"), TAX_QUESTION)
-    search_text = " ".join((labels.get("cau_tim") or "").split())
-    invented = set(NUMBER.findall(search_text)) - set(NUMBER.findall(f"{previous_question} {question}"))
-    return kind, (search_text if kind == TAX_QUESTION and search_text and not invented else question)
+def one_line(text: str | None) -> str:
+    return " ".join((text or "").split())
+
+
+def read_analysis(labels: dict, question: str, previous_question: str = "") -> Analysis:
+    """Đầu ra model → Analysis. Con số quyết định đúng sai, không lấy từ model (quy tắc bất biến số 12): câu tìm có con
+    số không có trong tin nhắn và câu trước (model tự thêm "100 triệu đồng") → cả câu: tìm bằng câu gốc; một ý: bỏ ý.
+    Ý rỗng, trùng → bỏ; quá MAX_PARTS → giữ MAX_PARTS; không còn ý nào → một ý là câu tìm cả câu."""
+    kind = ANALYSIS_KINDS.get(labels.get("loai"), TAX_QUESTION)
+    allowed = set(NUMBER.findall(f"{previous_question} {question}"))
+
+    def made_up(text: str) -> bool:
+        return bool(set(NUMBER.findall(text)) - allowed)
+
+    if kind != TAX_QUESTION:
+        return Analysis(kind, question, [question], False, [], "", "")
+    rewritten = one_line(labels.get("cau_tim"))
+    search_text = rewritten if rewritten and not made_up(rewritten) else question
+    model_parts = [{**part, "cau_tim": one_line(part.get("cau_tim"))} for part in labels.get("cac_y") or []]
+    kept = list(dict.fromkeys(part["cau_tim"] for part in model_parts if part["cau_tim"] and not made_up(part["cau_tim"])))
+    search_parts = kept[:MAX_PARTS] if len(kept) > 1 else [search_text]
+    return Analysis(kind, search_text, search_parts, bool(labels.get("hoi_tiep")) and bool(previous_question),
+                    model_parts[:MAX_PARTS], one_line(labels.get("tien_de")), one_line(labels.get("thieu")))
 
 
 async def understand_question(question: str, previous: PreviousTurn | None) -> QuestionFrame:
@@ -156,98 +236,73 @@ async def understand_question(question: str, previous: PreviousTurn | None) -> Q
     today = date.today()
     as_of, as_of_source = find_as_of_date(question, today)
     kind, concept_term = detect_simple_question(question)
-    search_text, label_source, usage = question, "quy_tac", []
     previous_question = previous.search_text if previous else ""
+    analysis = Analysis(kind or TAX_QUESTION, question, [question], False, [], "", "")
+    label_source, usage = "quy_tac", []
     if kind is None:
         try:
             labels, call_usage = await ask_model_for_json(
-                [{"role": "system", "content": ROUTE_PROMPT},
-                 {"role": "user", "content": route_message(previous_question, question)}],
-                ROUTE_SCHEMA, purpose="classify", max_tokens=200, step="understand_question",
+                [{"role": "system", "content": ANALYSIS_PROMPT},
+                 {"role": "user", "content": analysis_message(previous_question, question)}],
+                ANALYSIS_SCHEMA, purpose="classify", max_tokens=700, step="understand_question",
             )
             usage.append({**call_usage, "step": "understand_question"})
-            kind, search_text = read_route(labels, question, previous_question)
-            label_source = "model"
+            analysis, label_source = read_analysis(labels, question, previous_question), "model"
         except ModelUnavailableError:
-            # định tuyến lỗi không được chặn câu hỏi thật (docs/danh-gia.md, guardrail h)
-            kind, label_source = TAX_QUESTION, "loi_dinh_tuyen"
-    is_follow_up = kind == TAX_QUESTION and bool(previous_question) and search_text != question
-    if as_of is None and is_follow_up and previous and previous.as_of_date:
+            # lời gọi phân tích lỗi không được chặn câu hỏi thật (docs/danh-gia.md, guardrail h): một ý = câu gốc
+            label_source = "loi_phan_tich"
+    if as_of is None and analysis.follow_up and previous and previous.as_of_date:
         as_of, as_of_source = date.fromisoformat(previous.as_of_date), "luot_truoc"
     if as_of is None:
         as_of, as_of_source = today, "mac_dinh_hom_nay"
     # câu không phải câu hỏi thuế không làm "câu trước" của lượt sau
-    carried = search_text if kind not in NOT_TAX_KINDS else previous_question
+    carried = analysis.search_text if analysis.kind not in NOT_TAX_KINDS else previous_question
     return QuestionFrame(
-        question=question, kind=kind, as_of_date=as_of.isoformat(), as_of_source=as_of_source,
-        tax_types=match_tax_types(search_text), concept_term=concept_term,
-        label_source="luot_truoc" if is_follow_up else label_source,  # present_answer hiện ngữ cảnh mang sang
-        search_text=carried, search_parts=[search_text],  # split_question thay nếu tách
-        # câu đã viết đủ chữ của bước định tuyến ("bn" → "bao nhiêu"; hỏi nối tiếp đã ghép ý câu trước)
-        intent=detect_intent(carried or question), model_calls=usage)
-
-
-# --- Tách câu nhiều ý ---
-MAX_PARTS = 5
-LONG_QUESTION_WORDS = 30  # câu hỏi một ý thường dưới 20 từ
-SPLIT_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "cac_y": {"type": "array", "items": {"type": "string", "maxLength": 200}, "minItems": 1, "maxItems": MAX_PARTS},
-    },
-    "required": ["cac_y"],
-    "additionalProperties": False,
-}
-SPLIT_PROMPT = (
-    "Tách câu hỏi về thuế Việt Nam thành các ý cần tra trong văn bản luật. Mỗi ý là một câu tìm kiếm ngắn, dùng thuật "
-    "ngữ của văn bản luật, ví dụ: \"Các khoản chi được trừ khi xác định thu nhập chịu thuế thu nhập doanh nghiệp\", "
-    "\"Xử phạt hành vi khai sai dẫn đến thiếu số tiền thuế phải nộp\", \"Khai bổ sung hồ sơ khai thuế\". "
-    f"Mỗi ý một mảng quy định khác nhau, tối đa {MAX_PARTS} ý. Không thêm thông tin câu hỏi không nêu. Chỉ trả JSON."
-)
-
-
-def needs_split(question: str) -> bool:
-    """Câu dài hoặc hỏi nhiều câu — câu ngắn một ý tìm bằng cả câu như cũ."""
-    return len(question.split()) > LONG_QUESTION_WORDS or question.count("?") >= 2
-
-
-def clean_parts(parts: list[str], fallback: str) -> list[str]:
-    """Bỏ ý rỗng, trùng; không còn ý nào → tìm bằng cả câu."""
-    kept = list(dict.fromkeys(" ".join(part.split()) for part in parts if part.strip()))
-    return kept[:MAX_PARTS] or [fallback]
-
-
-async def split_question(frame: QuestionFrame) -> QuestionFrame:
-    """Khung với các câu tìm kiếm — một câu nếu không cần tách."""
-    if not needs_split(frame.question):
-        return replace(frame, search_parts=[frame.search_text])
-    result, usage = await ask_model_for_json(
-        [{"role": "system", "content": SPLIT_PROMPT}, {"role": "user", "content": frame.question}],
-        SPLIT_SCHEMA, purpose="classify", max_tokens=400, step="split_question",
-    )
-    return replace(frame, search_parts=clean_parts(result["cac_y"], frame.search_text),
-                   model_calls=frame.model_calls + [{**usage, "step": "split_question"}])
+        question=question, kind=analysis.kind, as_of_date=as_of.isoformat(), as_of_source=as_of_source,
+        tax_types=match_tax_types(analysis.search_text), concept_term=concept_term,
+        label_source="luot_truoc" if analysis.follow_up else label_source,  # present_answer hiện ngữ cảnh mang sang
+        search_text=carried, search_parts=analysis.search_parts,
+        # câu đã viết đủ chữ của lời gọi phân tích ("bn" → "bao nhiêu"; hỏi nối tiếp đã ghép ý câu trước)
+        intent=detect_intent(carried or question), follow_up=analysis.follow_up, model_parts=analysis.model_parts,
+        premise=analysis.premise, missing_facts=analysis.missing_facts, model_calls=usage)
 
 
 def self_check() -> None:
     assert match_tax_types("2026 còn phải nộp thuế môn bài ko") == ["le_phi"]
     assert "dat_dai" in match_tax_types("hạn cuối nộp thuế sử dụng đất phi nông nghiệp")
-    assert read_route({"loai": "ung_dung", "cau_tim": ""}, "sao trả lời lâu vậy") == (ABOUT_APP, "sao trả lời lâu vậy")
-    assert read_route({"loai": "thue", "cau_tim": " Thuế  TNCN? "}, "tncn bn") == (TAX_QUESTION, "Thuế TNCN?")
-    assert read_route({"loai": "thue", "cau_tim": ""}, "tncn bn") == (TAX_QUESTION, "tncn bn"), "không viết lại → câu gốc"
-    invented = read_route({"loai": "thue", "cau_tim": "Hộ kinh doanh thu 100 triệu nộp gì?"}, "hkd nộp thuế ntn")
-    assert invented == (TAX_QUESTION, "hkd nộp thuế ntn"), "con số model tự thêm → bỏ bản viết lại"
-    assert read_route({"loai": "thue", "cau_tim": "Chậm 100 ngày khai thuế phạt bao nhiêu?"}, "còn 100 ngày",
-                      "Chậm 75 ngày phạt bao nhiêu?")[1].startswith("Chậm 100"), "số của tin nhắn, câu trước thì được"
-    assert route_message("", "alo") == "Tin nhắn: alo" and route_message("A?", "còn B?").startswith("Câu trước: A?")
-    assert not needs_split("Nộp hồ sơ khai thuế chậm 75 ngày thì bị phạt bao nhiêu?")
-    assert needs_split("Hóa đơn điện tử là gì? Khi nào phải lập hóa đơn?")
-    assert needs_split(" ".join(["chi phí"] * 20))
-    assert clean_parts(["  Khai bổ sung  hồ sơ ", "Khai bổ sung hồ sơ", ""], "cả câu") == ["Khai bổ sung hồ sơ"]
-    assert clean_parts(["", "  "], "cả câu") == ["cả câu"]
-    assert len(clean_parts([str(i) for i in range(9)], "x")) == MAX_PARTS
+    assert detect_simple_question("Thuế môn bài là gì v") == (CONCEPT, "thue mon bai"), "tiểu từ cuối câu"
+    assert detect_simple_question("thuế là gì vậy ạ?") == (CONCEPT, "thue")
+    assert detect_simple_question("khái niệm hoá đơn điện tử") == (CONCEPT, "hoa don dien tu")
+    assert detect_simple_question("xin chào") == (SMALL_TALK, None)
+
+    def labels(**changed: object) -> dict:
+        one = {"cau_tim": "Thuế TNCN?", "y_dinh": "dinh_muc", "doi_tuong": "", "sac_thue": "TNCN"}
+        return {"loai": "thue", "hoi_tiep": False, "cau_tim": " Thuế  TNCN? ", "cac_y": [one], "tien_de": "",
+                "thieu": ""} | changed
+
+    analysis = read_analysis({"loai": "ung_dung", "cau_tim": "", "cac_y": []}, "sao trả lời lâu vậy")
+    assert (analysis.kind, analysis.search_parts) == (ABOUT_APP, ["sao trả lời lâu vậy"])
+    analysis = read_analysis(labels(), "tncn bn")
+    assert (analysis.kind, analysis.search_text, analysis.search_parts) == (TAX_QUESTION, "Thuế TNCN?", ["Thuế TNCN?"])
+    assert read_analysis(labels(cau_tim=""), "tncn bn").search_text == "tncn bn", "không viết lại → câu gốc"
+    invented = read_analysis(labels(cau_tim="Hộ kinh doanh thu 100 triệu nộp gì?"), "hkd nộp thuế ntn")
+    assert invented.search_text == "hkd nộp thuế ntn", "con số model tự thêm → bỏ bản viết lại"
+    follow = read_analysis(labels(cau_tim="Chậm 100 ngày khai thuế phạt bao nhiêu?", hoi_tiep=True), "còn 100 ngày",
+                           "Chậm 75 ngày phạt bao nhiêu?")
+    assert follow.search_text.startswith("Chậm 100") and follow.follow_up, "số của tin nhắn, câu trước thì được"
+    assert not read_analysis(labels(hoi_tiep=True), "tncn bn").follow_up, "không có lượt trước thì không hỏi tiếp"
+    parts = [{"cau_tim": text, "y_dinh": "khac", "doi_tuong": "", "sac_thue": ""}
+             for text in ["Chi phí được trừ", " Chi phí  được trừ", "", "Phạt 20 triệu", "Khai bổ sung"]]
+    split = read_analysis(labels(cac_y=parts), "chi phí nào được trừ, khai bổ sung thế nào, phạt ra sao")
+    assert split.search_parts == ["Chi phí được trừ", "Khai bổ sung"], "bỏ ý rỗng, trùng, có số lạ"
+    assert len(split.model_parts) == 5, "các ý model tách vẫn ghi lại đủ"
+    many = [{"cau_tim": f"Ý {chr(65 + i)}", "y_dinh": "khac", "doi_tuong": "", "sac_thue": ""} for i in range(7)]
+    assert len(read_analysis(labels(cac_y=many), "q").search_parts) == MAX_PARTS
+    assert read_analysis(labels(cac_y=[]), "tncn bn").search_parts == ["Thuế TNCN?"], "không có ý → câu tìm cả câu"
+    assert analysis_message("", "alo") == "Tin nhắn: alo"
+    assert analysis_message("A?", "còn B?").startswith("Câu trước: A?")
     frame = QuestionFrame("q", TAX_QUESTION, "2026-12-27", "mac_dinh_hom_nay", [], None, "model", "Câu tìm?", ["Câu tìm?"],
-                          "khac", [{"step": "understand_question"}])
+                          "khac", model_calls=[{"step": "understand_question"}])
     assert "model_calls" not in frame.saved() and frame.saved()["search_text"] == "Câu tìm?", "khung lưu không kèm lời gọi"
     assert frame.next_turn() == PreviousTurn("Câu tìm?", "2026-12-27")
     print("PASS")

@@ -3,6 +3,7 @@
 """
 
 import re
+import sys
 from dataclasses import dataclass
 
 import httpx
@@ -12,10 +13,10 @@ from psycopg.rows import dict_row
 from app import config
 from app.answer.call_model import embed_texts
 from app.answer.load_articles import FILTER_SQL, FROM_SQL, SELECT_COLUMNS
-from app.answer.read_legal_expressions import TIME_EXPRESSION, remove_diacritics
+from app.answer.read_legal_expressions import TAX_NAME, TIME_EXPRESSION, remove_diacritics
 
 RESULT_LIMIT = 5  # khớp chỉ số đo recall@5 (measure_search) — đưa model đúng số Điều đã đo
-# Câu hỏi nhiều ý (split_question): mỗi ý lấy tối đa PER_PART Điều, lần lượt từng ý, tổng tối đa MAX_SPLIT_RESULTS
+# Câu hỏi nhiều ý (frame_question, các ý của lời gọi phân tích): mỗi ý lấy tối đa PER_PART Điều, lần lượt từng ý, tổng tối đa MAX_SPLIT_RESULTS
 PER_PART = 2
 MAX_SPLIT_RESULTS = 8
 # Từ chức năng (đã bỏ dấu) — không giúp tìm, chỉ làm truy vấn OR nhiễu.
@@ -132,14 +133,29 @@ class SearchResult:
     articles: list[dict]  # id và thông tin văn bản, Điều — không có chữ luật (tầng sau đọc lại bằng load_articles)
     ceased_sources: list[dict]  # chỗ tuyên bố chấm dứt khoản thu của các ứng viên (add_referenced_articles kéo vào)
     search_warning: str | None  # tìm theo nghĩa lỗi (server embedding tắt) → chỉ còn từ khoá
+    search_parts: list[str]  # các ý phải trả lời — đã gộp nếu cùng một quy định (is_one_rule)
 
 
-async def search_articles(search_parts: list[str], as_of_date: str) -> SearchResult:
-    """Tìm kết hợp — mỗi ý của câu hỏi một lần (frame_question.split_question)."""
+def is_one_rule(search_parts: list[str], result_lists: list[list[dict]]) -> bool:
+    """Các ý chỉ khác nhau tên sắc thuế mà cùng tìm ra một văn bản đứng đầu ("gia hạn nộp thuế GTGT", "gia hạn nộp thuế
+    TNCN") → một quy định: trả lời từng ý thì ba lần cùng một câu. Khác văn bản ("thuế suất GTGT", "thuế suất TNDN" —
+    hai luật) → giữ từng ý. Model hay tách loại này dù prompt dặn, nên code quyết bằng kết quả tìm."""
+    if len(search_parts) < 2 or not all(result_lists):
+        return False
+    wordings = {" ".join(TAX_NAME.sub(" ", remove_diacritics(part)).split()) for part in search_parts}
+    return len(wordings) == 1 and len({results[0]["document_id"] for results in result_lists}) == 1
+
+
+async def search_articles(search_parts: list[str], as_of_date: str, whole_question: str = "") -> SearchResult:
+    """Tìm kết hợp — mỗi ý của câu hỏi một lần (frame_question: search_parts). `whole_question`: câu tìm cả câu, thay
+    các ý khi chúng là cùng một quy định."""
     found = [await search(part, as_of_date) for part in search_parts]
     vector_error = next((error for _, error in found if error), None)
-    articles = found[0][0][:RESULT_LIMIT] if len(search_parts) == 1 else interleave([results for results, _ in found])
-    return SearchResult(articles, ceased_sources(found), vector_error)
+    result_lists = [results for results, _ in found]
+    articles = result_lists[0][:RESULT_LIMIT] if len(search_parts) == 1 else interleave(result_lists)
+    if whole_question and is_one_rule(search_parts, result_lists):
+        articles, search_parts = articles[:RESULT_LIMIT], [whole_question]
+    return SearchResult(articles, ceased_sources(found), vector_error, search_parts)
 
 
 def ceased_sources(found: list[tuple[list[dict], str | None]]) -> list[dict]:
@@ -155,3 +171,17 @@ def ceased_sources(found: list[tuple[list[dict], str | None]]) -> list[dict]:
                     "document_id": replaced["theo_id"], "vi_tri": replaced["vi_tri"]})
     return list(sources.values())
 
+
+def self_check() -> None:
+    same = [[{"document_id": "245/2026"}], [{"document_id": "245/2026"}]]
+    extension = ["Gia hạn nộp thuế giá trị gia tăng năm 2026", "Gia hạn nộp thuế thu nhập cá nhân năm 2026"]
+    assert is_one_rule(extension, same), "một nghị định gia hạn cho nhiều sắc thuế"
+    assert not is_one_rule(extension, [same[0], [{"document_id": "khác"}]]), "mỗi sắc thuế một văn bản → giữ từng ý"
+    assert not is_one_rule(["Hồ sơ hoàn thuế GTGT", "Thời hạn hoàn thuế GTGT"], same), "hai việc khác nhau"
+    assert not is_one_rule(extension, [same[0], []]) and not is_one_rule(extension[:1], same[:1])
+    print("PASS")
+
+
+if __name__ == "__main__":
+    if "--check" in sys.argv:
+        self_check()

@@ -15,7 +15,7 @@ TaxAssistant answers an accountant's tax questions and shows the exact clause ea
 
 ```mermaid
 flowchart LR
-    Q(["Question"]) --> R["Understand<br/>route, rewrite, date"]
+    Q(["Question"]) --> R["Understand<br/>route, rewrite, split, date"]
     R -- "small talk, off-topic" --> S(["Short reply"])
     R -- "tax question" --> F["Retrieve<br/>keyword + vector"]
     DB[("Law database<br/>updated weekly")] -.-> F
