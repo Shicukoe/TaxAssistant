@@ -235,9 +235,26 @@ def request_body(provider: Provider, messages: list[dict], purpose: str, max_tok
     return body
 
 
+def example_of(schema: dict) -> object:
+    """Đối tượng mẫu dựng từ schema, để model thấy dữ liệu trông thế nào. Chữ và mã là chỗ trống — mẫu không gợi ý
+    nội dung hay mã khối nào."""
+    if "enum" in schema:
+        return "<một giá trị trong enum>"
+    kind = schema.get("type")
+    if kind == "object":
+        return {key: example_of(value) for key, value in schema.get("properties", {}).items()}
+    if kind == "array":
+        return [example_of(schema["items"])] if "items" in schema else []
+    return {"string": "<chữ>", "boolean": True, "integer": 0}.get(kind)
+
+
 def with_schema_hint(messages: list[dict], json_schema: dict) -> list[dict]:
-    hint = ("\n\nChỉ trả về một đối tượng JSON đúng schema sau, không thêm chữ nào ngoài JSON, không bọc trong ```:\n"
-            + json.dumps(json_schema, ensure_ascii=False))
+    """Model ngoài chỉ cố gắng theo schema → viết schema vào prompt hệ thống, kèm đối tượng mẫu: chỉ có schema thì
+    Gemma 4 có lúc chép lại chính schema (đo 27/12/2026)."""
+    hint = ("\n\nChỉ trả về một đối tượng JSON chứa dữ liệu, đúng khuôn mô tả bằng JSON Schema dưới đây. Không chép lại "
+            "schema (không có khoá \"type\", \"properties\"), không thêm chữ nào ngoài JSON, không bọc trong ```.\n"
+            "JSON Schema: " + json.dumps(json_schema, ensure_ascii=False)
+            + "\nDữ liệu trả về có dạng như: " + json.dumps(example_of(json_schema), ensure_ascii=False))
     if messages and messages[0]["role"] == "system":
         return [{**messages[0], "content": messages[0]["content"] + hint}, *messages[1:]]
     return [{"role": "system", "content": hint.strip()}, *messages]
@@ -438,16 +455,19 @@ async def call_model_json(messages: list[dict], json_schema: dict, *, purpose: s
                 continue
         # model trên máy bị grammar ép đúng schema — sai / bị cắt là dấu hiệu lặp, thử lại chỉ tốn thêm ~100 giây
         retries = 0 if provider.enforces_schema else SCHEMA_RETRIES
+        attempt_messages = messages
         for attempt in range(1, retries + 2):
             started = time.perf_counter()
+            # lần thử lại không stream: nhà cung cấp chỉ ép JSON theo schema khi không stream (request_body)
+            stream = on_text is not None and attempt == 1
             try:
-                body = request_body(provider, messages, purpose, max_tokens, json_schema, stream=on_text is not None)
+                body = request_body(provider, attempt_messages, purpose, max_tokens, json_schema, stream=stream)
             except RuntimeError as error:  # model chưa có thông số (config.sampling_of)
                 failures.append((provider.name, ProviderError("cau_hinh", str(error))))
                 break
             error, output, usage = None, "", {}
             try:
-                output, usage, finish_reason = await call_once(provider, body, on_text)
+                output, usage, finish_reason = await call_once(provider, body, on_text if stream else None)
                 value = checked_output(output, json_schema, finish_reason, max_tokens)
             except ProviderError as caught:
                 error = caught
@@ -472,7 +492,15 @@ async def call_model_json(messages: list[dict], json_schema: dict, *, purpose: s
             if error.reason not in ("json_sai", "cat_ngang") or attempt > retries:
                 failures.append((provider.name, error))
                 break
+            if error.reason == "json_sai" and output:  # cho model thấy lần trước sai ở đâu
+                attempt_messages = [*messages, {"role": "assistant", "content": output[:4000]},
+                                    {"role": "user", "content": retry_instruction(error)}]
     raise ModelUnavailableError(failures)
+
+
+def retry_instruction(error: ProviderError) -> str:
+    return (f"Đối tượng trên sai khuôn: {error.detail[:300]}. Trả lại đúng một đối tượng JSON chứa dữ liệu theo khuôn "
+            "đã cho — không chép lại schema.")
 
 
 def fallback_note(failures: list[tuple[str, ProviderError]]) -> str | None:
@@ -564,6 +592,9 @@ def self_check() -> None:
 
     hinted = with_schema_hint([{"role": "system", "content": "Viết."}, {"role": "user", "content": "Hỏi"}], schema)
     assert hinted[0]["content"].startswith("Viết.") and '"enum"' in hinted[0]["content"] and len(hinted) == 2
+    assert example_of(schema) == {"can_cu": [{"ma": "<một giá trị trong enum>"}], "co_can_cu": True}, \
+        "mẫu không gợi ý mã khối nào"
+    assert json.dumps(example_of(schema), ensure_ascii=False) in hinted[0]["content"]
     unavailable = ModelUnavailableError([("cloudflare", ProviderError("het_luot")),
                                          ("openrouter", ProviderError("mang"))])
     assert "Cloudflare — hết lượt miễn phí hôm nay; OpenRouter — không kết nối được" in unavailable.user_message
@@ -601,6 +632,30 @@ def self_check() -> None:
     assert '"enum"' in body["messages"][0]["content"], "schema nằm trong prompt hệ thống"
     streamed = request_body(openrouter, [{"role": "user", "content": "Hỏi"}], "answer", 500, schema, stream=True)
     assert "response_format" not in streamed and streamed["stream"] is True
+
+    # JSON sai → thử lại không stream, kèm lỗi lần trước (không gọi mạng: thay call_once)
+    calls = []
+
+    async def fake_call_once(provider, body, on_text):
+        calls.append((body, on_text))
+        if len(calls) == 1:
+            return json.dumps(schema), {}, "stop"  # model chép lại chính schema
+        return '{"can_cu": [{"ma": "1"}], "co_can_cu": true}', {}, "stop"
+
+    saved = globals()["call_once"], config.LLM_PROVIDERS, config.OPENROUTER_API_KEY
+    globals()["call_once"] = fake_call_once
+    config.LLM_PROVIDERS, config.OPENROUTER_API_KEY = ("openrouter",), "khoa-thu"
+    try:
+        value, _ = asyncio.run(call_model_json([{"role": "system", "content": "Viết."}, {"role": "user", "content": "Hỏi"}],
+                                               schema, purpose="classify", max_tokens=50, step="thu",
+                                               on_text=lambda _: None))
+    finally:
+        globals()["call_once"], config.LLM_PROVIDERS, config.OPENROUTER_API_KEY = saved
+    assert value == {"can_cu": [{"ma": "1"}], "co_can_cu": True} and len(calls) == 2
+    assert calls[0][0]["stream"] is True and calls[0][1] is not None, "lần đầu stream"
+    assert "stream" not in calls[1][0] and calls[1][1] is None, "lần thử lại không stream"
+    assert calls[1][0]["response_format"] == {"type": "json_object"}, "không stream thì xin nhà cung cấp ép JSON"
+    assert calls[1][0]["messages"][-2]["role"] == "assistant" and "sai khuôn" in calls[1][0]["messages"][-1]["content"]
 
     # Ngắt / dùng lại một nơi gọi ngoài (không gọi mạng: chỉ đổi trạng thái)
     now = datetime(2026, 12, 27, 10, tzinfo=UTC)
