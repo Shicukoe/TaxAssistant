@@ -66,7 +66,7 @@
 - Mỗi lúc chỉ chạy một câu hỏi (khoá `asyncio.Lock`): `llama-server` chạy `-np 1`, checkpointer dùng một kết nối Postgres.
 - Template Jinja2 tự thoát HTML (`autoescape`) — chữ văn bản luật và câu hỏi không bao giờ được chèn bằng `|safe`.
 - **Đăng nhập và phiên** (`architecture.md`, Truy cập và phân quyền):
-  - Route mới mặc định cần đăng nhập (middleware). Thêm đường dẫn công khai = sửa `PUBLIC_PATHS` trong `server.py`, có lý do.
+  - Route mới mặc định cần đăng nhập (middleware). Thêm đường dẫn công khai = sửa `PUBLIC_PATHS` trong `server.py`, có lý do. Đường dẫn chỉ cho quản trị = thêm vào `ADMIN_PATHS` — không kiểm quyền rải rác trong route.
   - Route lấy người dùng từ `request.state.user`, không đọc cookie phiên trực tiếp.
   - Mọi hàm đọc / ghi dữ liệu của người dùng nhận `user_id` và đặt nó vào `where` của câu SQL — không đọc rồi mới kiểm chủ trong Python.
   - Form POST có ô ẩn `csrf`; `fetch` gửi header `X-CSRF-Token` (đọc từ `<meta name="csrf">`). Form đọc bằng `urllib.parse.parse_qs` của thư viện chuẩn — không thêm `python-multipart`.

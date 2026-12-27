@@ -18,16 +18,13 @@ import json
 import logging
 import sys
 from datetime import datetime
-from email.message import EmailMessage
 
 import dagster as dg
-import psycopg
 
 from app import config
-from app.web.send_email_codes import send_email
+from app.web.email_admins import email_admins
 
 log = logging.getLogger(__name__)
-ADMIN_EMAILS_SQL = "select email from users where is_admin and disabled_at is null"
 
 
 def summarize_run(success: bool, run_id: str, failed_steps: list[str], checks: list[tuple[str, bool, str]]) -> dict:
@@ -40,11 +37,8 @@ def summarize_run(success: bool, run_id: str, failed_steps: list[str], checks: l
             "bai_kiem_canh_bao": warnings}
 
 
-def alert_message(status: dict, recipients: list[str]) -> EmailMessage:
-    message = EmailMessage()
-    message["Subject"] = f"[TaxAssistant] Cập nhật dữ liệu lỗi — {status['luc'][:10]}"
-    message["From"] = config.SMTP_USER
-    message["To"] = ", ".join(recipients)
+def alert_text(status: dict) -> tuple[str, str]:
+    """(tiêu đề, nội dung) email báo quản trị."""
     lines = [f"Lần cập nhật dữ liệu lúc {status['luc']} không đạt (mã lần chạy {status['run_id']})."]
     if status["cong_doan_loi"]:
         lines += ["", "Công đoạn hỏng:"] + [f"- {name}" for name in status["cong_doan_loi"]]
@@ -52,8 +46,7 @@ def alert_message(status: dict, recipients: list[str]) -> EmailMessage:
         lines += ["", "Bài kiểm loại chặn không qua:"] + [f"- {name}" for name in status["bai_kiem_chan_khong_dat"]]
     lines += ["", "Xem log: logs/pipeline-<ngày>.log trên máy chủ, hoặc giao diện Dagster (Runs → mã lần chạy).",
               "Câu trả lời của bot vẫn chạy bằng dữ liệu của lần cập nhật đạt gần nhất."]
-    message.set_content("\n".join(lines))
-    return message
+    return f"Cập nhật dữ liệu lỗi — {status['luc'][:10]}", "\n".join(lines)
 
 
 def write_status(status: dict) -> None:
@@ -63,11 +56,6 @@ def write_status(status: dict) -> None:
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(status, ensure_ascii=False, indent=1), encoding="utf-8")
     temporary.replace(path)
-
-
-def admin_emails() -> list[str]:
-    with psycopg.connect(config.DATABASE_CONNECTION) as conn:
-        return [row[0] for row in conn.execute(ADMIN_EMAILS_SQL).fetchall()]
 
 
 def run_update() -> dict:
@@ -81,13 +69,7 @@ def run_update() -> dict:
     write_status(status)
     log.info("Cập nhật dữ liệu: %s", "đạt" if status["dat"] else "KHÔNG ĐẠT")
     if not status["dat"]:
-        try:
-            recipients = admin_emails()
-        except psycopg.Error as error:  # database hỏng chính là lỗi cần báo — vẫn ghi log, file trạng thái đã có
-            log.error("Không đọc được email quản trị: %s", type(error).__name__)
-            recipients = []
-        if recipients and config.SMTP_USER:
-            send_email(alert_message(status, recipients))
+        email_admins(*alert_text(status))  # không gửi được thì email_admins đã ghi log; file trạng thái vẫn có
     return status
 
 
@@ -98,10 +80,9 @@ def self_check() -> None:
     status = summarize_run(False, "abc", ["moj_documents"], [("moj_document_list:sitemap_day_du", False, "ERROR")])
     assert not status["dat"] and status["cong_doan_loi"] == ["moj_documents"]
     assert status["bai_kiem_chan_khong_dat"] == ["moj_document_list:sitemap_day_du"]
-    message = alert_message(status, ["quan-tri@example.com"])
-    body = message.get_content()
+    subject, body = alert_text(status)
     assert "moj_documents" in body and "sitemap_day_du" in body and "abc" in body
-    assert message["Subject"].startswith("[TaxAssistant] Cập nhật dữ liệu lỗi")
+    assert subject.startswith("Cập nhật dữ liệu lỗi")
     print("PASS")
 
 

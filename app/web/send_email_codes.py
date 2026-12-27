@@ -72,15 +72,18 @@ def code_email(email: str, purpose: str, code: str | None) -> EmailMessage:
     return message
 
 
-def send_email(message: EmailMessage) -> None:
+def send_email(message: EmailMessage) -> bool:
+    """False nếu gửi hỏng (đã ghi log) — người gọi không phải bắt lỗi: email hỏng không làm hỏng việc chính."""
     try:
         with smtplib.SMTP_SSL(config.SMTP_HOST, config.SMTP_PORT, context=ssl.create_default_context(),
                               timeout=20) as server:
             server.login(config.SMTP_USER, config.require_env("SMTP_PASSWORD"))
             server.send_message(message)
+        return True
     except (OSError, smtplib.SMTPException, RuntimeError) as error:
         # Không ghi nội dung thư (có mã) hay địa chỉ người nhận ra log
-        log.error("Gửi email thất bại: %s", type(error).__name__)
+        log.error("Gửi email thất bại (%s): %s", message["Subject"], type(error).__name__)
+        return False
 
 
 def send_in_background(message: EmailMessage) -> None:

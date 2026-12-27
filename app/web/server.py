@@ -39,6 +39,9 @@ MAX_QUESTION_CHARS = 2000
 MAX_FORM_BYTES = 10_000
 # Trang không cần đăng nhập. Thêm đường dẫn vào đây phải có lý do (docs/code-standards.md, Web và API).
 PUBLIC_PATHS = {"/dang-nhap", "/dang-ky", "/dang-ky/xac-nhan", "/quen-mat-khau", "/quen-mat-khau/xac-nhan"}
+# Trang chỉ cho tài khoản quản trị (docs/thanh-phan/ung-dung-web.md, Vai trò). Người khác nhận 404 như đường dẫn không có.
+ADMIN_PATHS = {"/duyet-tai-khoan"}
+NOT_FOUND = "Không có trang này."
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 SECURITY_HEADERS = {
     # Chỉ script / style / ảnh từ chính app; ảnh data: cho favicon. Không script nội tuyến.
@@ -58,9 +61,8 @@ SAMPLE_QUESTIONS = [
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Đăng ký / quên mật khẩu cần gửi mã, tài khoản mới cần người duyệt — thiếu cấu hình thì dừng ngay, kèm cách sửa,
-    # thay vì lỗi 500 lúc đăng ký hay tài khoản chờ mãi không ai duyệt
-    for name in ("AUTH_SECRET", "SMTP_USER", "SMTP_PASSWORD", "ACCOUNT_APPROVER_EMAIL"):
+    # Đăng ký / quên mật khẩu cần gửi mã — thiếu cấu hình thì dừng ngay, kèm cách sửa, thay vì lỗi 500 lúc đăng ký
+    for name in ("AUTH_SECRET", "SMTP_USER", "SMTP_PASSWORD"):
         config.require_env(name)
     async with AsyncPostgresSaver.from_conn_string(config.DATABASE_CONNECTION) as checkpointer:
         await checkpointer.setup()
@@ -127,6 +129,8 @@ async def require_login(request: Request, call_next):
             if path.startswith("/api/"):
                 return with_security_headers(JSONResponse({"loi": "Phiên đăng nhập đã hết. Tải lại trang."}, 401))
             return with_security_headers(RedirectResponse("/dang-nhap", 303))
+        if path in ADMIN_PATHS and not session.user.is_admin:
+            return with_security_headers(PlainTextResponse(NOT_FOUND, 404))
         if unsafe and not hmac.compare_digest(await submitted_csrf_token(request), session.csrf_token):
             return with_security_headers(PlainTextResponse("Yêu cầu bị chặn: thiếu mã CSRF. Tải lại trang.", 403))
         request.state.session = session
@@ -193,7 +197,7 @@ async def confirm_registration(request: Request):
     if error:
         return account_page(request, "dang_ky", buoc=2, loi=error, email=fields.get("email", "")[:254],
                             ten=fields.get("ten", "")[:80])
-    approve_accounts.announce_new_account(fields.get("email", ""), fields.get("ten", ""))
+    await approve_accounts.announce_new_account(fields.get("email", ""), fields.get("ten", ""))
     return RedirectResponse("/dang-nhap?xong=dang_ky", status_code=303)
 
 
@@ -233,10 +237,10 @@ def set_thread_cookie(response, thread_id: str) -> None:
 
 
 async def shell_context(request: Request, page: str) -> dict:
-    """Phần có mặt trên mọi trang: người đăng nhập, mã CSRF, danh sách cuộc hội thoại của người này; với người duyệt
+    """Phần có mặt trên mọi trang: người đăng nhập, mã CSRF, danh sách cuộc hội thoại của người này; với quản trị
     thêm số tài khoản đang chờ (None với người khác — thanh bên không hiện mục Duyệt tài khoản)."""
     user = current_user(request)
-    waiting = len(await approve_accounts.list_pending_accounts()) if approve_accounts.is_approver(user) else None
+    waiting = len(await approve_accounts.list_pending_accounts()) if user.is_admin else None
     return {"trang": page, "user": user, "csrf": request.state.session.csrf_token, "so_cho_duyet": waiting,
             "threads": await read_library.list_threads(user.id), "current_thread": thread_id_of(request)}
 
@@ -363,16 +367,11 @@ async def rate_answer(request: Request):
     return JSONResponse({"ok": saved}, 200 if saved else 404)
 
 
-# ---------------------------------------------------------------- Duyệt tài khoản
-
-# Người không phải người duyệt nhận 404 như đường dẫn không có — không lộ là trang tồn tại
-NOT_FOUND = "Không có trang này."
+# ---------------------------------------------------------------- Duyệt tài khoản (ADMIN_PATHS — middleware đã kiểm quyền)
 
 
 @app.get("/duyet-tai-khoan")
 async def approval_page(request: Request, xong: str = ""):
-    if not approve_accounts.is_approver(current_user(request)):
-        return PlainTextResponse(NOT_FOUND, 404)
     done = {"duyet": "Đã duyệt — người đăng ký nhận email báo.", "tu_choi": "Đã từ chối — tài khoản bị khoá."}
     return templates.TemplateResponse(request, "duyet_tai_khoan.html", {
         **await shell_context(request, "duyet_tai_khoan"), "accounts": await approve_accounts.list_pending_accounts(),
@@ -381,8 +380,6 @@ async def approval_page(request: Request, xong: str = ""):
 
 @app.post("/duyet-tai-khoan")
 async def decide_account(request: Request):
-    if not approve_accounts.is_approver(current_user(request)):
-        return PlainTextResponse(NOT_FOUND, 404)
     fields = await form_fields(request)
     decisions = {"duyet": approve_accounts.approve_account, "tu_choi": approve_accounts.reject_account}
     action, account = fields.get("viec", ""), fields.get("tai_khoan", "")

@@ -66,7 +66,7 @@ Chatbot tra cứu pháp luật thuế Việt Nam, tự host. Người dùng hỏ
 | Điều phối pipeline | Dagster | Mỗi công đoạn một asset, log riêng, bài kiểm chất lượng dữ liệu |
 | Đóng gói | Docker Compose: `db`, `llm`, `embed`, `web` (+ `pipeline` khi cần); mặc định CPU, `docker-compose.gpu.yml` cho GPU NVIDIA | Một lệnh dựng đủ trên máy chủ |
 | Truy cập | Tailscale `serve` (HTTPS trong mạng riêng) | Không mở gì ra internet |
-| Đăng nhập | Email + mật khẩu (Argon2id), mã OTP qua SMTP; tài khoản mới chờ một người duyệt | Theo các cheat sheet OWASP |
+| Đăng nhập | Email + mật khẩu (Argon2id), mã OTP qua SMTP; tài khoản mới chờ quản trị duyệt; hai vai trò: người dùng, quản trị | Theo các cheat sheet OWASP |
 | Cấu hình | python-dotenv, `.env` | Bí mật không nằm trong code |
 
 ## Chạy ở đâu
@@ -108,7 +108,7 @@ Code không bao giờ được phá các quy tắc này. Thấy cần phá → d
 11. **Một văn bản lỗi không làm hỏng cả công đoạn** — ghi lỗi kèm id, chạy tiếp; chỉ dừng khi nguồn có dấu hiệu sập, báo lỗi rõ.
 12. **Thông tin quyết định đúng sai lấy tất định khi làm được** (quy tắc, so khớp, tra bảng). Model chỉ dùng ở chỗ quy tắc không làm được, phải đo được trên bộ có nhãn, không dùng để lọc cứng căn cứ.
 13. **Không dùng đầu ra của Claude** (câu trả lời, nhãn, điểm chấm, câu hỏi sinh ra) **làm dữ liệu huấn luyện bất kỳ model nào** (Usage Policy của Anthropic: "model distillation"; Commercial Terms mục D.4). Dữ liệu huấn luyện chỉ từ người dùng thật, quy tắc, dữ liệu luật, model có giấy phép mở.
-14. **Mọi đường dẫn cần phiên đăng nhập, trừ danh sách công khai** — chặn ở một middleware; mọi câu SQL trên dữ liệu người dùng có điều kiện chủ sở hữu; mật khẩu, mã OTP, mã phiên không lưu dạng gốc, không ghi log.
+14. **Mọi đường dẫn cần phiên đăng nhập, trừ danh sách công khai; đường dẫn quản trị chỉ cho tài khoản quản trị** — cả hai chặn ở một middleware; mọi câu SQL trên dữ liệu người dùng có điều kiện chủ sở hữu; mật khẩu, mã OTP, mã phiên không lưu dạng gốc, không ghi log.
 15. **Câu trả lời của model không tự thành dữ liệu huấn luyện:** chỉ tài khoản `allow_training`; chỉ câu được chấm `dung` làm đích huấn luyện; `sai` / `chua_du` chỉ làm dữ liệu đánh giá hoặc phải sửa tay trước; tập đánh giá chia theo cuộc hội thoại và cố định.
 
 ## Rủi ro đã biết

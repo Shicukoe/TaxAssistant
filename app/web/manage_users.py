@@ -1,8 +1,8 @@
 """Quản lý tài khoản bằng dòng lệnh trên máy chạy app (trong Docker: docker compose exec web …). Trang web chỉ có cho
-việc duyệt tài khoản mới (approve_accounts.py) — docs/thanh-phan/ung-dung-web.md, Bảo mật.
+việc duyệt tài khoản mới (approve_accounts.py); đổi quyền chỉ bằng lệnh này — docs/thanh-phan/ung-dung-web.md, Vai trò.
 
     python -m app.web.manage_users                                  danh sách tài khoản, số hội thoại chưa có chủ
-    python -m app.web.manage_users --quan-tri <email> bat|tat       quyền quản trị (thấy khung debug)
+    python -m app.web.manage_users --quan-tri <email> bat|tat       quyền quản trị (duyệt tài khoản, khung debug, email báo)
     python -m app.web.manage_users --huan-luyen <email> bat|tat     cho phép dùng câu hỏi để fine-tune / đánh giá
     python -m app.web.manage_users --khoa <email> bat|tat           khoá tài khoản (huỷ mọi phiên) / mở khoá
     python -m app.web.manage_users --duyet <email>                  duyệt tài khoản chờ duyệt (không gửi email) — khi

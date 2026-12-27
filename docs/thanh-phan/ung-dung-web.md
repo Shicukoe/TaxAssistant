@@ -16,7 +16,8 @@ FastAPI + uvicorn, HTML render bằng Jinja2 từ server, JS thuần chỉ ở c
 | `run_answer_jobs.py` | Hàng đợi câu hỏi: việc, worker chạy đồ thị trả lời, ghi lại các dòng NDJSON để trình duyệt theo dõi / nối lại, dừng việc |
 | `authenticate_users.py` | Mật khẩu (Argon2id), phiên, khoá sau nhiều lần sai |
 | `send_email_codes.py` | Mã OTP qua email (đăng ký, quên mật khẩu); hàm gửi email dùng chung (cả email báo lỗi pipeline) |
-| `approve_accounts.py` | Tài khoản mới chờ duyệt: danh sách chờ, duyệt / từ chối, email báo người duyệt và người được duyệt |
+| `approve_accounts.py` | Tài khoản mới chờ duyệt: danh sách chờ, duyệt / từ chối, email báo quản trị và người được duyệt |
+| `email_admins.py` | Email cho mọi tài khoản quản trị — dùng chung cho đăng ký mới, pipeline lỗi, tự cập nhật lỗi (có lệnh dòng lệnh cho script) |
 | `manage_conversations.py` | Nhận chủ cuộc hội thoại, ẩn, lưu đánh giá |
 | `read_library.py` | Dữ liệu trang Tra cứu và trang văn bản (địa chỉ Điều / khoản / điểm), các lượt đã lưu, danh sách hội thoại; tìm lại văn bản theo số hiệu |
 | `read_performance.py` | Dữ liệu trang Hiệu năng: số câu, thời gian, tốc độ model, bộ nhớ GPU, lần cập nhật dữ liệu gần nhất |
@@ -29,7 +30,7 @@ FastAPI + uvicorn, HTML render bằng Jinja2 từ server, JS thuần chỉ ở c
 |---|---|
 | `GET /dang-nhap`, `POST /dang-nhap`, `POST /dang-xuat` | Đăng nhập, đăng xuất |
 | `GET/POST /dang-ky`, `POST /dang-ky/xac-nhan` | Đăng ký: nhập email → mã OTP + mật khẩu → tài khoản chờ duyệt |
-| `GET/POST /duyet-tai-khoan` | Danh sách tài khoản chờ duyệt, nút Duyệt / Từ chối. Chỉ người duyệt (`ACCOUNT_APPROVER_EMAIL`); người khác nhận 404 |
+| `GET/POST /duyet-tai-khoan` | Danh sách tài khoản chờ duyệt, nút Duyệt / Từ chối. Chỉ quản trị |
 | `GET/POST /quen-mat-khau`, `POST /quen-mat-khau/xac-nhan` | Đặt lại mật khẩu bằng mã OTP |
 | `GET /hoi` | Trang Hỏi đáp: các lượt của cuộc hội thoại đang mở (`?hoi_thoai=` chọn cuộc khác) |
 | `POST /hoi/moi`, `POST /hoi/an` | Cuộc hội thoại mới; ẩn một cuộc |
@@ -43,7 +44,16 @@ FastAPI + uvicorn, HTML render bằng Jinja2 từ server, JS thuần chỉ ở c
 | `GET /ban-goc/{mã}` | Tải file gốc |
 | `GET /hieu-nang` | Trang Hiệu năng |
 
-Công khai (không cần phiên) chỉ các đường dẫn tài khoản trong `PUBLIC_PATHS` và `/static/`.
+Công khai (không cần phiên) chỉ các đường dẫn tài khoản trong `PUBLIC_PATHS` và `/static/`. Chỉ cho quản trị: các đường dẫn trong `ADMIN_PATHS` — người khác nhận 404 như đường dẫn không có (không lộ là trang tồn tại).
+
+## Vai trò
+
+| Vai trò | Được làm |
+|---|---|
+| Người dùng (đã duyệt) | Hỏi đáp, Tra cứu, Hiệu năng, chấm câu trả lời; chỉ thấy hội thoại của mình |
+| Quản trị (`users.is_admin`) | Thêm: duyệt / từ chối tài khoản mới, khung debug trong câu trả lời, nhận email (người đăng ký mới, pipeline lỗi, tự cập nhật lỗi) |
+
+Quyền chỉ đổi bằng `manage_users.py` trên máy chủ, không có trang web đổi quyền. Tài khoản chờ duyệt hoặc bị khoá không có phiên, không có quyền gì.
 
 ## `POST /api/hoi`
 
@@ -67,7 +77,7 @@ Gửi `{"cau_hoi": "…"}` kèm header `X-CSRF-Token`. Trả về `application/x
 - **Phiên:** mã 256 bit, database chỉ giữ SHA-256; mới mỗi lần đăng nhập; hết hạn sau 7 ngày không dùng, tối đa 30 ngày; đăng xuất / đặt lại mật khẩu xoá phiên trên server. Cookie `__Host-phien; Secure; HttpOnly; SameSite=Lax; Path=/`.
 - **CSRF:** `Sec-Fetch-Site` phải là `same-origin` / `none`, không có thì `Origin` phải bằng `WEB_PUBLIC_ORIGIN`; thêm mã CSRF theo phiên ở mọi form và `fetch`.
 - **OTP:** 6 số, 10 phút, dùng một lần, sai 5 lần huỷ; mỗi email cách nhau ≥ 60 giây, ≤ 5 mã/giờ; cả app ≤ 30 email/giờ; mọi trường hợp trả cùng một câu (không lộ email có tài khoản hay không).
-- **Tài khoản mới chờ duyệt:** đăng ký xong thì tài khoản chưa dùng được (`users.approved_at` trống) và người duyệt nhận email kèm link trang duyệt. Người duyệt là đúng một tài khoản, ghi bằng `ACCOUNT_APPROVER_EMAIL` trong `.env` (email cá nhân không vào git). Duyệt → người đăng ký nhận email báo đã dùng được. Từ chối → tài khoản bị khoá (`disabled_at`), không gửi email; email đó không đăng ký lại được. Đăng nhập đúng mật khẩu khi còn chờ → báo đang chờ duyệt, không tạo phiên; phiên chỉ hợp lệ khi tài khoản đã duyệt. Lý do: app mở ra internet thì ai cũng đăng ký được, mỗi câu hỏi tốn hàng đợi và lượt model.
+- **Tài khoản mới chờ duyệt:** đăng ký xong thì tài khoản chưa dùng được (`users.approved_at` trống) và mọi quản trị nhận email kèm link trang duyệt (không có quản trị nào → chỉ ghi log cảnh báo). Duyệt → người đăng ký nhận email báo đã dùng được. Từ chối → tài khoản bị khoá (`disabled_at`), không gửi email; email đó không đăng ký lại được. Đăng nhập đúng mật khẩu khi còn chờ → báo đang chờ duyệt, không tạo phiên; phiên chỉ hợp lệ khi tài khoản đã duyệt. Lý do: app mở ra internet thì ai cũng đăng ký được, mỗi câu hỏi tốn hàng đợi và lượt model.
 - **Header:** CSP `default-src 'self'` (không script / style nội tuyến; dữ liệu cho JS đi qua `<script type="application/json">`), `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy: same-origin`.
 - **Dữ liệu theo người:** mọi câu SQL đọc / ghi hội thoại, câu trả lời, đánh giá có điều kiện chủ sở hữu trong `where`. Nút xoá chỉ ẩn; xoá hẳn bằng `manage_users.py`.
 - Chữ luật, câu hỏi và câu trả lời chèn vào trang bằng `textContent` / Jinja2 tự thoát — không bao giờ `innerHTML` hay `|safe`.
@@ -76,14 +86,14 @@ Gửi `{"cau_hoi": "…"}` kèm header `X-CSRF-Token`. Trả về `application/x
 
 ```
 python -m app.web.manage_users                                  danh sách tài khoản
-python -m app.web.manage_users --quan-tri <email> bat|tat       quyền quản trị (khung debug, email báo lỗi pipeline)
+python -m app.web.manage_users --quan-tri <email> bat|tat       quyền quản trị (duyệt tài khoản, khung debug, email báo)
 python -m app.web.manage_users --huan-luyen <email> bat|tat     cho phép dùng câu hỏi để fine-tune / đánh giá
 python -m app.web.manage_users --khoa <email> bat|tat           khoá tài khoản (huỷ mọi phiên) / mở khoá
 python -m app.web.manage_users --duyet <email>                  duyệt tài khoản chờ duyệt (không gửi email)
 python -m app.web.manage_users --xoa-hoi-thoai <thread_id>      xoá hẳn một cuộc hội thoại
 ```
 
-`--duyet` dùng khi trang duyệt không vào được, ví dụ máy chủ dựng mới và chính tài khoản người duyệt còn đang chờ.
+`--duyet` dùng khi trang duyệt không vào được, ví dụ máy chủ dựng mới và chính tài khoản quản trị còn đang chờ.
 
 ## Chạy trên Windows
 

@@ -62,8 +62,6 @@ WEB_PUBLIC_ORIGIN = os.getenv("WEB_PUBLIC_ORIGIN", "")
 SMTP_HOST = os.getenv("SMTP_HOST", "smtp.gmail.com")
 SMTP_PORT = int(os.getenv("SMTP_PORT", "465"))  # 465: TLS ngay từ đầu (smtplib.SMTP_SSL)
 SMTP_USER = os.getenv("SMTP_USER", "")
-# Tài khoản duy nhất được duyệt tài khoản mới (app/web/approve_accounts.py) — email cá nhân nên để ở .env, không vào git
-ACCOUNT_APPROVER_EMAIL = os.getenv("ACCOUNT_APPROVER_EMAIL", "").strip().lower()
 
 # --- Embedding (tìm theo nghĩa) — BGE-M3 qua llama-server thứ hai: bash scripts/run_embedding_server.sh ---
 EMBEDDING_BASE_URL = os.getenv("EMBEDDING_BASE_URL", "http://127.0.0.1:9932/v1")
