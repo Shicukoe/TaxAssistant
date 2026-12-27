@@ -19,6 +19,7 @@ from langgraph.types import RetryPolicy
 from app import config
 from app.answer.add_referenced_articles import add_referenced_articles
 from app.answer.answer_simple_questions import look_up_definition, reply_small_talk
+from app.answer.call_model import ModelUnavailableError
 from app.answer.check_answer import check_citations
 from app.answer.compute_facts import add_deadline_rule
 from app.answer.frame_question import CONCEPT, NOT_TAX_KINDS, split_question, understand_question
@@ -62,8 +63,18 @@ class AnswerState(TypedDict, total=False):
 
 
 def is_connection_error(error: Exception) -> bool:
-    """Chỉ thử lại lỗi kết nối — không thử lại khi model trả lời kém (docs/code-standards.md)."""
+    """Chỉ thử lại lỗi kết nối — không thử lại khi model trả lời kém (docs/code-standards.md). Lời gọi model: chỉ khi
+    model trên máy không kết nối được (call_model đã thử Cloudflare và xếp lý do từng nơi)."""
+    if isinstance(error, ModelUnavailableError):
+        return any(name == "local" and failure.reason == "mang" for name, failure in error.failures)
     return isinstance(error, (httpx.ConnectError, httpx.RemoteProtocolError, psycopg.OperationalError))
+
+
+def answer_model(state: dict) -> str:
+    """Model đã viết câu trả lời (Cloudflare hay model dự phòng trên máy) — không phải model cấu hình. Câu không gọi
+    model viết (chào hỏi, khái niệm, không tìm thấy Điều) → model cấu hình."""
+    written = next(iter(state.get("write_usage") or []), {})
+    return written.get("model") or (config.CLOUDFLARE_MODEL if config.LLM_PROVIDER == "cloudflare" else config.LLM_MODEL)
 
 
 async def save_answer(state: AnswerState) -> dict:
@@ -83,7 +94,7 @@ async def save_answer(state: AnswerState) -> dict:
             cursor = await conn.execute(
                 "insert into answers (question_id, text, ket_luan, model, has_cause, citations, duration_ms) "
                 "values (%s, %s, %s, %s, %s, %s, %s) returning id",
-                (question_id, state["answer_text"], (state.get("draft") or {}).get("ket_luan"), config.LLM_MODEL,
+                (question_id, state["answer_text"], (state.get("draft") or {}).get("ket_luan"), answer_model(state),
                  state["has_cause"], json.dumps(state["citations"], ensure_ascii=False),
                  round((time.time() - state["started_at"]) * 1000) if state.get("started_at") else None),
             )

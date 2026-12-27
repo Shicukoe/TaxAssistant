@@ -4,13 +4,15 @@ Tổng quan cả hệ thống. Chi tiết từng phần ở `thanh-phan/`. Muố
 
 ## Hệ thống làm gì
 
-Chatbot tra cứu pháp luật thuế Việt Nam, tự host. Người dùng hỏi bằng tiếng Việt; hệ thống tìm Điều luật có hiệu lực tại mốc thời gian của câu hỏi, model nhỏ chạy trên máy viết câu trả lời, code kiểm từng trích dẫn và con số trước khi hiện. Phạm vi, người dùng, tiêu chí thành công: `project-overview.md`.
+Chatbot tra cứu pháp luật thuế Việt Nam chạy trên một máy chủ của gia đình. Người dùng hỏi bằng tiếng Việt; hệ thống tìm Điều luật có hiệu lực tại mốc thời gian của câu hỏi, model trên Cloudflare Workers AI viết câu trả lời (dự phòng: model nhỏ trên máy chủ), code kiểm từng trích dẫn và con số trước khi hiện. Phạm vi, người dùng, tiêu chí thành công: `project-overview.md`.
 
 ## Thành phần
 
 ```
-                    ┌────────────────────────── máy chủ (Docker Compose) ──────────────────────────┐
- trình duyệt ──HTTPS──► tailscale serve ──► web (FastAPI) ──► luồng trả lời (LangGraph) ──► llm (llama-server)
+                                                                                      Cloudflare Workers AI
+                                                                                          ▲ (model viết)
+                    ┌────────────────────────── máy chủ (Docker Compose) ─────────────────┼─────────┐
+ trình duyệt ──HTTPS──► tailscale serve ──► web (FastAPI) ──► luồng trả lời (LangGraph) ──┴► llm (dự phòng)
  (mạng riêng)       │                        │      ▲                │        │                      │
                     │                        │      │                │        └──► embed (BGE-M3)    │
                     │                        ▼      │                ▼                               │
@@ -38,7 +40,7 @@ Chatbot tra cứu pháp luật thuế Việt Nam, tự host. Người dùng hỏ
 2. **Hiểu câu hỏi:** mốc thời gian, loại thuế, loại câu hỏi, ý định — quy tắc trước, model khi quy tắc không ra.
 3. **Tìm:** từ khoá + theo nghĩa (vector từ `embed`), gộp RRF, lọc theo hiệu lực tại mốc → tối đa 5 Điều; kéo thêm Điều được dẫn chiếu.
 4. **Dữ kiện code tính:** con số trong câu hỏi thuộc khoảng nào của luật; thời hạn rơi vào ngày nghỉ.
-5. **Viết:** mỗi Điều chia thành khối có mã; model (`llm`) ghi mã khối làm căn cứ rồi viết câu trả lời có dấu `[n]`. Chữ chạy ra trình duyệt từng phần, mang nhãn "chưa kiểm căn cứ".
+5. **Viết:** mỗi Điều chia thành khối có mã; model (Cloudflare Workers AI; lỗi thì `llm` trên máy) ghi mã khối làm căn cứ rồi viết câu trả lời có dấu `[n]`. Chữ chạy ra trình duyệt từng phần, mang nhãn "chưa kiểm căn cứ".
 6. **Kiểm:** code chèn nguyên văn theo mã và kiểm khớp từng chữ, kiểm con số theo giá trị, câu đầu theo ý định; không có căn cứ thì nói thật thay cho câu model đoán. Mỗi phép kiểm ghi một dòng theo tầng.
 7. **Lưu** bản đã kiểm (`answers`) cùng request và chữ của mọi lời gọi model; trả bản đã kiểm về trình duyệt.
 
@@ -59,8 +61,8 @@ Chatbot tra cứu pháp luật thuế Việt Nam, tự host. Người dùng hỏ
 | Database | PostgreSQL 18 + `pgvector`, `unaccent`; psycopg 3, SQL viết tay | Chữ, vị trí trích dẫn, quan hệ văn bản, vector, lịch sử hỏi đáp ở một chỗ |
 | Tìm kiếm | Từ khoá (full-text, bỏ dấu) + theo nghĩa (vector), gộp bằng reciprocal rank fusion (k = 60) | Mỗi cách bắt được câu cách kia bỏ sót |
 | Embedding | BGE-M3 (MIT, 1.024 chiều, 8.192 token), GGUF f16 tự chuyển từ trọng số gốc, `llama-server` riêng | Mỗi đoạn gắn ngữ cảnh (loại, số hiệu, tên văn bản, tên Điều) trước khi tính |
-| Model viết | Qwen3.5-2B (Apache-2.0), GGUF `Q4_K_M` trên `llama-server` | Viết câu trả lời; tách câu nhiều ý; phân loại câu hỏi khi từ khoá không ra |
-| Chạy model | llama.cpp `llama-server` | API kiểu OpenAI, ép đầu ra theo JSON schema (grammar), tham số là cờ lệnh rõ ràng. Trên CPU nhanh hơn OpenVINO GenAI; ONNX Runtime GenAI chưa chạy được Qwen3.5 (`danh-gia.md`, Số đo) |
+| Model viết | Cloudflare Workers AI, model chọn bằng bài đo (`CLOUDFLARE_MODEL`, `danh-gia.md` mục 5); dự phòng Qwen3.5-2B (Apache-2.0), GGUF `Q4_K_M` trên `llama-server` | Viết câu trả lời; tách câu nhiều ý; phân loại câu hỏi khi từ khoá không ra |
+| Chạy model | Workers AI (API kiểu OpenAI; JSON schema chỉ "cố gắng" nên code kiểm lại); llama.cpp `llama-server` cho model dự phòng | `llama-server`: API kiểu OpenAI, ép đầu ra theo JSON schema (grammar), tham số là cờ lệnh rõ ràng. Trên CPU nhanh hơn OpenVINO GenAI; ONNX Runtime GenAI chưa chạy được Qwen3.5 (`danh-gia.md`, Số đo) |
 | Đọc file đính kèm | Apache Tika 4.1.0 trên Java 21 | `.doc`, RTF, PDF → XHTML → dòng chữ |
 | Điều phối trả lời | LangGraph `StateGraph` + checkpointer Postgres | Đồ thị cố định, hội thoại nhiều lượt, stream tiến độ và chữ |
 | Điều phối pipeline | Dagster | Mỗi công đoạn một asset, log riêng, bài kiểm chất lượng dữ liệu |
@@ -73,7 +75,8 @@ Chatbot tra cứu pháp luật thuế Việt Nam, tự host. Người dùng hỏ
 
 - **Máy chủ (24/7):** một máy chỉ có CPU (4 nhân, 8 GB RAM) chạy Windows; Ubuntu trong WSL2; Docker Engine chạy `docker-compose.yml` ở chế độ CPU. Quản trị từ xa bằng SSH qua mạng riêng Tailscale.
 - **Máy viết code** có GPU 6 GB: chạy thẳng bằng `scripts/run_*.sh` khi cần.
-- **Bắt buộc tự host** — không dùng API model bên ngoài; câu hỏi không ra khỏi máy.
+- **Chỉ model viết ở ngoài:** ba lời gọi model (định tuyến, tách câu, viết) tới Cloudflare Workers AI, gửi câu hỏi (kèm câu trước khi hỏi nối tiếp) và đoạn luật làm ngữ cảnh — không gửi email, tên, lịch sử khác. Gọi thẳng Workers AI, không qua AI Gateway: Workers AI không giữ đầu vào / đầu ra, không dùng để huấn luyện (trang Data usage của Cloudflare). Database, BGE-M3, tìm kiếm, chèn nguyên văn, mọi guardrail, prompt ở lại máy chủ.
+- **Cloudflare lỗi thì vẫn trả lời:** mạng, hết lượt miễn phí, token sai, JSON sai → model dự phòng trên máy chủ viết (chậm hơn), giao diện ghi rõ; cả hai lỗi → báo người hỏi tầng nào lỗi (`thanh-phan/luong-tra-loi.md`, Gọi model).
 
 ## Thư mục
 
@@ -120,3 +123,4 @@ Code không bao giờ được phá các quy tắc này. Thấy cần phá → d
 5. **Bộ tách có giới hạn:** ngoặc kép không đóng trong văn bản sửa đổi làm các Điều sau nhập vào Điều đang mở; một số Điều rất dài (`nguon-du-lieu.md`).
 6. **Máy chủ chạy CPU, 8 GB RAM (một thanh, kênh đơn):** đọc ngữ cảnh chiếm phần lớn thời gian một câu, sinh chữ chạm trần băng thông RAM → ngữ cảnh giữ gọn, kết luận chạy ra trước giải thích. Model trên CPU không cho cùng chữ giữa hai lần chạy (`danh-gia.md`, Bài đo cả luồng).
 7. **Model nhỏ đôi khi chọn sai trường hợp** (hỏi khai theo quý, trả lời mốc khai theo tháng) dù căn cứ đúng có trong ngữ cảnh — trích dẫn vẫn là nguyên văn và kiểm được, nhưng người đọc phải xem thẻ căn cứ.
+8. **Cloudflare đổi giá, gỡ model, hết lượt miễn phí** (10.000 neuron/ngày, đặt lại 7:00 sáng giờ Việt Nam) → model dự phòng trên máy chủ luôn chạy; đổi model = đổi `CLOUDFLARE_MODEL` và đo lại.

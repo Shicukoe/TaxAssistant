@@ -18,6 +18,7 @@ from collections import deque
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
+from app.answer.call_model import ModelUnavailableError
 from app.answer.load_articles import provision_label
 from app.answer.present_answer import answer_view
 
@@ -215,6 +216,10 @@ class AnswerJobs:
         except asyncio.CancelledError:
             await self.finish(job, {"da_dung": True})
             raise
+        except ModelUnavailableError as e:  # mọi nơi gọi model đều lỗi — đã ghi log từng lần gọi (call_model)
+            log.error("Không trả lời được: %s", e)
+            await self.finish(job, {"loi": e.user_message})
+            return
         except Exception as e:  # lỗi một câu hỏi không làm sập app
             log.exception("Lỗi khi trả lời")
             await self.finish(job, {"loi": f"Lỗi khi trả lời: {type(e).__name__}. Thử hỏi lại."})

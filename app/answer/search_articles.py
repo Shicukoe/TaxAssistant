@@ -9,7 +9,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from app import config
-from app.answer.call_local_model import embed_texts
+from app.answer.call_model import embed_texts
 from app.answer.load_articles import FILTER_SQL, FROM_SQL, SELECT_COLUMNS
 from app.answer.read_legal_expressions import TIME_EXPRESSION, remove_diacritics
 

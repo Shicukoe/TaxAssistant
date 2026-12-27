@@ -102,12 +102,15 @@ def citation_view(citation: dict) -> dict:
 
 
 def result_view(*, small_talk: bool, answer_id, rating: dict | None, as_of, context: str | None, has_cause: bool,
-                conclusion: str, unverified_numbers: list[str], citations: list[dict]) -> dict:
-    """Dạng chung của một câu trả lời gửi trình duyệt."""
+                conclusion: str, unverified_numbers: list[str], citations: list[dict],
+                fallback_note: str | None = None) -> dict:
+    """Dạng chung của một câu trả lời gửi trình duyệt. fallback_note: câu trả lời do model dự phòng viết — lý do."""
     views = [citation_view(c) for c in citations]
     return {
         "chao_hoi": small_talk, "answer_id": answer_id, "danh_gia": rating, "moc": vn_date(as_of),
         "ngu_canh": context, "co_can_cu": has_cause, "ket_luan": conclusion,
+        "model_du_phong": f"Viết bằng model dự phòng trên máy chủ ({fallback_note}) — chậm và kém hơn"
+                          if fallback_note else None,
         "con_so_chua_can_cu": unverified_numbers,
         "can_cu": [c for c in views if c["trang_thai"] in SHOWN_STATES],
         "so_trich_dan_bi_bo": sum(is_dropped(c) for c in views),
@@ -123,7 +126,8 @@ def answer_view(state: dict) -> dict:
         small_talk=state.get("question_kind") in NOT_TAX_KINDS, answer_id=state.get("answer_id"), rating=None,
         as_of=state.get("as_of_date"), context=context, has_cause=state.get("has_cause", False),
         conclusion=(state.get("draft") or {}).get("ket_luan", ""),
-        unverified_numbers=state.get("unverified_numbers", []), citations=state.get("citations", []))
+        unverified_numbers=state.get("unverified_numbers", []), citations=state.get("citations", []),
+        fallback_note=next(iter(state.get("write_usage") or []), {}).get("fallback_reason"))
 
 
 def turn_view(row: dict) -> dict:

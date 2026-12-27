@@ -14,10 +14,7 @@ Chạy bài tự kiểm: python -m app.answer.frame_question --check
 import re
 from datetime import date
 
-import httpx
-
-from app import config
-from app.answer.call_local_model import ModelOutputCutError, ask_local_model_for_json
+from app.answer.call_model import ModelUnavailableError, ask_model_for_json
 from app.answer.read_legal_expressions import find_as_of_date, remove_diacritics
 
 # Loại tin nhắn. Hai loại nhận bằng quy tắc, rẽ nhánh riêng trong answer_graph: chào hỏi, khái niệm. Ba loại không phải
@@ -128,15 +125,15 @@ async def understand_question(state: dict) -> dict:
     previous_question = state.get("search_text") or ""
     if kind is None:
         try:
-            labels, call_usage = await ask_local_model_for_json(
+            labels, call_usage = await ask_model_for_json(
                 [{"role": "system", "content": ROUTE_PROMPT},
                  {"role": "user", "content": route_message(previous_question, question)}],
-                ROUTE_SCHEMA, temperature=config.LLM_CLASSIFY_TEMPERATURE, max_tokens=200,
+                ROUTE_SCHEMA, purpose="classify", max_tokens=200, step="understand_question",
             )
             usage.append({**call_usage, "step": "understand_question"})
             kind, search_text = read_route(labels, question, previous_question)
             label_source = "model"
-        except (httpx.HTTPError, ValueError, ModelOutputCutError):
+        except ModelUnavailableError:
             # định tuyến lỗi không được chặn câu hỏi thật (docs/danh-gia.md, guardrail h)
             kind, label_source = TAX_QUESTION, "loi_dinh_tuyen"
     is_follow_up = kind == TAX_QUESTION and bool(previous_question) and search_text != question
@@ -195,9 +192,9 @@ async def split_question(state: dict) -> dict:
     question, search_text = state["question"], state["search_text"]
     if not needs_split(question):
         return {"search_parts": [search_text], "split_usage": []}
-    result, usage = await ask_local_model_for_json(
+    result, usage = await ask_model_for_json(
         [{"role": "system", "content": SPLIT_PROMPT}, {"role": "user", "content": question}],
-        SPLIT_SCHEMA, temperature=config.LLM_CLASSIFY_TEMPERATURE, max_tokens=400,
+        SPLIT_SCHEMA, purpose="classify", max_tokens=400, step="split_question",
     )
     return {"search_parts": clean_parts(result["cac_y"], search_text),
             "split_usage": [{**usage, "step": "split_question"}]}

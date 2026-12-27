@@ -52,7 +52,7 @@ Công đoạn rủi ro nhất: các công cụ tra cứu luật thương mại d
 | | Kiểm | Không đạt thì |
 |---|---|---|
 | a | Đoạn trích là **chữ gốc của khối theo mã** model ghi, code cắt từ đoạn đã lưu — vẫn kiểm lại khớp từng chữ với đoạn đã lưu trước khi hiện | Bỏ đoạn trích |
-| b | Mã khối phải thuộc danh sách mã đã đưa cho câu hỏi này — grammar JSON schema ép từ đầu (`enum`); code kiểm lại | Bỏ trích dẫn |
+| b | Mã khối phải thuộc danh sách mã đã đưa cho câu hỏi này — model trên máy: grammar JSON schema ép từ đầu (`enum`); Cloudflare: kiểm ở f2; code kiểm lại | Bỏ trích dẫn |
 | b2 | Dấu `[n]` trong câu trả lời phải trỏ tới căn cứ có thật (1 ≤ n ≤ số căn cứ) | Bỏ dấu sai |
 | b3 | Câu đầu (`tra_loi`) trả lời thẳng theo ý định (`xac_nhan`: Đúng / Chưa đúng / Chưa đủ căn cứ; `muc_phat`, `dinh_muc`: có con số; `thoi_han`: có ngày hoặc thời hạn) | Chế độ đo: ghi `cau_dau_thang`, chưa chặn |
 | b4 | Có dữ kiện khoảng (`<du_kien>`) mà câu trả lời không dẫn khối khớp khoảng | Chế độ đo |
@@ -65,13 +65,16 @@ Công đoạn rủi ro nhất: các công cụ tra cứu luật thương mại d
 | b7 | `tra_loi` chép nguyên câu ví dụ của prompt mà con số không có trong căn cứ (ngữ cảnh không có câu trả lời thì model nhỏ chép ví dụ) | Coi như không có căn cứ (d) |
 | h | Tin nhắn không phải câu hỏi thuế (định tuyến: `chao`, `ung_dung`, `khac`) | Câu trả lời mẫu theo loại, không tìm, không gọi model viết. Định tuyến lỗi → coi là câu hỏi thuế |
 | e | Nhãn hết hiệu lực, bị thay / chấm dứt, công văn, OCR, cách ly lấy theo dữ liệu, không theo lời model | — |
-| f | `llama-server` quá giờ (`LLM_TIMEOUT_SECONDS`) hoặc lỗi | Báo lỗi rõ, không trả câu dở |
+| f | Model quá giờ hoặc lỗi — Cloudflare (mạng, hết lượt miễn phí, token, quá tốc độ, máy chủ) hoặc `llama-server` (`LLM_TIMEOUT_SECONDS`) | Cloudflare lỗi → model dự phòng trên máy, câu trả lời ghi rõ; cả hai lỗi → báo người hỏi tầng nào lỗi, không trả câu dở (`thanh-phan/luong-tra-loi.md`, Gọi model) |
+| f2 | Đầu ra của Cloudflare sai JSON schema (kiểu, `required`, `enum` mã khối, số phần tử) hoặc bị cắt vì `max_tokens` — Workers AI chỉ "cố gắng" theo schema | Thử lại 1 lần trên Cloudflare, rồi model dự phòng |
 
 **Ba tầng, cô lập lỗi:** mỗi phép kiểm ghi một dòng cùng dạng vào `guardrail_checks` — tầng, tên, đạt hay không, hành động đã làm, chi tiết. Tầng 1 *hành vi theo ý định* (có căn cứ, b3, b4); tầng 3 *trường hợp biên* (a, b, b2, b5, c). Bộ đo đếm số câu không đạt theo từng phép kiểm (`guardrail_khong_dat`, dạng `tầng:tên`) → biết lỗi nằm ở tầng nào, sửa đúng bước đó. Quy tắc sửa: lỗi lặp lại ở nhiều câu thì sửa bằng một quy tắc đúng với mọi văn bản (cấu trúc luật, giá trị, đơn vị), không viết quy tắc chỉ khớp một câu hỏi.
 
 ### Bài đo cả luồng
 
 `python -m app.answer.measure_answers [--out file.json]` — chạy đủ luồng trả lời (model, guardrail thật, không ghi database) trên bộ câu của mục 3. Chỉ số: câu có ít nhất một trích dẫn đạt, câu dẫn đúng văn bản cần có, trích dẫn bị bỏ, link căn cứ trỏ sai văn bản (phải bằng 0), câu đầu trả lời thẳng, câu đầu còn chép dòng nguồn / chỗ dẫn (sau mọi guardrail), số từ, token vào / ra của lần gọi viết, giây tới khi kết luận bắt đầu hiện, thời gian trung bình / chậm nhất, câu lỗi. Đo tốc độ thì tắt bộ nhớ đệm prompt của `llama-server` (`--cache-ram 0`): chạy lại cùng ngữ cảnh thì server lấy prompt từ bộ nhớ, số giây không thật. Đổi prompt, model, cách đưa ngữ cảnh → chạy lại, so với số đo hiện tại (quy tắc bất biến số 10). File `--out` để ngoài repo.
+
+**Chọn model Cloudflare:** đo trên máy chủ (database đầy đủ) với `LLM_FALLBACK_LOCAL=0` để lỗi không bị model dự phòng che: `measure_routes`, `measure_answers` trên 22 câu, cùng bộ câu mẹ đã chấm Sai / Chưa đủ (file riêng, không lên git — câu thật của người dùng). Thử lần lượt từ model rẻ nhất (nhiều lượt miễn phí nhất); model đầu tiên đạt thì dừng. Đạt khi không xấu hơn mốc Qwen3.5-2B quá nhiễu (1 câu): trích dẫn đạt ≥ 20/22, dẫn đúng văn bản ≥ 20/22, link sai 0, câu lỗi 0, định tuyến ≥ 15/16, f2 không đạt ≤ 1/22; câu của mẹ do người đọc chấm. Cột `model` của mỗi câu cho biết câu nào đã chuyển sang model dự phòng.
 
 **Model trên CPU không cho cùng chữ giữa hai lần chạy**, dù seed cố định và prompt giống hệt: cùng code, hai lần đo → 2/22 kết luận giống từng chữ; câu có trích dẫn đạt 12 rồi 13. Vì vậy so **chỉ số**, không so từng chữ; chênh 1 câu trên bộ 22 câu là nhiễu. Thay đổi chỉ chuyển code thì kiểm bằng số token đưa vào model (phải giống hệt từng câu) cộng chỉ số nằm trong khoảng nhiễu.
 
@@ -88,7 +91,7 @@ So từng bước với nhãn theo thứ tự, ghi vào **loại đầu tiên** 
 
 ### Thông số lấy mẫu
 
-Theo model (`config.SAMPLING_BY_MODEL`, chọn theo `LLM_MODEL`): Qwen3.5 temperature 0,4, top_p 0,8, top_k 20. Seed cố định, không phạt lặp, giới hạn `max_tokens`. Căn cứ cho Qwen: hỏi đáp trên tài liệu với 35 model mở, T=0 chỉ chính xác hơn ~2 điểm % nhưng lặp vô tận nhiều hơn hẳn; "a moderate temperature (T=0.4 or T=0.7) often provides the best balance" [Roig]. `top_p`/`top_k` theo model card Qwen3.5 (không suy luận). Không dùng `presence_penalty`: phạt lặp có thể đổi chữ trong đoạn trích. Phân loại dùng T=0. Còn phải đo T = 0 / 0,4 / 0,7 trên tập kiểm định.
+Theo model (`config.SAMPLING_BY_MODEL`, chọn theo model sẽ gọi): Qwen3.5 temperature 0,4, top_p 0,8, top_k 20. Model trên Cloudflare theo model card, tắt suy luận khi tắt được (`config.CLOUDFLARE_EXTRA_BODY_BY_MODEL`): Gemma 4 26B 1,0 / 0,95 (`enable_thinking: false`); gpt-oss-120b 1,0 / 1,0, suy luận không tắt được → `reasoning_effort: low` và thêm 1.024 token vào `max_tokens` cho phần suy luận; Qwen3.8 27B 0,7 / 0,8 (`enable_thinking: false`). Workers AI không nhận `top_k` cho Gemma 4 / Qwen3.8. Seed cố định, không phạt lặp, giới hạn `max_tokens`. Căn cứ cho Qwen: hỏi đáp trên tài liệu với 35 model mở, T=0 chỉ chính xác hơn ~2 điểm % nhưng lặp vô tận nhiều hơn hẳn; "a moderate temperature (T=0.4 or T=0.7) often provides the best balance" [Roig]. `top_p`/`top_k` theo model card Qwen3.5 (không suy luận). Không dùng `presence_penalty`: phạt lặp có thể đổi chữ trong đoạn trích. Phân loại dùng T=0. Còn phải đo T = 0 / 0,4 / 0,7 trên tập kiểm định.
 
 ### Bài đo ngoại tuyến
 

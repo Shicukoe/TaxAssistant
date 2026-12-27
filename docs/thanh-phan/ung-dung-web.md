@@ -5,7 +5,7 @@ FastAPI + uvicorn, HTML render bằng Jinja2 từ server, JS thuần chỉ ở c
 ## Ranh giới
 
 - Route chỉ nhận yêu cầu, kiểm đầu vào, gọi xuống `app/answer/` hoặc các file đọc / ghi của `app/web/`, rồi render. Route không gọi model, không viết SQL.
-- **Hàng đợi câu hỏi** (`run_answer_jobs.py`): mỗi câu hỏi là một việc; một worker chạy lần lượt từng việc (`llama-server` chạy một slot, checkpointer dùng một kết nối). Việc chạy tách khỏi kết nối của trình duyệt: F5, chuyển trang, điện thoại khoá màn hình không huỷ việc; trình duyệt chỉ theo dõi. Mỗi người tối đa một việc đang chờ / đang chạy (như ChatGPT, Claude: đang trả lời thì nút Gửi thành nút Dừng). Hàng đợi nằm trong bộ nhớ của web: khởi động lại web thì mất việc đang chờ; việc xong giữ 10 phút để trình duyệt nối lại lấy kết quả.
+- **Hàng đợi câu hỏi** (`run_answer_jobs.py`): mỗi câu hỏi là một việc; một worker chạy lần lượt từng việc (model dự phòng trên máy chủ chỉ chạy một slot, checkpointer dùng một kết nối). Việc chạy tách khỏi kết nối của trình duyệt: F5, chuyển trang, điện thoại khoá màn hình không huỷ việc; trình duyệt chỉ theo dõi. Mỗi người tối đa một việc đang chờ / đang chạy (như ChatGPT, Claude: đang trả lời thì nút Gửi thành nút Dừng). Hàng đợi nằm trong bộ nhớ của web: khởi động lại web thì mất việc đang chờ; việc xong giữ 10 phút để trình duyệt nối lại lấy kết quả.
 - Server nghe `127.0.0.1`; máy khác vào qua `tailscale serve` (HTTPS). Không mở cổng ra internet.
 
 ## Các file
@@ -65,7 +65,7 @@ Gửi `{"cau_hoi": "…"}` kèm header `X-CSRF-Token`. Trả về `application/x
 | `{"cho": 2}` | Đang chờ — còn 2 câu của người khác trước |
 | `{"buoc": "<node>", "ten": "<tên bước>", "ms": 1234, "debug": {…}}` | Xong một bước; `debug` chỉ cho tài khoản quản trị |
 | `{"viet_them": "…"}` / `{"dang_viet": "…"}` | Câu trả lời đang viết — phần chữ mới thêm / cả bản (chưa kiểm căn cứ) |
-| `{"loi": "…"}` | Câu hỏi trống, model chưa chạy, đang có câu khác của người này, lỗi khi trả lời |
+| `{"loi": "…"}` | Câu hỏi trống, model chưa chạy hoặc không gọi được model nào (lý do ghi rõ), đang có câu khác của người này, lỗi khi trả lời |
 | `{"da_dung": true}` | Người hỏi bấm Dừng |
 | `{"ket_qua": {…}, "giay": 12.3}` | Bản đã kiểm — dạng của `present_answer.answer_view` |
 

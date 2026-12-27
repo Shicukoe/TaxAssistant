@@ -228,6 +228,7 @@ function renderAnswer(body, result) {
   const chips = el("div", null, "chips");
   chips.append(el("span", `Áp dụng tại mốc ${result.moc || ""}`, "chip"));
   if (result.ngu_canh) chips.append(el("span", `Mang từ câu trước: ${result.ngu_canh}`, "chip"));
+  if (result.model_du_phong) chips.append(el("span", result.model_du_phong, "chip"));
   body.append(chips);
   if (!result.co_can_cu) body.append(el("p", "Không có căn cứ trong dữ liệu đã tìm.", "callout callout-no-basis"));
   body.append(conclusionWithMarks(result.ket_luan || "", prefix, result.can_cu.length));

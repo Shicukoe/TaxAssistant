@@ -16,7 +16,10 @@ nhớ, bước cuối không lưu (answer_graph.skip_saving). Chỉ số:
 Chạy (cần llama-server model viết, server embedding, Postgres; mất 15–30 phút trên CPU):
     python -m app.answer.measure_answers                          in từng câu và bảng tổng
     python -m app.answer.measure_answers --out ket_qua.json       ghi thêm chi tiết từng câu (để so giữa hai lần đo)
-Model lấy theo LLM_BASE_URL / LLM_MODEL. File kết quả để ngoài repo, hoặc xoá sau khi so.
+    python -m app.answer.measure_answers bo_cau.json              bộ câu khác, cùng dạng {"cau_hoi": [{"hoi", "dung"?,
+                                                                  "noi_tiep"?}]} — noi_tiep: hỏi tiếp câu ngay trước
+Model lấy theo LLM_PROVIDER (CLOUDFLARE_MODEL hoặc LLM_BASE_URL / LLM_MODEL); đo model Cloudflare thì đặt
+LLM_FALLBACK_LOCAL=0 để lỗi không bị model dự phòng che. File kết quả để ngoài repo, hoặc xoá sau khi so.
 
 Bài tự kiểm: python -m app.answer.measure_answers --check
 """
@@ -89,6 +92,8 @@ def question_row(item: dict, state: dict, seconds: float, error: str | None, lin
         "giay": round(seconds, 1), "giay_viet": round(write.get("duration_ms", 0) / 1000, 1),
         "giay_thay_ket_luan": round(first_text_seconds, 1) if first_text_seconds is not None else None,
         "token_vao": write.get("input_tokens"), "token_ra": write.get("output_tokens"),
+        # model đã viết; du_phong: lý do không dùng được nơi gọi đầu (call_model.fallback_note)
+        "model": write.get("model"), "du_phong": write.get("fallback_reason"),
         "so_tu": len(conclusion.split()), "mo_dau_theo": bool(OPENS_WITH_SOURCE.match(conclusion)),
         "cau_dau_chep_nguon": bool(COPIED_SOURCE_LEFT.search(conclusion.split("\n\n")[0])),
         "trich_dan_dat": len(verified), "trich_dan_bo": sum(is_dropped(c) for c in citations),
@@ -129,6 +134,8 @@ def summarize(rows: list[dict]) -> dict:
         "guardrail_khong_dat": dict(sorted(Counter(name for row in rows for name in row.get("guardrail_khong_dat", []))
                                            .items())),
         "cau_loi": sum(bool(row["loi"]) for row in rows),
+        "model": dict(Counter(row.get("model") for row in written)),
+        "du_phong": sum(bool(row.get("du_phong")) for row in rows),
         "giay_trung_binh": round(sum(seconds) / len(seconds), 1) if seconds else None,
         "giay_cham_nhat": max(seconds, default=None),
         "giay_thay_ket_luan": average([row.get("giay_thay_ket_luan") for row in written]),
@@ -151,9 +158,11 @@ async def chunk_documents_of(states: list[dict]) -> dict[int, str]:
 async def measure(path: Path, out: Path | None) -> dict:
     questions = json.loads(path.read_text(encoding="utf-8"))["cau_hoi"]
     graph = build_answer_graph(InMemorySaver(), save_answers=False)
-    rows = []
+    rows, thread_id = [], None
     for item in questions:
-        thread_id, started, state, first_text = str(uuid.uuid4()), time.perf_counter(), {}, None
+        # "noi_tiep": câu hỏi nối tiếp câu ngay trước — chạy cùng cuộc hội thoại (checkpoint giữ câu trước)
+        thread_id = thread_id if item.get("noi_tiep") and thread_id else str(uuid.uuid4())
+        started, state, first_text = time.perf_counter(), {}, None
         try:
             # "custom": bản đang viết mà giao diện nhận (write_answer.show_progress) — đo lúc kết luận bắt đầu hiện
             async for mode, chunk in graph.astream(
@@ -177,7 +186,7 @@ async def measure(path: Path, out: Path | None) -> dict:
         rows.append(row)
         print(json.dumps({key: row[key] for key in ("hoi", "giay", "giay_thay_ket_luan", "token_vao", "token_ra",
                                                      "trich_dan_dat", "trich_dan_bo", "dan_dung_van_ban", "y_dinh",
-                                                     "cau_dau_thang", "link_sai", "loi")},
+                                                     "cau_dau_thang", "link_sai", "model", "du_phong", "loi")},
                          ensure_ascii=False), flush=True)
         if out:
             out.write_text(json.dumps(rows, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -200,13 +209,15 @@ def self_check() -> None:
     total = summarize([row, failed])
     assert total == {"so_cau": 2, "co_trich_dan_dat": 1, "dan_dung_van_ban": 1, "trich_dan_bo": 1, "link_sai": 0,
                      "cau_dau_thang": "0/0", "dan_khoi_khop_khoang": "0/0", "guardrail_khong_dat": {},
-                     "cau_loi": 1, "giay_trung_binh": 30.0, "giay_cham_nhat": 30.0, "giay_thay_ket_luan": None,
+                     "cau_loi": 1, "model": {}, "du_phong": 0, "giay_trung_binh": 30.0, "giay_cham_nhat": 30.0, "giay_thay_ket_luan": None,
                      "token_vao": None, "token_ra": None, "so_tu": None, "mo_dau_theo": 0,
                      "cau_dau_chep_nguon": 0}, total
-    written = question_row(item, {**state, "write_usage": [{"input_tokens": 3000, "output_tokens": 200}],
+    written = question_row(item, {**state, "write_usage": [{"input_tokens": 3000, "output_tokens": 200, "model": "m",
+                                                             "fallback_reason": "Cloudflare: hết lượt"}],
                                   "draft": {"ket_luan": "Theo Điều 13, phạt 8 triệu."}}, 40, None, [], 12.34)
     assert written["giay_thay_ket_luan"] == 12.3 and written["so_tu"] == 6 and written["mo_dau_theo"]
     assert summarize([written])["token_ra"] == 200
+    assert summarize([written])["model"] == {"m": 1} and summarize([written])["du_phong"] == 1, "đếm câu dùng dự phòng"
     print("PASS")
 
 
@@ -221,8 +232,9 @@ def main() -> None:
         return
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None  # psycopg async (code-standards.md)
     total = asyncio.run(measure(args.file, args.out), loop_factory=loop_factory)
-    print(f"\nmodel {config.LLM_MODEL} ({config.LLM_BASE_URL}), T={config.LLM_ANSWER_TEMPERATURE} "
-          f"top_p={config.LLM_TOP_P} top_k={config.LLM_TOP_K}")
+    model = config.CLOUDFLARE_MODEL if config.LLM_PROVIDER == "cloudflare" else config.LLM_MODEL
+    print(f"\nnơi gọi {config.LLM_PROVIDER} (dự phòng: {'bật' if config.LLM_FALLBACK_LOCAL else 'tắt'}), "
+          f"model {model}, thông số {config.sampling_of(model)}")
     print(json.dumps(total, ensure_ascii=False))
 
 

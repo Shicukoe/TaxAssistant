@@ -6,7 +6,7 @@ Nhận một câu hỏi tiếng Việt, trả một câu trả lời có căn c�
 
 1. **Đồ thị cố định, không phải agent** (LangGraph `StateGraph`): thời gian dự đoán được, bước kiểm luôn chạy, lỗi truy được về đúng bước.
 2. **Model hiểu và chọn; code tính và chép; guardrail quyết định.** Model chọn khối luật làm căn cứ và viết câu trả lời. So khoảng, tính ngày, chép chữ luật, chọn cách xử lý khi kiểm không đạt là việc của code.
-3. **Mỗi việc một chỗ:** đọc biểu thức trong chữ ở `read_legal_expressions.py`; đọc chữ luật từ database ở `load_articles.py`; gọi model ở `call_local_model.py`; dựng câu trả lời để hiện ở `present_answer.py`.
+3. **Mỗi việc một chỗ:** đọc biểu thức trong chữ ở `read_legal_expressions.py`; đọc chữ luật từ database ở `load_articles.py`; gọi model ở `call_model.py`; dựng câu trả lời để hiện ở `present_answer.py`.
 4. **Sửa bằng quy tắc chung**, đúng với mọi văn bản (cấu trúc luật, giá trị, đơn vị) — không viết quy tắc chỉ khớp một câu hỏi.
 
 ## Sơ đồ
@@ -99,11 +99,22 @@ State là `AnswerState` (TypedDict) trong `answer_graph.py`. State chỉ giữ t
    "giai_thich": "Mức này áp dụng khi nộp chậm từ 61 đến 90 ngày [1].",
    "co_can_cu": true}
   ```
-- `ma` là `enum` các mã đã đưa: model không ghi được chỗ trích không có. `y` không hiện cho người đọc — một cụm ngắn (≤ 60 ký tự) để model ghi khối nói gì trước khi trả lời. Bỏ `y` cho kết luận hiện sớm hơn nhưng model chọn khối kém đi (đo: dẫn đúng văn bản 17/22), nên giữ.
-- Độ dài: `tra_loi` một câu (≤ 300 ký tự); `giai_thich` 1–2 câu (≤ 350 ký tự). Chuỗi chạm giới hạn thì grammar cắt giữa câu → code bỏ câu dở, giữ tới dấu kết câu cuối.
+- `ma` là `enum` các mã đã đưa: model trên máy không ghi được chỗ trích không có (grammar); model trên Cloudflare chỉ "cố gắng" theo schema nên code kiểm lại trước khi dùng (Gọi model). `y` không hiện cho người đọc — một cụm ngắn (≤ 60 ký tự) để model ghi khối nói gì trước khi trả lời. Bỏ `y` cho kết luận hiện sớm hơn nhưng model chọn khối kém đi (đo: dẫn đúng văn bản 17/22), nên giữ.
+- Độ dài: `tra_loi` một câu (≤ 300 ký tự); `giai_thich` 1–2 câu (≤ 350 ký tự). Chuỗi chạm giới hạn thì grammar cắt giữa câu → code bỏ câu dở, giữ tới dấu kết câu cuối. Cloudflare không cắt theo độ dài — giới hạn chỉ nằm trong prompt.
 - Câu nhiều ý: `tung_y` (một câu trả lời cho mỗi ý) thay cho `tra_loi` + `giai_thich`.
 - Prompt hệ thống chung + một dòng hướng dẫn theo ý định + một ví dụ ngắn về cách viết (lời của model, câu tự nhiên, không chép câu luật). Văn phong do prompt dẫn, không do khuôn trong code; guardrail không sửa câu chữ, chỉ bỏ thứ không phải chữ của câu trả lời (ký tự lạ, dấu giữ chỗ, mã khối có dấu chấm). Thông số lấy mẫu theo model (`config.SAMPLING_BY_MODEL`).
 - Câu trả lời chạy ra từng chữ qua `get_stream_writer` của LangGraph, luôn mang nhãn "Đang viết — chưa kiểm căn cứ"; bản đã kiểm thay thế khi xong.
+
+## Gọi model
+
+Một chỗ: `call_model.py` (quy tắc bất biến số 7). Node chỉ gọi `ask_model_for_json` / `stream_model_json`, không biết model ở đâu.
+
+- **Thứ tự thử:** `LLM_PROVIDER=cloudflare` → Cloudflare Workers AI (`CLOUDFLARE_MODEL`), lỗi thì model trên máy (`llm`); `LLM_PROVIDER=local` → chỉ model trên máy. `LLM_FALLBACK_LOCAL=0` tắt dự phòng — chỉ dùng khi đo, để lỗi lộ ra thay vì bị che.
+- **Đầu ra của Cloudflare được kiểm như dữ liệu ngoài:** bỏ rào ```` ```json ````, parse, kiểm theo đúng schema đã gửi (kiểu, `required`, `enum`, số phần tử; không kiểm độ dài). Không đạt → thử lại một lần → model trên máy. Bị cắt vì `max_tokens` cũng vậy.
+- **Ngắt Cloudflare có thời hạn** (giữ trong bộ nhớ của web, ghi log khi ngắt và khi dùng lại): hết lượt miễn phí → tới 00:00 UTC; token sai / thiếu quyền / Account ID hay tên model sai → 10 phút, email quản trị một lần; 3 lỗi mạng / máy chủ liên tiếp → 2 phút. Trong lúc ngắt, câu hỏi đi thẳng model trên máy, không mất thời gian chờ Cloudflare.
+- **Ghi lại:** mỗi lần gọi một dòng log `goi_model` (bước, nơi gọi, model, lần thử, kết quả, ms, token; không ghi nội dung). Lời gọi thành công ghi `usage_log` / `model_calls` với đúng tên model đã viết (`@cf/…` hoặc tên model trên máy); `answers.model` là model đã viết câu trả lời. Dùng model dự phòng → câu trả lời mang dòng "Viết bằng model dự phòng trên máy chủ (Cloudflare: lý do)".
+- **Cả hai lỗi** → người hỏi nhận câu nói rõ tầng lỗi và việc họ làm được; không trả câu dở.
+- **Sẵn sàng nhận câu hỏi** khi Cloudflare đang dùng được hoặc model trên máy trả `/health`.
 
 ## Kiểm
 
@@ -138,7 +149,7 @@ Quy tắc dùng LangGraph: `answers` là bản ghi chính thức, checkpoint ch�
 | Thêm một dữ kiện code tính | `compute_facts.py`, đưa vào `<du_kien>` trong `write_answer.facts_block` |
 | Thêm một guardrail | `check_answer.py` (hoặc node riêng), ghi bằng `guardrail_result`; thêm dòng vào `../danh-gia.md` |
 | Đổi cách hiện câu trả lời | `present_answer.py` + `app/web/static/hoi.js` |
-| Đổi model | `LLM_MODEL_FILE`, `LLM_MODEL`; model mới thì thêm vào `config.SAMPLING_BY_MODEL` |
+| Đổi model | Cloudflare: `CLOUDFLARE_MODEL`; trên máy: `LLM_MODEL_FILE`, `LLM_MODEL`. Model mới thì thêm vào `config.SAMPLING_BY_MODEL` (thông số theo model card), đo lại |
 
 Sau mỗi thay đổi: bài tự kiểm của file đã sửa (`python -m app.answer.<file> --check`), rồi `python -m app.answer.measure_search` và `python -m app.answer.measure_answers` — chỉ số chính không được xấu đi.
 

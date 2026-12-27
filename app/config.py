@@ -69,7 +69,30 @@ EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "bge-m3")
 # Đổi file GGUF / cách gắn ngữ cảnh → đổi phiên bản này để tính lại mọi vector.
 EMBEDDING_MODEL_VERSION = os.getenv("EMBEDDING_MODEL_VERSION", "f16-b11796-ctx1")
 
-# --- Model tự host: container llm trên máy chủ, hoặc llama-server trên máy viết code (docs/thanh-phan/luong-tra-loi.md) ---
+# --- Model viết trên Cloudflare Workers AI (docs/thanh-phan/luong-tra-loi.md, Gọi model) ---
+# cloudflare: gọi Cloudflare trước, lỗi thì model trên máy; local: chỉ model trên máy.
+LLM_PROVIDER = os.getenv("LLM_PROVIDER", "local")
+if LLM_PROVIDER not in ("cloudflare", "local"):
+    raise RuntimeError(f"LLM_PROVIDER={LLM_PROVIDER} không hợp lệ — ghi cloudflare hoặc local trong .env")
+LLM_FALLBACK_LOCAL = os.getenv("LLM_FALLBACK_LOCAL", "1") != "0"  # 0 chỉ dùng khi đo model: để lỗi lộ ra
+CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID", "")
+CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "")  # bí mật — token chỉ có quyền Workers AI
+CLOUDFLARE_MODEL = os.getenv("CLOUDFLARE_MODEL", "@cf/google/gemma-4-26b-a4b-it")
+CLOUDFLARE_TIMEOUT_SECONDS = float(os.getenv("CLOUDFLARE_TIMEOUT_SECONDS", "60"))
+CLOUDFLARE_BASE_URL = f"https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1"
+# Thêm vào request theo model: tắt suy luận (Gemma 4, Qwen3.8: chat_template_kwargs.enable_thinking); gpt-oss không
+# tắt được, chỉ hạ xuống "low" — trang model của Workers AI (docs/danh-gia.md, Thông số lấy mẫu).
+CLOUDFLARE_EXTRA_BODY_BY_MODEL: dict[str, dict] = {
+    "@cf/google/gemma-4-26b-a4b-it": {"chat_template_kwargs": {"enable_thinking": False}},
+    "@cf/qwen/qwen3.8-27b": {"chat_template_kwargs": {"enable_thinking": False}},
+    "@cf/openai/gpt-oss-120b": {"reasoning_effort": "low"},
+}
+# Token suy luận tính vào max_tokens: model không tắt được suy luận cần thêm chỗ, không thì bị cắt trước khi viết JSON
+CLOUDFLARE_REASONING_TOKENS = {"@cf/openai/gpt-oss-120b": 1024}
+# Lỗi hết lượt miễn phí trong ngày: mã 3036 "You have used up your daily free allocation of 10,000 neurons"
+CLOUDFLARE_QUOTA_MARKERS = ("daily free allocation", "3036")
+
+# --- Model trên máy: container llm trên máy chủ, hoặc llama-server trên máy viết code (docs/thanh-phan/luong-tra-loi.md) ---
 # llama-server nói API kiểu OpenAI; đổi sang vLLM/SGLang trên VPS chỉ đổi địa chỉ này.
 # Khởi động server: bash scripts/run_model_server.sh (cổng mặc định của llama-server là 9931).
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://127.0.0.1:9931/v1")
@@ -82,6 +105,12 @@ LLM_MODEL = os.getenv("LLM_MODEL", "qwen3.5-2b")  # tên đặt bằng cờ -a c
 SAMPLING_BY_MODEL = {
     "qwen3.5-2b": {"temperature": 0.4, "top_p": 0.8, "top_k": 20},
     "lfm3-1.7b": {"temperature": 0.1, "top_p": 1.0, "top_k": 50},  # dự phòng trên máy chủ, theo hướng dẫn của hãng
+    # Cloudflare Workers AI — theo model card; Workers AI không nhận top_k cho Gemma 4 / Qwen3.8 nên không gửi.
+    # Gemma 4: một bộ cho mọi chế độ. gpt-oss: README của OpenAI. Qwen3.8 khi tắt suy luận: 0,7 / 0,8 (model card còn
+    # khuyên presence_penalty 1,5 — không dùng, như mọi model: danh-gia.md, Thông số lấy mẫu).
+    "@cf/google/gemma-4-26b-a4b-it": {"temperature": 1.0, "top_p": 0.95, "top_k": None},
+    "@cf/openai/gpt-oss-120b": {"temperature": 1.0, "top_p": 1.0, "top_k": None},
+    "@cf/qwen/qwen3.8-27b": {"temperature": 0.7, "top_p": 0.8, "top_k": None},
 }
 
 
@@ -100,6 +129,19 @@ LLM_ANSWER_TEMPERATURE = float(sampling_setting("temperature", "LLM_ANSWER_TEMPE
 LLM_CLASSIFY_TEMPERATURE = float(os.getenv("LLM_CLASSIFY_TEMPERATURE", "0"))  # đầu ra ngắn, bị schema ép
 LLM_TOP_P = float(sampling_setting("top_p", "LLM_TOP_P"))
 LLM_TOP_K = int(sampling_setting("top_k", "LLM_TOP_K"))
+
+
+def sampling_of(model: str) -> dict:
+    """Thông số viết câu trả lời của model sẽ gọi. Model trên máy: như trên (.env ghi đè được). Model trên Cloudflare:
+    chỉ theo SAMPLING_BY_MODEL — model lạ thì báo lỗi, không tự dùng thông số của model khác."""
+    if model == LLM_MODEL:
+        return {"temperature": LLM_ANSWER_TEMPERATURE, "top_p": LLM_TOP_P, "top_k": LLM_TOP_K}
+    if model not in SAMPLING_BY_MODEL:
+        raise RuntimeError(f"Model {model} chưa có trong SAMPLING_BY_MODEL (app/config.py) — thêm thông số theo model "
+                           "card rồi đo lại (docs/danh-gia.md, Thông số lấy mẫu).")
+    return SAMPLING_BY_MODEL[model]
+
+
 LLM_SEED = int(os.getenv("LLM_SEED", "42"))  # cố định → cùng câu hỏi ra cùng câu trả lời (để debug)
 LLM_ANSWER_MAX_TOKENS = int(os.getenv("LLM_ANSWER_MAX_TOKENS", "1500"))  # chặn lặp vô tận
 LLM_TIMEOUT_SECONDS = float(os.getenv("LLM_TIMEOUT_SECONDS", "120"))

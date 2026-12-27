@@ -16,7 +16,6 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import parse_qs
 
-import httpx
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
@@ -26,6 +25,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from app import config
 from app.answer.answer_graph import build_answer_graph
+from app.answer.call_model import model_is_ready
 from app.answer.present_answer import turn_view
 from app.web import (approve_accounts, authenticate_users, manage_conversations, read_library, read_performance,
                      send_email_codes)
@@ -287,14 +287,6 @@ async def hide_conversation(request: Request):
     return response
 
 
-async def model_is_running() -> bool:
-    try:
-        async with httpx.AsyncClient(timeout=3) as client:
-            return (await client.get(config.LLM_BASE_URL.removesuffix("/v1") + "/health")).status_code == 200
-    except httpx.HTTPError:
-        return False
-
-
 def one_line_stream(payload: dict) -> StreamingResponse:
     return StreamingResponse(iter([ndjson_line(payload)]), media_type="application/x-ndjson")
 
@@ -308,7 +300,7 @@ async def ask(request: Request):
         question = ""
     if not question:
         return one_line_stream({"loi": "Câu hỏi trống."})
-    if not await model_is_running():
+    if not await model_is_ready():
         # người đọc là người hỏi, không phải người quản trị: nói việc họ làm được (đợi, hỏi lại, báo)
         return one_line_stream({"loi": "Máy chủ chưa sẵn sàng trả lời — model đang khởi động hoặc đang tắt. "
                                        "Đợi 1–2 phút rồi hỏi lại; vẫn lỗi thì báo người quản trị."})

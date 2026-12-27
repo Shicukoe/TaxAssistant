@@ -21,7 +21,7 @@ from langgraph.config import get_stream_writer
 
 from app import config
 from app.answer.answer_policies import BY_INTENT, detect_intent
-from app.answer.call_local_model import stream_local_model_json
+from app.answer.call_model import stream_model_json
 from app.answer.compute_facts import match_ranges
 from app.answer.load_articles import (
     Unit, clean_text, expiry_note, load_chunk_texts, load_provision_spans, provision_label, split_into_units,
@@ -241,11 +241,12 @@ async def write_answer(state: dict) -> dict:
             write({"dang_viet": text})
 
     system = SYSTEM_PROMPT.replace("{intent_hint}", BY_INTENT[intent].first_sentence_hint)
-    draft, usage = await stream_local_model_json(
+    draft, usage = await stream_model_json(
         [{"role": "system", "content": system}, {"role": "user", "content": question}],
         # câu nhiều ý trả lời dài hơn; giới hạn vẫn chặn lặp vô tận
-        answer_schema(list(table), len(parts)), temperature=config.LLM_ANSWER_TEMPERATURE,
-        max_tokens=config.LLM_ANSWER_MAX_TOKENS * (2 if len(parts) > 1 else 1), on_text=show_progress,
+        answer_schema(list(table), len(parts)), purpose="answer",
+        max_tokens=config.LLM_ANSWER_MAX_TOKENS * (2 if len(parts) > 1 else 1), step="write_answer",
+        on_text=show_progress,
     )
     draft = drop_cut_sentences(draft)
     draft["ket_luan"] = conclusion_text(draft, parts)  # các bước kiểm, bản lưu và giao diện đọc ket_luan
