@@ -93,8 +93,8 @@ ruff check app                             # lint (pip install ".[dev]")
 
 ## Known limitations
 
-- **It is slow.** On a 2016 CPU with one stick of RAM an answer takes about 100 seconds. Most of that is the model reading around 2,500 tokens of law.
-- **The small model sometimes picks the wrong case** when several clauses look alike, for example the monthly filing deadline instead of the quarterly one. The quoted clause is always genuine, so the mistake is visible.
+- **Depends on a free cloud quota.** Answers take about 14 seconds with the cloud model. When Cloudflare's free daily quota runs out, the free OpenRouter fallback is rate-limited (50 calls a day, and popular free models are often busy upstream). The local model on a 2016 CPU needs about 100 seconds and is used only when no cloud key is set.
+- **The model sometimes picks the wrong case** when several clauses look alike, for example the monthly filing deadline instead of the quarterly one. The quoted clause is always genuine, so the mistake is visible.
 - **Search depends on wording.** Some ways of phrasing a question miss the right article.
 - **Lunar-calendar holidays** are not in the deadline calendar yet.
 
