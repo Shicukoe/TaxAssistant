@@ -1,14 +1,15 @@
 # Chạy TaxAssistant bằng Docker trên laptop hay máy khác (docs/architecture.md, Chạy ở đâu). Mặc định chạy model
 # bằng CPU — chạy được trên máy không có GPU NVIDIA đủ mạnh.
 #
-#   docker compose up -d                                                    CPU
+#   docker compose up -d                                                    CPU (db, embed, web)
+#   docker compose --profile model-tren-may up -d                           thêm model viết trên máy (chưa có khoá)
 #   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d    GPU NVIDIA (≥ 6 GB VRAM)
 #   docker compose run --rm web python -m app.db.setup_database             dựng / nâng schema
 #   docker compose --profile pipeline run --rm pipeline                     cập nhật dữ liệu một lần
 #
 # Cần trong .env (cạnh file này): PGPASSWORD, POSTGRES_ADMIN_PASSWORD, MODELS_DIR, AUTH_SECRET, SMTP_*,
-# WEB_PUBLIC_ORIGIN; chạy pipeline thì thêm TIKA_DIR. MODELS_DIR chứa qwen3.5-2b/, bge-m3/ — chép từ máy
-# đang chạy, không nằm trong git.
+# WEB_PUBLIC_ORIGIN; chạy pipeline thì thêm TIKA_DIR. MODELS_DIR chứa bge-m3/ (thêm qwen3.5-2b/ khi bật
+# model-tren-may) — chép từ máy đang chạy, không nằm trong git.
 # Chỉ web mở cổng ra máy chủ, và chỉ trên 127.0.0.1; máy khác vào qua `tailscale serve --bg 8000` trên máy chủ.
 name: taxassistant
 
@@ -42,7 +43,9 @@ services:
   # Cờ giống scripts/run_model_server.sh; số lớp đưa lên GPU đặt bằng biến môi trường để file GPU ghi đè.
   # Model viết: Qwen3.5-2B. Đổi model bằng LLM_MODEL_FILE (đường dẫn trong MODELS_DIR) + LLM_MODEL (tên trong API, app
   # cũng đọc để chọn thông số lấy mẫu). Đã chạy thử Qwen3.5 (JSON schema) trên image b12352.
+  # Chỉ bật khi chưa có khoá model ngoài nào (LLM_PROVIDERS=local) — có khoá thì model viết ở Cloudflare / OpenRouter.
   llm:
+    profiles: [model-tren-may]
     image: ghcr.io/ggml-org/llama.cpp:server-b12352
     command: [
       "-m", "/models/${LLM_MODEL_FILE:-qwen3.5-2b/Qwen3.5-2B-Q4_K_M.gguf}",
@@ -100,8 +103,6 @@ services:
     depends_on:
       db:
         condition: service_healthy
-      llm:
-        condition: service_started
       embed:
         condition: service_started
     restart: unless-stopped

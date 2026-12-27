@@ -74,14 +74,14 @@ The law database holds about 2,850 central-government tax documents split into r
 ## Running it
 
 ```bash
-cp .env.example .env                       # database password, MODELS_DIR, AUTH_SECRET, SMTP_*, WEB_PUBLIC_ORIGIN
-docker compose up -d                       # db, llm, embed, web  (NVIDIA GPU: add -f docker-compose.gpu.yml)
+cp .env.example .env                       # database password, model keys, MODELS_DIR, AUTH_SECRET, SMTP_*, WEB_PUBLIC_ORIGIN
+docker compose up -d                       # db, embed, web  (NVIDIA GPU: add -f docker-compose.gpu.yml)
 docker compose run --rm web python -m app.db.setup_database
 docker compose --profile pipeline run --rm pipeline   # first full download takes a few hours
 tailscale serve --bg 8000                  # private HTTPS address for devices on your tailnet
 ```
 
-`MODELS_DIR` needs `qwen3.5-2b/Qwen3.5-2B-Q4_K_M.gguf` and `bge-m3/bge-m3-f16.gguf` (about 2.4 GB together). Moving an existing database, running without Docker and managing accounts are covered in [`docs/thanh-phan/trien-khai.md`](docs/thanh-phan/trien-khai.md) and [`docs/thanh-phan/ung-dung-web.md`](docs/thanh-phan/ung-dung-web.md).
+`MODELS_DIR` needs `bge-m3/bge-m3-f16.gguf` (about 1.1 GB). With no cloud key, also put `qwen3.5-2b/Qwen3.5-2B-Q4_K_M.gguf` there and start with `docker compose --profile model-tren-may up -d`. Moving an existing database, running without Docker and managing accounts are covered in [`docs/thanh-phan/trien-khai.md`](docs/thanh-phan/trien-khai.md) and [`docs/thanh-phan/ung-dung-web.md`](docs/thanh-phan/ung-dung-web.md).
 
 ```bash
 python -m app.answer.measure_search        # search recall@5 and MRR@10

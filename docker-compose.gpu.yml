@@ -1,4 +1,4 @@
-# Dùng GPU NVIDIA cho model viết và embedding — ghép thêm vào docker-compose.yml:
+# Dùng GPU NVIDIA cho embedding (và model viết trên máy khi bật model-tren-may) — ghép thêm vào docker-compose.yml:
 #
 #   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
 #

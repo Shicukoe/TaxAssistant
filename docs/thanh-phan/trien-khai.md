@@ -7,19 +7,20 @@ Docker Compose dựng đủ app trên một máy chủ; mặc định chạy CPU
 | Dịch vụ | Image | Việc | Cổng |
 |---|---|---|---|
 | `db` | `pgvector/pgvector` (Postgres 18) | Database; dữ liệu trong volume `pgdata` | chỉ trong mạng Compose |
-| `llm` | llama.cpp `llama-server` | Qwen3.5-2B — chỉ dùng khi chưa có khoá model ngoài nào (`LLM_PROVIDERS=local`); có khoá rồi thì không nằm trong thứ tự thử (`LLM_MODEL_FILE` trong `MODELS_DIR`) | 9931, trong mạng Compose |
+| `llm` | llama.cpp `llama-server` | Qwen3.5-2B — chỉ chạy khi gọi (`--profile model-tren-may`), cho máy chưa có khoá model ngoài nào (`LLM_PROVIDERS=local`); có khoá thì không bật, đỡ ~2 GB RAM (`LLM_MODEL_FILE` trong `MODELS_DIR`) | 9931, trong mạng Compose |
 | `embed` | llama.cpp `llama-server` | BGE-M3 tính vector | 9932, trong mạng Compose |
 | `web` | `taxassistant-web` (Dockerfile, đích `web`) | `python -m app.web.server` | `127.0.0.1:8000` trên máy chủ |
 | `pipeline` | `taxassistant-pipeline` (đích `pipeline`, thêm Java 21) | `python -m app.pipeline.run_weekly_update`; chỉ chạy khi gọi (`--profile pipeline`) | — |
 
 - Chỉ `web` mở cổng, và chỉ trên `127.0.0.1`; máy khác vào qua `tailscale serve --bg 8000` (HTTPS trong mạng riêng).
 - Model, `data/`, Tika, `dagster_home/` gắn từ máy chủ vào container, không nằm trong image. `web` gắn `data/` chỉ đọc.
-- `docker-compose.gpu.yml` ghép thêm để `llm` và `embed` chạy trên GPU NVIDIA.
+- `docker-compose.gpu.yml` ghép thêm để `embed` (và `llm` khi bật) chạy trên GPU NVIDIA.
 
 ## Lệnh thường dùng
 
 ```bash
-docker compose up -d                                           # bật app
+docker compose up -d                                           # bật app (db, embed, web)
+docker compose --profile model-tren-may up -d                  # bật cả model viết trên máy (chỉ khi chưa có khoá)
 docker compose run --rm web python -m app.db.setup_database    # dựng / nâng schema
 docker compose --profile pipeline run --rm pipeline            # cập nhật dữ liệu một lần
 docker compose logs -f web                                     # log
@@ -37,7 +38,7 @@ docker compose run --rm web python -m app.db.setup_database                     
 docker compose up -d
 ```
 
-Git Bash: thêm `MSYS_NO_PATHCONV=1` trước các dòng `docker compose exec` (không thì `/tmp/...` bị đổi thành đường dẫn Windows). Ngoài database, máy mới cần `MODELS_DIR` (kiểm SHA-256 sau khi chép), `data/raw` + `data/converted` (khi pipeline đọc lại bản gốc), `TIKA_DIR` (chỉ pipeline), `.env` viết tại máy với bí mật mới. Thư mục `data/` do Docker tạo thuộc `root` → trả cho uid 1000 trước khi giải nén.
+Git Bash: thêm `MSYS_NO_PATHCONV=1` trước các dòng `docker compose exec` (không thì `/tmp/...` bị đổi thành đường dẫn Windows). Ngoài database, máy mới cần `MODELS_DIR` (kiểm SHA-256 sau khi chép; `qwen3.5-2b/` chỉ cần khi bật `model-tren-may`), `data/raw` + `data/converted` (khi pipeline đọc lại bản gốc), `TIKA_DIR` (chỉ pipeline), `.env` viết tại máy với bí mật mới. Thư mục `data/` do Docker tạo thuộc `root` → trả cho uid 1000 trước khi giải nén.
 
 Lịch trên máy chủ (cron): sao lưu database hằng đêm, cập nhật dữ liệu hằng tuần lúc không ai hỏi, tự cập nhật code 5 phút một lần (dưới đây). Cập nhật lỗi → email cho tài khoản quản trị và hiện ở trang Hiệu năng (`../pipeline-du-lieu.md`, Báo khi cập nhật lỗi).
 

@@ -58,7 +58,9 @@ def read_gpu_memory() -> dict | None:
 
 
 async def read_model_speed() -> dict | None:
-    """{'doc', 'sinh'} token/giây của model viết, hoặc None nếu server tắt."""
+    """{'doc', 'sinh'} token/giây của model viết trên máy, hoặc None nếu không dùng / server tắt."""
+    if "local" not in config.LLM_PROVIDERS:
+        return None
     try:
         async with httpx.AsyncClient(timeout=3) as client:
             response = await client.get(config.LLM_BASE_URL.removesuffix("/v1") + "/metrics")

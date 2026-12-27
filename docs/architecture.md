@@ -66,7 +66,7 @@ Chatbot tra cứu pháp luật thuế Việt Nam chạy trên một máy chủ c
 | Đọc file đính kèm | Apache Tika 4.1.0 trên Java 21 | `.doc`, RTF, PDF → XHTML → dòng chữ |
 | Điều phối trả lời | LangGraph `StateGraph` + checkpointer Postgres | Đồ thị cố định, hội thoại nhiều lượt, stream tiến độ và chữ |
 | Điều phối pipeline | Dagster | Mỗi công đoạn một asset, log riêng, bài kiểm chất lượng dữ liệu |
-| Đóng gói | Docker Compose: `db`, `llm`, `embed`, `web` (+ `pipeline` khi cần); mặc định CPU, `docker-compose.gpu.yml` cho GPU NVIDIA | Một lệnh dựng đủ trên máy chủ |
+| Đóng gói | Docker Compose: `db`, `embed`, `web` (+ `pipeline` khi cập nhật dữ liệu, `llm` khi chưa có khoá model ngoài); mặc định CPU, `docker-compose.gpu.yml` cho GPU NVIDIA | Một lệnh dựng đủ trên máy chủ |
 | Truy cập | Tailscale `serve` (HTTPS trong mạng riêng) | Không mở gì ra internet |
 | Đăng nhập | Email + mật khẩu (Argon2id), mã OTP qua SMTP; tài khoản mới chờ quản trị duyệt; hai vai trò: người dùng, quản trị | Theo các cheat sheet OWASP |
 | Cấu hình | python-dotenv, `.env` | Bí mật không nằm trong code |
