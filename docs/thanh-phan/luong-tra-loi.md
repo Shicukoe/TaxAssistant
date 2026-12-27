@@ -99,8 +99,8 @@ State là `AnswerState` (TypedDict) trong `answer_graph.py`. State chỉ giữ t
    "giai_thich": "Mức này áp dụng khi nộp chậm từ 61 đến 90 ngày [1].",
    "co_can_cu": true}
   ```
-- `ma` là `enum` các mã đã đưa: model trên máy không ghi được chỗ trích không có (grammar); model trên Cloudflare chỉ "cố gắng" theo schema nên code kiểm lại trước khi dùng (Gọi model). `y` không hiện cho người đọc — một cụm ngắn (≤ 60 ký tự) để model ghi khối nói gì trước khi trả lời. Bỏ `y` cho kết luận hiện sớm hơn nhưng model chọn khối kém đi (đo: dẫn đúng văn bản 17/22), nên giữ.
-- Độ dài: `tra_loi` một câu (≤ 300 ký tự); `giai_thich` 1–2 câu (≤ 350 ký tự). Chuỗi chạm giới hạn thì grammar cắt giữa câu → code bỏ câu dở, giữ tới dấu kết câu cuối. Cloudflare không cắt theo độ dài — giới hạn chỉ nằm trong prompt.
+- `ma` là `enum` các mã đã đưa: model trên máy không ghi được chỗ trích không có (grammar); model trên Cloudflare / OpenRouter chỉ "cố gắng" theo schema nên code kiểm lại trước khi dùng (Gọi model). `y` không hiện cho người đọc — một cụm ngắn (≤ 60 ký tự) để model ghi khối nói gì trước khi trả lời. Bỏ `y` cho kết luận hiện sớm hơn nhưng model chọn khối kém đi (đo: dẫn đúng văn bản 17/22), nên giữ.
+- Độ dài: `tra_loi` một câu (≤ 300 ký tự); `giai_thich` 1–2 câu (≤ 350 ký tự). Chuỗi chạm giới hạn thì grammar cắt giữa câu → code bỏ câu dở, giữ tới dấu kết câu cuối. Model ngoài không cắt theo độ dài — giới hạn chỉ nằm trong prompt.
 - Câu nhiều ý: `tung_y` (một câu trả lời cho mỗi ý) thay cho `tra_loi` + `giai_thich`.
 - Prompt hệ thống chung + một dòng hướng dẫn theo ý định + một ví dụ ngắn về cách viết (lời của model, câu tự nhiên, không chép câu luật). Văn phong do prompt dẫn, không do khuôn trong code; guardrail không sửa câu chữ, chỉ bỏ thứ không phải chữ của câu trả lời (ký tự lạ, dấu giữ chỗ, mã khối có dấu chấm). Thông số lấy mẫu theo model (`config.SAMPLING_BY_MODEL`).
 - Câu trả lời chạy ra từng chữ qua `get_stream_writer` của LangGraph, luôn mang nhãn "Đang viết — chưa kiểm căn cứ"; bản đã kiểm thay thế khi xong.
@@ -109,12 +109,13 @@ State là `AnswerState` (TypedDict) trong `answer_graph.py`. State chỉ giữ t
 
 Một chỗ: `call_model.py` (quy tắc bất biến số 7). Node chỉ gọi `ask_model_for_json` / `stream_model_json`, không biết model ở đâu.
 
-- **Thứ tự thử:** `LLM_PROVIDER=cloudflare` → Cloudflare Workers AI (`CLOUDFLARE_MODEL`), lỗi thì model trên máy (`llm`); `LLM_PROVIDER=local` → chỉ model trên máy. `LLM_FALLBACK_LOCAL=0` tắt dự phòng — chỉ dùng khi đo, để lỗi lộ ra thay vì bị che.
-- **Đầu ra của Cloudflare được kiểm như dữ liệu ngoài:** bỏ rào ```` ```json ````, parse, kiểm theo đúng schema đã gửi (kiểu, `required`, `enum`, số phần tử; không kiểm độ dài). Không đạt → thử lại một lần → model trên máy. Bị cắt vì `max_tokens` cũng vậy.
-- **Ngắt Cloudflare có thời hạn** (giữ trong bộ nhớ của web, ghi log khi ngắt và khi dùng lại): hết lượt miễn phí → tới 00:00 UTC; token sai / thiếu quyền / Account ID hay tên model sai → 10 phút, email quản trị một lần; 3 lỗi mạng / máy chủ liên tiếp → 2 phút. Trong lúc ngắt, câu hỏi đi thẳng model trên máy, không mất thời gian chờ Cloudflare.
-- **Ghi lại:** mỗi lần gọi một dòng log `goi_model` (bước, nơi gọi, model, lần thử, kết quả, ms, token; không ghi nội dung). Lời gọi thành công ghi `usage_log` / `model_calls` với đúng tên model đã viết (`@cf/…` hoặc tên model trên máy); `answers.model` là model đã viết câu trả lời. Dùng model dự phòng → câu trả lời mang dòng "Viết bằng model dự phòng trên máy chủ (Cloudflare: lý do)".
-- **Cả hai lỗi** → người hỏi nhận câu nói rõ tầng lỗi và việc họ làm được; không trả câu dở.
-- **Sẵn sàng nhận câu hỏi** khi Cloudflare đang dùng được hoặc model trên máy trả `/health`.
+- **Thứ tự thử** (`LLM_PROVIDERS`, danh sách cách nhau bằng dấu phẩy): `cloudflare` (Workers AI, `CLOUDFLARE_MODEL`) → `openrouter` (`OPENROUTER_MODEL`, chỉ model `:free`). Không ghi thì tự lấy những nơi đã có khoá theo thứ tự đó; chưa có khoá nào thì dùng `local` (Qwen3.5-2B trên `llm`) và ghi cảnh báo vào log. `local` không nằm sau nơi gọi khác — không dùng model nhỏ làm dự phòng. Đo một nơi riêng: `LLM_PROVIDERS=cloudflare` (hoặc `openrouter`) để lỗi lộ ra thay vì bị che.
+- **OpenRouter chỉ miễn phí:** tên model phải tận cùng `:free` (config từ chối tên khác lúc khởi động) và không gửi danh sách model dự phòng — OpenRouter tính tiền nếu chuyển sang model trả phí. Mặc định gửi `provider.data_collection: deny` (`OPENROUTER_DATA_COLLECTION`): chỉ đi tới nhà cung cấp không thu dữ liệu; không còn nhà cung cấp nào phù hợp thì OpenRouter trả 404 → ghi lỗi cấu hình, email quản trị.
+- **Đầu ra của model ngoài được kiểm như dữ liệu ngoài:** bỏ thẻ suy nghĩ và rào ```` ```json ````, parse, kiểm theo đúng schema đã gửi (kiểu, `required`, `enum`, số phần tử; không kiểm độ dài). Không đạt → thử lại một lần trên cùng nơi → nơi kế tiếp. Bị cắt vì `max_tokens` cũng vậy. Lỗi giữa dòng stream (OpenRouter gửi mẩu có `error` sau khi đã trả 200) xếp lý do như lỗi HTTP.
+- **Ngắt có thời hạn từng nơi gọi** (giữ trong bộ nhớ của web, ghi log khi ngắt và khi dùng lại): hết lượt miễn phí → Cloudflare tới 00:00 UTC, OpenRouter tới mốc `X-RateLimit-Reset` nó báo (không có thì 00:00 UTC); quá tốc độ (OpenRouter 20 lượt/phút) → tới mốc đó; token sai / thiếu quyền / sai tên model / không còn nhà cung cấp hợp chính sách dữ liệu → 10 phút, email quản trị một lần; 3 lỗi mạng / máy chủ liên tiếp → 2 phút. Bộ lọc nội dung từ chối một câu → chuyển nơi kế tiếp, không ngắt. Trong lúc ngắt, câu hỏi đi thẳng nơi kế tiếp, không mất thời gian chờ.
+- **Ghi lại:** mỗi lần gọi một dòng log `goi_model` (bước, nơi gọi, model, lần thử, kết quả, ms, token; không ghi nội dung). Lời gọi thành công ghi `usage_log` / `model_calls` với đúng tên model đã viết (`@cf/…`, `…:free` hoặc tên model trên máy); `answers.model` là model đã viết câu trả lời. Không phải nơi đầu tiên viết → câu trả lời mang dòng "Viết bằng model dự phòng OpenRouter (Cloudflare: lý do)".
+- **Mọi nơi lỗi** → người hỏi nhận câu nói rõ tầng lỗi và việc họ làm được; không trả câu dở.
+- **Sẵn sàng nhận câu hỏi** khi có ít nhất một nơi gọi đã cấu hình và không đang ngắt (`local`: model trên máy trả `/health`).
 
 ## Kiểm
 
@@ -149,7 +150,7 @@ Quy tắc dùng LangGraph: `answers` là bản ghi chính thức, checkpoint ch�
 | Thêm một dữ kiện code tính | `compute_facts.py`, đưa vào `<du_kien>` trong `write_answer.facts_block` |
 | Thêm một guardrail | `check_answer.py` (hoặc node riêng), ghi bằng `guardrail_result`; thêm dòng vào `../danh-gia.md` |
 | Đổi cách hiện câu trả lời | `present_answer.py` + `app/web/static/hoi.js` |
-| Đổi model | Cloudflare: `CLOUDFLARE_MODEL`; trên máy: `LLM_MODEL_FILE`, `LLM_MODEL`. Model mới thì thêm vào `config.SAMPLING_BY_MODEL` (thông số theo model card), đo lại |
+| Đổi model | Cloudflare: `CLOUDFLARE_MODEL`; OpenRouter: `OPENROUTER_MODEL` (chỉ `:free`); trên máy: `LLM_MODEL_FILE`, `LLM_MODEL`. Model mới thì thêm vào `config.SAMPLING_BY_MODEL` (thông số theo model card), đo lại |
 
 Sau mỗi thay đổi: bài tự kiểm của file đã sửa (`python -m app.answer.<file> --check`), rồi `python -m app.answer.measure_search` và `python -m app.answer.measure_answers` — chỉ số chính không được xấu đi.
 

@@ -64,7 +64,7 @@ The law database holds about 2,850 central-government tax documents split into r
 
 | | |
 |---|---|
-| Models | Qwen3.5-2B (Q4_K_M) for writing, BGE-M3 for search; both on llama.cpp `llama-server`, CPU only. Optionally a larger writing model on Cloudflare Workers AI (`LLM_PROVIDER=cloudflare`), with the local model as automatic fallback; search, quoting and every check stay on the server |
+| Models | Writing: a model on Cloudflare Workers AI, with a free (`:free`) model on OpenRouter as automatic fallback; search, quoting and every check stay on the server. BGE-M3 for search on llama.cpp `llama-server`, CPU only. Qwen3.5-2B (Q4_K_M) on `llama-server` writes only when no cloud key is set |
 | Orchestration | LangGraph for answers, Dagster for the data pipeline |
 | Data | PostgreSQL 18 with pgvector and `unaccent`; Apache Tika for Word and PDF files |
 | Web | FastAPI, Jinja2 and plain JavaScript; streamed NDJSON, strict CSP, no build step |

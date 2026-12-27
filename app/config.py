@@ -69,12 +69,8 @@ EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "bge-m3")
 # Đổi file GGUF / cách gắn ngữ cảnh → đổi phiên bản này để tính lại mọi vector.
 EMBEDDING_MODEL_VERSION = os.getenv("EMBEDDING_MODEL_VERSION", "f16-b11796-ctx1")
 
-# --- Model viết trên Cloudflare Workers AI (docs/thanh-phan/luong-tra-loi.md, Gọi model) ---
-# cloudflare: gọi Cloudflare trước, lỗi thì model trên máy; local: chỉ model trên máy.
-LLM_PROVIDER = os.getenv("LLM_PROVIDER", "local")
-if LLM_PROVIDER not in ("cloudflare", "local"):
-    raise RuntimeError(f"LLM_PROVIDER={LLM_PROVIDER} không hợp lệ — ghi cloudflare hoặc local trong .env")
-LLM_FALLBACK_LOCAL = os.getenv("LLM_FALLBACK_LOCAL", "1") != "0"  # 0 chỉ dùng khi đo model: để lỗi lộ ra
+# --- Model viết: Cloudflare Workers AI, dự phòng OpenRouter (docs/thanh-phan/luong-tra-loi.md, Gọi model) ---
+CLOUD_PROVIDERS = ("cloudflare", "openrouter")
 CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID", "")
 CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "")  # bí mật — token chỉ có quyền Workers AI
 CLOUDFLARE_MODEL = os.getenv("CLOUDFLARE_MODEL", "@cf/google/gemma-4-26b-a4b-it")
@@ -88,9 +84,43 @@ CLOUDFLARE_EXTRA_BODY_BY_MODEL: dict[str, dict] = {
     "@cf/openai/gpt-oss-120b": {"reasoning_effort": "low"},
 }
 # Token suy luận tính vào max_tokens: model không tắt được suy luận cần thêm chỗ, không thì bị cắt trước khi viết JSON
-CLOUDFLARE_REASONING_TOKENS = {"@cf/openai/gpt-oss-120b": 1024}
+REASONING_TOKENS_BY_MODEL = {"@cf/openai/gpt-oss-120b": 1024}
 # Lỗi hết lượt miễn phí trong ngày: mã 3036 "You have used up your daily free allocation of 10,000 neurons"
 CLOUDFLARE_QUOTA_MARKERS = ("daily free allocation", "3036")
+
+# OpenRouter — chỉ model miễn phí (":free"): tên khác bị từ chối ngay khi khởi động, vì OpenRouter tính tiền theo model
+# thật sự trả lời (trang Free Variant). Gói free: 20 lượt/phút, 50 lượt/ngày khi chưa từng nạp tiền (trang Limits).
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")  # bí mật
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "google/gemma-4-26b-a4b-it:free")
+if not OPENROUTER_MODEL.endswith(":free"):
+    raise RuntimeError(f"OPENROUTER_MODEL={OPENROUTER_MODEL} không phải model miễn phí — tên phải tận cùng :free")
+# deny: chỉ đi tới nhà cung cấp không thu dữ liệu (provider.data_collection — trang Provider Routing). Nhà cung cấp của
+# bản miễn phí có thể giữ / dùng câu hỏi để huấn luyện; đổi sang allow là quyết định của người dùng.
+OPENROUTER_DATA_COLLECTION = os.getenv("OPENROUTER_DATA_COLLECTION", "deny")
+if OPENROUTER_DATA_COLLECTION not in ("deny", "allow"):
+    raise RuntimeError(f"OPENROUTER_DATA_COLLECTION={OPENROUTER_DATA_COLLECTION} không hợp lệ — ghi deny hoặc allow")
+OPENROUTER_TIMEOUT_SECONDS = float(os.getenv("OPENROUTER_TIMEOUT_SECONDS", "60"))
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+# Lỗi 429 vì hết lượt free trong ngày (chữ trong thân lỗi) — khác 429 vì gọi quá 20 lượt/phút
+OPENROUTER_QUOTA_MARKERS = ("free-models-per-day",)
+
+
+def provider_order() -> tuple[str, ...]:
+    """Thứ tự gọi model viết. LLM_PROVIDERS ghi rõ (vd. "cloudflare,openrouter", hoặc "openrouter" khi đo riêng); bỏ
+    trống → những nơi đã có khoá theo thứ tự CLOUD_PROVIDERS; chưa có khoá nào → "local" (Qwen trên máy). local chỉ
+    đứng một mình: không làm dự phòng cho nơi khác."""
+    if written := os.getenv("LLM_PROVIDERS", "").strip():
+        order = tuple(name.strip() for name in written.split(",") if name.strip())
+    else:
+        has_key = {"cloudflare": bool(CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN), "openrouter": bool(OPENROUTER_API_KEY)}
+        order = tuple(name for name in CLOUD_PROVIDERS if has_key[name]) or ("local",)
+    if order != ("local",) and not all(name in CLOUD_PROVIDERS for name in order):
+        raise RuntimeError(f"LLM_PROVIDERS={written} không hợp lệ — ghi cloudflare, openrouter (theo thứ tự thử) hoặc "
+                           "chỉ local")
+    return order
+
+
+LLM_PROVIDERS = provider_order()
 
 # --- Model trên máy: container llm trên máy chủ, hoặc llama-server trên máy viết code (docs/thanh-phan/luong-tra-loi.md) ---
 # llama-server nói API kiểu OpenAI; đổi sang vLLM/SGLang trên VPS chỉ đổi địa chỉ này.
@@ -111,6 +141,10 @@ SAMPLING_BY_MODEL = {
     "@cf/google/gemma-4-26b-a4b-it": {"temperature": 1.0, "top_p": 0.95, "top_k": None},
     "@cf/openai/gpt-oss-120b": {"temperature": 1.0, "top_p": 1.0, "top_k": None},
     "@cf/qwen/qwen3.8-27b": {"temperature": 0.7, "top_p": 0.8, "top_k": None},
+    # OpenRouter — default_parameters ở /api/v1/models; nhà cung cấp Google AI Studio không nhận top_k. Suy luận của
+    # Gemma 4 mặc định tắt trên OpenRouter (reasoning.default_enabled = false) nên không cần gửi gì thêm.
+    "google/gemma-4-26b-a4b-it:free": {"temperature": 1.0, "top_p": 0.95, "top_k": None},
+    "google/gemma-4-31b-it:free": {"temperature": 1.0, "top_p": 0.95, "top_k": None},
 }
 
 
@@ -132,8 +166,8 @@ LLM_TOP_K = int(sampling_setting("top_k", "LLM_TOP_K"))
 
 
 def sampling_of(model: str) -> dict:
-    """Thông số viết câu trả lời của model sẽ gọi. Model trên máy: như trên (.env ghi đè được). Model trên Cloudflare:
-    chỉ theo SAMPLING_BY_MODEL — model lạ thì báo lỗi, không tự dùng thông số của model khác."""
+    """Thông số viết câu trả lời của model sẽ gọi. Model trên máy: như trên (.env ghi đè được). Model ngoài (Cloudflare,
+    OpenRouter): chỉ theo SAMPLING_BY_MODEL — model lạ thì báo lỗi, không tự dùng thông số của model khác."""
     if model == LLM_MODEL:
         return {"temperature": LLM_ANSWER_TEMPERATURE, "top_p": LLM_TOP_P, "top_k": LLM_TOP_K}
     if model not in SAMPLING_BY_MODEL:

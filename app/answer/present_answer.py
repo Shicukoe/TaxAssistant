@@ -10,6 +10,7 @@ Chạy bài tự kiểm: python -m app.answer.present_answer --check
 
 from urllib.parse import quote
 
+from app.answer.call_model import PROVIDER_NAMES
 from app.answer.frame_question import NOT_TAX_KINDS
 from app.answer.load_articles import provision_anchor
 
@@ -103,13 +104,14 @@ def citation_view(citation: dict) -> dict:
 
 def result_view(*, small_talk: bool, answer_id, rating: dict | None, as_of, context: str | None, has_cause: bool,
                 conclusion: str, unverified_numbers: list[str], citations: list[dict],
-                fallback_note: str | None = None) -> dict:
-    """Dạng chung của một câu trả lời gửi trình duyệt. fallback_note: câu trả lời do model dự phòng viết — lý do."""
+                fallback_note: str | None = None, written_by: str | None = None) -> dict:
+    """Dạng chung của một câu trả lời gửi trình duyệt. fallback_note: câu trả lời do model dự phòng viết — lý do không
+    dùng được nơi gọi trước; written_by: nơi đã viết (call_model.PROVIDER_NAMES)."""
     views = [citation_view(c) for c in citations]
     return {
         "chao_hoi": small_talk, "answer_id": answer_id, "danh_gia": rating, "moc": vn_date(as_of),
         "ngu_canh": context, "co_can_cu": has_cause, "ket_luan": conclusion,
-        "model_du_phong": f"Viết bằng model dự phòng trên máy chủ ({fallback_note}) — chậm và kém hơn"
+        "model_du_phong": f"Viết bằng model dự phòng {PROVIDER_NAMES.get(written_by, written_by)} ({fallback_note})"
                           if fallback_note else None,
         "con_so_chua_can_cu": unverified_numbers,
         "can_cu": [c for c in views if c["trang_thai"] in SHOWN_STATES],
@@ -127,7 +129,8 @@ def answer_view(state: dict) -> dict:
         as_of=state.get("as_of_date"), context=context, has_cause=state.get("has_cause", False),
         conclusion=(state.get("draft") or {}).get("ket_luan", ""),
         unverified_numbers=state.get("unverified_numbers", []), citations=state.get("citations", []),
-        fallback_note=next(iter(state.get("write_usage") or []), {}).get("fallback_reason"))
+        fallback_note=next(iter(state.get("write_usage") or []), {}).get("fallback_reason"),
+        written_by=next(iter(state.get("write_usage") or []), {}).get("provider"))
 
 
 def turn_view(row: dict) -> dict:

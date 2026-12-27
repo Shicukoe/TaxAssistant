@@ -18,8 +18,8 @@ Chạy (cần llama-server model viết, server embedding, Postgres; mất 15–
     python -m app.answer.measure_answers --out ket_qua.json       ghi thêm chi tiết từng câu (để so giữa hai lần đo)
     python -m app.answer.measure_answers bo_cau.json              bộ câu khác, cùng dạng {"cau_hoi": [{"hoi", "dung"?,
                                                                   "noi_tiep"?}]} — noi_tiep: hỏi tiếp câu ngay trước
-Model lấy theo LLM_PROVIDER (CLOUDFLARE_MODEL hoặc LLM_BASE_URL / LLM_MODEL); đo model Cloudflare thì đặt
-LLM_FALLBACK_LOCAL=0 để lỗi không bị model dự phòng che. File kết quả để ngoài repo, hoặc xoá sau khi so.
+Nơi gọi model theo LLM_PROVIDERS (config.provider_order); đo một model ngoài thì đặt riêng nơi đó, vd.
+LLM_PROVIDERS=cloudflare, để lỗi không bị nơi dự phòng che. File kết quả để ngoài repo, hoặc xoá sau khi so.
 
 Bài tự kiểm: python -m app.answer.measure_answers --check
 """
@@ -39,6 +39,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 
 from app import config
 from app.answer.answer_graph import build_answer_graph
+from app.answer.call_model import providers
 from app.answer.present_answer import citation_view, is_dropped
 from app.web import read_library
 
@@ -232,9 +233,8 @@ def main() -> None:
         return
     loop_factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None  # psycopg async (code-standards.md)
     total = asyncio.run(measure(args.file, args.out), loop_factory=loop_factory)
-    model = config.CLOUDFLARE_MODEL if config.LLM_PROVIDER == "cloudflare" else config.LLM_MODEL
-    print(f"\nnơi gọi {config.LLM_PROVIDER} (dự phòng: {'bật' if config.LLM_FALLBACK_LOCAL else 'tắt'}), "
-          f"model {model}, thông số {config.sampling_of(model)}")
+    print("\nthứ tự gọi: " + " → ".join(f"{provider.name} ({provider.model}, thông số "
+                                       f"{config.sampling_of(provider.model)})" for provider in providers()))
     print(json.dumps(total, ensure_ascii=False))
 
 

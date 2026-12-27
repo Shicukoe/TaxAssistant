@@ -7,7 +7,7 @@ Docker Compose dựng đủ app trên một máy chủ; mặc định chạy CPU
 | Dịch vụ | Image | Việc | Cổng |
 |---|---|---|---|
 | `db` | `pgvector/pgvector` (Postgres 18) | Database; dữ liệu trong volume `pgdata` | chỉ trong mạng Compose |
-| `llm` | llama.cpp `llama-server` | Model viết dự phòng khi Cloudflare lỗi, hoặc model chính khi `LLM_PROVIDER=local` (`LLM_MODEL_FILE` trong `MODELS_DIR`) | 9931, trong mạng Compose |
+| `llm` | llama.cpp `llama-server` | Qwen3.5-2B — chỉ dùng khi chưa có khoá model ngoài nào (`LLM_PROVIDERS=local`); có khoá rồi thì không nằm trong thứ tự thử (`LLM_MODEL_FILE` trong `MODELS_DIR`) | 9931, trong mạng Compose |
 | `embed` | llama.cpp `llama-server` | BGE-M3 tính vector | 9932, trong mạng Compose |
 | `web` | `taxassistant-web` (Dockerfile, đích `web`) | `python -m app.web.server` | `127.0.0.1:8000` trên máy chủ |
 | `pipeline` | `taxassistant-pipeline` (đích `pipeline`, thêm Java 21) | `python -m app.pipeline.run_weekly_update`; chỉ chạy khi gọi (`--profile pipeline`) | — |
@@ -96,8 +96,10 @@ python -m app.db.setup_database && python -m app.db.check_database
 | Nhóm | Biến |
 |---|---|
 | Database | `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` (bí mật), `PGDATABASE`; Docker thêm `POSTGRES_ADMIN_PASSWORD` (bí mật) |
-| Model viết — Cloudflare | `LLM_PROVIDER` (`cloudflare` / `local`), `LLM_FALLBACK_LOCAL` (mặc định 1), `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` (bí mật; token chỉ quyền Workers AI), `CLOUDFLARE_MODEL`, `CLOUDFLARE_TIMEOUT_SECONDS` |
-| Model viết — trên máy (dự phòng) | `LLM_BASE_URL`, `LLM_MODEL`, `LLM_MODEL_FILE` (Docker), `LLM_SEED`, `LLM_ANSWER_MAX_TOKENS`, `LLM_TIMEOUT_SECONDS`. Thông số lấy mẫu tự chọn theo `LLM_MODEL` (`SAMPLING_BY_MODEL`); `LLM_ANSWER_TEMPERATURE`, `LLM_TOP_P`, `LLM_TOP_K` chỉ ghi khi muốn ghi đè |
+| Thứ tự gọi model | `LLM_PROVIDERS` (vd. `cloudflare,openrouter`; bỏ trống = những nơi đã có khoá, chưa có khoá nào thì `local`) |
+| Model viết — Cloudflare | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` (bí mật; token chỉ quyền Workers AI), `CLOUDFLARE_MODEL`, `CLOUDFLARE_TIMEOUT_SECONDS` |
+| Model viết — OpenRouter (dự phòng) | `OPENROUTER_API_KEY` (bí mật), `OPENROUTER_MODEL` (phải tận cùng `:free`), `OPENROUTER_DATA_COLLECTION` (`deny` mặc định / `allow`), `OPENROUTER_TIMEOUT_SECONDS` |
+| Model viết — trên máy (khi chưa có khoá) | `LLM_BASE_URL`, `LLM_MODEL`, `LLM_MODEL_FILE` (Docker), `LLM_SEED`, `LLM_ANSWER_MAX_TOKENS`, `LLM_TIMEOUT_SECONDS`. Thông số lấy mẫu tự chọn theo `LLM_MODEL` (`SAMPLING_BY_MODEL`); `LLM_ANSWER_TEMPERATURE`, `LLM_TOP_P`, `LLM_TOP_K` chỉ ghi khi muốn ghi đè |
 | Embedding | `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_MODEL_VERSION` (đổi → tính lại mọi vector) |
 | Web | `WEB_HOST`, `WEB_PORT`, `WEB_PUBLIC_ORIGIN` (chống CSRF), `AUTH_SECRET` (bí mật), `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` (bí mật) |
 | Dữ liệu | `RAW_DATA_DIR`, `CONVERTED_DATA_DIR`, `FETCH_DELAY_SECONDS`, `FETCH_USER_AGENT`, `JAVA_EXE`, `TIKA_APP_JAR`, `PIPELINE_STATUS_FILE` |
