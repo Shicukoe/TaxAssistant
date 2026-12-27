@@ -24,7 +24,7 @@ Chatbot tra cứu pháp luật thuế Việt Nam. Người dùng hỏi bằng ti
 
 ## Luồng sử dụng
 
-1. Mẹ mở web app (máy tính hoặc điện thoại) qua mạng riêng Tailscale, đăng nhập bằng email + mật khẩu.
+1. Mẹ mở web app (máy tính hoặc điện thoại) qua địa chỉ `vercel.app` từ bất kỳ đâu, hoặc qua mạng riêng Tailscale; đăng nhập bằng email + mật khẩu.
 2. Mẹ gõ câu hỏi (dòng nhắc: không nêu tên khách), hỏi nối tiếp được trong cùng cuộc hội thoại — lượt sau mang loại thuế, mốc thời gian, văn bản đang bàn từ lượt trước.
 3. Câu hỏi nhắc năm / ngày thì đó là **mốc thời gian**; không nhắc thì mốc là hôm nay.
 4. Hệ thống tìm các Điều liên quan (từ khoá + theo nghĩa), lọc theo hiệu lực tại mốc, model viết câu trả lời, code kiểm từng trích dẫn và con số.
@@ -59,14 +59,13 @@ Chatbot tra cứu pháp luật thuế Việt Nam. Người dùng hỏi bằng ti
 - Pháp luật thuế trung ương, đủ loại văn bản (luật, nghị quyết, nghị định, thông tư, quyết định, công văn), gồm xử phạt thuế và hoá đơn.
 - Các khoản thu kế toán hay gặp cùng thuế: lệ phí môn bài, lệ phí trước bạ, phí và lệ phí, tiền sử dụng đất, tiền thuê đất và mặt nước.
 - Công văn cũ phải tìm được, kể cả khi văn bản nó hướng dẫn đã hết hiệu lực (kỳ thuế cũ, truy thu tới 10 năm — `thu-bac-van-ban.md`).
-- Web app có đăng nhập, chỉ trong mạng riêng Tailscale; hai chế độ Hỏi và Tra cứu.
+- Web app có đăng nhập, tài khoản mới chờ quản trị duyệt; vào qua mạng riêng Tailscale hoặc qua Vercel (không cần tên miền); hai chế độ Hỏi và Tra cứu.
 
 **Ngoài phạm vi**
 - Luật ngoài thuế; văn bản của UBND, HĐND tỉnh (bảng giá riêng từng tỉnh chưa có); công văn Cục Thuế tỉnh.
 - Làm thay người dùng: nộp hồ sơ, xuất tờ khai. Kết luận một tình huống thật là vi phạm.
-- Mở ra internet công cộng, domain riêng.
+- Tên miền riêng.
 - Dữ liệu của thuvienphapluat.vn, luatvietnam.vn, hoặc bộ dữ liệu có sẵn trên mạng.
-- Gọi API model bên ngoài để trả lời.
 
 ## Tiêu chí thành công
 
