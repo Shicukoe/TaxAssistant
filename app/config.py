@@ -95,6 +95,11 @@ CLOUDFLARE_EXTRA_BODY_BY_MODEL: dict[str, dict] = {
 }
 # Token suy luận tính vào max_tokens: model không tắt được suy luận cần thêm chỗ, không thì bị cắt trước khi viết JSON
 REASONING_TOKENS_BY_MODEL = {"@cf/openai/gpt-oss-120b": 1024}
+# Kiểm ủng hộ (app/answer/check_support.py): model khác model viết, chạy sau khi đã hiện câu trả lời, chỉ ghi lại.
+# Để trống = tắt.
+SUPPORT_CHECK_MODEL = os.getenv("SUPPORT_CHECK_MODEL", "@cf/openai/gpt-oss-120b")
+if SUPPORT_CHECK_MODEL == CLOUDFLARE_MODEL:
+    raise RuntimeError("SUPPORT_CHECK_MODEL phải khác CLOUDFLARE_MODEL — model viết không tự chấm mình (docs/danh-gia.md)")
 # Lỗi hết lượt miễn phí trong ngày: mã 3036 "You have used up your daily free allocation of 10,000 neurons"
 CLOUDFLARE_QUOTA_MARKERS = ("daily free allocation", "3036")
 

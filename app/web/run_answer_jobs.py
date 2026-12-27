@@ -68,8 +68,11 @@ class AnswerJob:
 
 
 class AnswerJobs:
-    def __init__(self, answer: AnswerFunction):
+    def __init__(self, answer: AnswerFunction, after_answer: Callable[[object], Awaitable[None]] | None = None):
+        """`after_answer(câu đã trả lời)`: việc phụ chạy nền sau khi người hỏi đã nhận kết quả (check_support)."""
         self.answer_function = answer
+        self.after_answer = after_answer
+        self.background: set[asyncio.Task] = set()  # giữ tham chiếu: task không ai giữ có thể bị thu hồi giữa chừng
         self.jobs: dict[str, AnswerJob] = {}
         self.waiting: deque[AnswerJob] = deque()
         self.has_work = asyncio.Event()
@@ -80,7 +83,7 @@ class AnswerJobs:
         self.worker = asyncio.create_task(self.run_forever())
 
     async def stop(self) -> None:
-        for task in (self.current.task if self.current else None, self.worker):
+        for task in (self.current.task if self.current else None, self.worker, *self.background):
             if task:
                 task.cancel()
         await asyncio.gather(*(t for t in (self.worker,) if t), return_exceptions=True)
@@ -196,6 +199,10 @@ class AnswerJobs:
             return
         job.answer_id = answered.answer_id
         self.finish(job, {"ket_qua": answer_view(answered), "giay": round(time.perf_counter() - started, 1)})
+        if self.after_answer:
+            task = asyncio.create_task(self.after_answer(answered))
+            self.background.add(task)
+            task.add_done_callback(self.background.discard)
 
 
 async def self_check() -> None:
@@ -210,7 +217,12 @@ async def self_check() -> None:
             frame=SimpleNamespace(kind="chao_hoi", as_of_date="2026-12-27", label_source="quy_tac", tax_types=[]),
             checked=SimpleNamespace(has_cause=False, draft={"ket_luan": "x"}, unverified_numbers=[], citations=[]))
 
-    jobs = AnswerJobs(fake_answer)
+    recorded = []
+
+    async def fake_after(answered: object) -> None:
+        recorded.append(answered.answer_id)
+
+    jobs = AnswerJobs(fake_answer, fake_after)
     jobs.start()
     first = await jobs.submit(1, "t1", "nhanh", False)
     slow = await jobs.submit(2, "t2", "chậm", False)
@@ -235,6 +247,8 @@ async def self_check() -> None:
     after = await jobs.submit(1, "t1", "nhanh", False)
     assert "ket_qua" in json.loads([line async for line in jobs.follow(after)][-1]), "worker chạy tiếp sau khi dừng"
     assert jobs.latest_job(1, "t1") is after
+    await asyncio.sleep(0.01)
+    assert recorded == [7, 7], "việc phụ chạy sau mỗi câu trả lời xong, không chạy cho câu bị dừng"
     await jobs.stop()
     print("PASS")
 

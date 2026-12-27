@@ -19,7 +19,7 @@ import re
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -376,8 +376,8 @@ async def call_once(provider: Provider, body: dict, on_text: Callable[[str], Non
     except ProviderError:
         raise
     except httpx.TimeoutException as error:
-        raise ProviderError("mang", f"quá {provider.timeout.read or provider.timeout.connect} giây: "
-                                    f"{type(error).__name__}") from error
+        limit = provider.timeout.connect if isinstance(error, httpx.ConnectTimeout) else provider.timeout.read
+        raise ProviderError("mang", f"quá {limit} giây: {type(error).__name__}") from error
     except httpx.HTTPError as error:
         raise ProviderError("mang", f"{type(error).__name__}: {error}"[:300]) from error
     except (ValueError, KeyError, IndexError) as error:  # trả về không phải JSON kiểu OpenAI
@@ -523,6 +523,27 @@ async def ask_model_for_json(messages: list[dict], json_schema: dict, *, purpose
                              step: str) -> tuple[dict, dict]:
     """Một lần gọi, đầu ra JSON theo schema đã kiểm."""
     return await call_model_json(messages, json_schema, purpose=purpose, max_tokens=max_tokens, step=step)
+
+
+async def ask_judge_for_json(model: str, messages: list[dict], json_schema: dict, *, max_tokens: int,
+                             step: str) -> tuple[dict, dict]:
+    """Một lần gọi model `model` trên Cloudflare cho việc phụ (check_support). Không dự phòng, không tính vào việc ngắt
+    nơi gọi: việc phụ lỗi không được ảnh hưởng đường trả lời. Lỗi → ProviderError."""
+    if not is_configured("cloudflare"):
+        raise ProviderError("cau_hinh", "thiếu khoá trong .env")
+    if paused := pause_reason("cloudflare", datetime.now(UTC)):
+        raise ProviderError("tam_ngat", paused)
+    provider = replace(make_provider("cloudflare"), model=model)
+    body = request_body(provider, messages, "classify", max_tokens, json_schema, stream=False)
+    started = time.perf_counter()
+    output, usage, finish_reason = await call_once(provider, body, None)
+    value = checked_output(output, json_schema, finish_reason, max_tokens)
+    duration_ms = round((time.perf_counter() - started) * 1000)
+    log.info("goi_model buoc=%s nha_cung_cap=cloudflare model=%s ket_qua=dat ms=%d token_vao=%s token_ra=%s", step, model,
+             duration_ms, usage.get("prompt_tokens"), usage.get("completion_tokens"))
+    return value, {"model": model, "provider": "cloudflare", "input_tokens": usage.get("prompt_tokens", 0),
+                   "output_tokens": usage.get("completion_tokens", 0), "duration_ms": duration_ms, "request": body,
+                   "output": output, "step": step}
 
 
 async def stream_model_json(messages: list[dict], json_schema: dict, *, purpose: str, max_tokens: int, step: str,

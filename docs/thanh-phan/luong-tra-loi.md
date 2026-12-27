@@ -138,6 +138,10 @@ Chi tiết từng guardrail: `../danh-gia.md`, mục 5. Thứ tự trong `check_
 
 Tầng và hành động của từng phép kiểm khai báo ở một bảng (`GUARDRAILS`). Mỗi phép kiểm ghi một dòng cùng dạng vào `guardrail_checks`: `{tang, ten, dat, hanh_dong, chi_tiet}`. Tầng 1 hành vi theo ý định, tầng 3 trường hợp biên.
 
+### Kiểm ủng hộ (sau khi đã hiện, chỉ ghi lại)
+
+Guardrail ở trên kiểm được con số, ngày, chữ trích; không kiểm được câu dẫn đúng chữ luật nhưng luật không nói điều đó. `check_support.py` hỏi một model **khác model viết** (`SUPPORT_CHECK_MODEL`, mặc định `@cf/openai/gpt-oss-120b`; để trống = tắt — model viết không tự chấm mình, `../danh-gia.md`): từng câu có `[n]` cùng các khối nó dẫn → `co` / `mot_phan` / `khong` và một lý do ngắn. Chạy nền sau khi người hỏi đã nhận câu trả lời (`run_answer_jobs.py`), một lần gọi, không dự phòng, lỗi thì chỉ ghi log và không ngắt nơi gọi của luồng trả lời. Kết quả nằm ở `model_calls` (bước `check_support`); xem các câu bị nghi: `python -m app.answer.check_support --xem`. Không đổi câu trả lời, không hiện cho người hỏi; cho chặn chỉ khi có bộ câu có nhãn ủng hộ và người dùng chốt ngưỡng.
+
 ## Hiện ra
 
 `present_answer.py` dựng cả bản chữ lưu vào `answers.text` lẫn dữ liệu gửi trình duyệt — cho câu vừa trả lời (`answer_view`) và lượt đã lưu (`turn_view`) cùng một dạng. Link căn cứ: `/van-ban/<mã văn bản>?so_hieu=<số hiệu>#<địa chỉ khoản>` — địa chỉ dựng từ nhãn vị trí (`load_articles.provision_anchor`), không đổi khi văn bản được nạp lại.

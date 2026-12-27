@@ -26,6 +26,7 @@ from fastapi.templating import Jinja2Templates
 from app import config
 from app.answer.answer_question import answer_in_conversation
 from app.answer.call_model import model_is_ready
+from app.answer.check_support import record_support
 from app.answer.present_answer import turn_view
 from app.web import approve_accounts, authenticate_users, manage_conversations, read_library, send_email_codes
 from app.web.run_answer_jobs import AnswerJobs, ndjson_line
@@ -69,7 +70,7 @@ async def lifespan(app: FastAPI):
         config.require_env(name)
     # Mỗi lúc một câu hỏi (docs/code-standards.md): hàng đợi chạy lần lượt, tách khỏi kết nối của trình duyệt
     # (run_answer_jobs)
-    app.state.jobs = AnswerJobs(answer_in_conversation)
+    app.state.jobs = AnswerJobs(answer_in_conversation, record_support)
     app.state.jobs.start()
     log.info("Sẵn sàng.")
     yield

@@ -72,6 +72,10 @@ Tầng, hành động và tên của từng phép kiểm ở tầng kiểm khai 
 
 **Ba tầng, cô lập lỗi:** mỗi phép kiểm ghi một dòng cùng dạng vào `guardrail_checks` — tầng, tên, đạt hay không, hành động đã làm, chi tiết. Tầng 1 *hành vi theo ý định* (có căn cứ, b3, b4); tầng 3 *trường hợp biên* (a, b, b2, b5, c). Bộ đo đếm số câu không đạt theo từng phép kiểm (`guardrail_khong_dat`, dạng `tầng:tên`) → biết lỗi nằm ở tầng nào, sửa đúng bước đó. Quy tắc sửa: lỗi lặp lại ở nhiều câu thì sửa bằng một quy tắc đúng với mọi văn bản (cấu trúc luật, giá trị, đơn vị), không viết quy tắc chỉ khớp một câu hỏi.
 
+### Kiểm ủng hộ bằng model (chỉ ghi lại)
+
+Câu có dấu `[n]` và khối nó dẫn đưa cho một model khác model viết: khối có nói điều đó không (`check_support.py`) — bắt lỗi *misgrounded* [Magesh] mà so chữ, so số không thấy. Chưa có nhãn của người nên chưa được chặn hay gắn cờ; kết quả dùng để chọn câu cho người đọc lại. Đo trên gói đã lưu: `python -m app.answer.check_support <thư mục của --luu-goi>`.
+
 ### Bài đo cả luồng
 
 `python -m app.answer.measure_answers [--out file.json] [--luu-goi thư_mục]` — chạy đủ luồng trả lời (model, guardrail thật, không ghi database) trên bộ câu của mục 3. Chỉ số: câu có ít nhất một trích dẫn đạt, câu dẫn đúng văn bản cần có, trích dẫn bị bỏ, link căn cứ trỏ sai văn bản (phải bằng 0), câu đầu trả lời thẳng, câu đầu còn chép dòng nguồn / chỗ dẫn (sau mọi guardrail), số từ, token vào / ra của lần gọi viết, giây tới khi kết luận bắt đầu hiện, thời gian trung bình / chậm nhất, câu lỗi. Đo tốc độ thì tắt bộ nhớ đệm prompt của `llama-server` (`--cache-ram 0`): chạy lại cùng ngữ cảnh thì server lấy prompt từ bộ nhớ, số giây không thật. Đổi prompt, model, cách đưa ngữ cảnh → chạy lại, so với số đo hiện tại (quy tắc bất biến số 10). File `--out` để ngoài repo.
