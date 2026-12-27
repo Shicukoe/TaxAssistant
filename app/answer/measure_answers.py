@@ -1,7 +1,8 @@
 """Đo cả luồng trả lời trên bộ câu hỏi của measure_search (docs/danh-gia.md, mục 5 — Bài đo cả luồng).
 
-Mỗi câu chạy đủ các bước như trên web (model thật, guardrail thật) nhưng không ghi database: checkpoint giữ trong bộ
-nhớ, bước cuối không lưu (answer_graph.skip_saving). Chỉ số:
+Mỗi câu chạy đủ các tầng như trên web (model thật, guardrail thật) nhưng không ghi database: gọi
+answer_question.answer_question, không qua bước lưu; câu hỏi nối tiếp nhận lượt trước từ khung của câu ngay trước.
+Chỉ số:
   - câu có ít nhất một trích dẫn đạt (guardrail a, b);
   - câu dẫn đúng văn bản cần có (Điều đúng trong bộ đo);
   - trích dẫn bị bỏ;
@@ -30,15 +31,13 @@ import json
 import re
 import sys
 import time
-import uuid
 from collections import Counter
 from pathlib import Path
 
 import psycopg
-from langgraph.checkpoint.memory import InMemorySaver
 
 from app import config
-from app.answer.answer_graph import build_answer_graph
+from app.answer.answer_question import AnsweredQuestion, answer_question
 from app.answer.call_model import providers
 from app.answer.present_answer import citation_view, is_dropped
 from app.web import read_library
@@ -79,13 +78,24 @@ async def anchors_of_pages(document_ids: set[str]) -> dict[str, set[str]]:
     return anchors
 
 
+def result_of(answered: AnsweredQuestion | None) -> dict:
+    """Các ô bộ đo đọc từ kết quả của luồng; câu lỗi → rỗng."""
+    if answered is None:
+        return {}
+    checked = answered.checked
+    return {"citations": checked.citations, "write_calls": answered.draft.model_calls if answered.draft else [],
+            "guardrail_checks": checked.guardrail_checks, "draft": checked.draft, "has_cause": checked.has_cause,
+            "intent": answered.package.intent if answered.package else None,
+            "unverified_numbers": checked.unverified_numbers}
+
+
 def question_row(item: dict, state: dict, seconds: float, error: str | None, link_problems: list[str],
                  first_text_seconds: float | None = None) -> dict:
-    """Kết quả một câu — đủ để so giữa hai lần đo (kết luận, từng trích dẫn)."""
+    """Kết quả một câu (state: result_of) — đủ để so giữa hai lần đo (kết luận, từng trích dẫn)."""
     citations = state.get("citations") or []
     verified = [c for c in citations if c.get("trang_thai") == "dat"]
     expected = {reference.split("|")[0] for reference in item.get("dung", [])}
-    write = next(iter(state.get("write_usage") or []), {})
+    write = next(iter(state.get("write_calls") or []), {})
     checks = {c["ten"]: c["dat"] for c in state.get("guardrail_checks") or []}
     conclusion = (state.get("draft") or {}).get("ket_luan") or ""
     return {
@@ -100,7 +110,7 @@ def question_row(item: dict, state: dict, seconds: float, error: str | None, lin
         "trich_dan_dat": len(verified), "trich_dan_bo": sum(is_dropped(c) for c in citations),
         "dan_dung_van_ban": bool(expected & {c.get("so_hieu") for c in verified}),
         "co_can_cu": state.get("has_cause"), "link_sai": link_problems,
-        "y_dinh": state.get("answer_intent"),
+        "y_dinh": state.get("intent"),
         "cau_dau_thang": checks.get("b3_cau_dau_thang"),
         "dan_khoi_khop_khoang": checks.get("b4_dan_khoi_khop_khoang"),
         # tên phép kiểm không đạt — đếm theo tầng ở summarize
@@ -158,27 +168,24 @@ async def chunk_documents_of(states: list[dict]) -> dict[int, str]:
 
 async def measure(path: Path, out: Path | None) -> dict:
     questions = json.loads(path.read_text(encoding="utf-8"))["cau_hoi"]
-    graph = build_answer_graph(InMemorySaver(), save_answers=False)
-    rows, thread_id = [], None
+    rows, answered = [], None
     for item in questions:
-        # "noi_tiep": câu hỏi nối tiếp câu ngay trước — chạy cùng cuộc hội thoại (checkpoint giữ câu trước)
-        thread_id = thread_id if item.get("noi_tiep") and thread_id else str(uuid.uuid4())
-        started, state, first_text = time.perf_counter(), {}, None
+        # "noi_tiep": câu hỏi nối tiếp câu ngay trước — lượt trước là khung của câu đó (như questions.khung trên web)
+        previous = answered.frame.next_turn() if item.get("noi_tiep") and answered else None
+        started, answered, first_text = time.perf_counter(), None, None
+
+        def on_text(text: str, started: float = started) -> None:  # bản đang viết — đo lúc kết luận bắt đầu hiện
+            nonlocal first_text
+            if first_text is None and text:
+                first_text = time.perf_counter() - started
+
         try:
-            # "custom": bản đang viết mà giao diện nhận (write_answer.show_progress) — đo lúc kết luận bắt đầu hiện
-            async for mode, chunk in graph.astream(
-                    {"question": item["hoi"], "thread_id": thread_id, "started_at": time.time()},
-                    {"configurable": {"thread_id": thread_id}}, stream_mode=["updates", "custom"]):
-                if mode == "custom":
-                    if first_text is None and (chunk or {}).get("dang_viet"):
-                        first_text = time.perf_counter() - started
-                    continue
-                for update in chunk.values():
-                    state.update(update or {})
+            answered = await answer_question(item["hoi"], previous, on_text=on_text)
             error = None
         except Exception as exc:  # một câu lỗi không dừng cả bộ đo
             error = f"{type(exc).__name__}: {exc}"
         seconds = time.perf_counter() - started
+        state = result_of(answered)
         citations = state.get("citations") or []
         chunk_documents = await chunk_documents_of([state])
         anchors = await anchors_of_pages({c["document_id"] for c in citations if c.get("trang_thai") == "dat"})
@@ -213,7 +220,7 @@ def self_check() -> None:
                      "cau_loi": 1, "model": {}, "du_phong": 0, "giay_trung_binh": 30.0, "giay_cham_nhat": 30.0, "giay_thay_ket_luan": None,
                      "token_vao": None, "token_ra": None, "so_tu": None, "mo_dau_theo": 0,
                      "cau_dau_chep_nguon": 0}, total
-    written = question_row(item, {**state, "write_usage": [{"input_tokens": 3000, "output_tokens": 200, "model": "m",
+    written = question_row(item, {**state, "write_calls": [{"input_tokens": 3000, "output_tokens": 200, "model": "m",
                                                              "fallback_reason": "Cloudflare: hết lượt"}],
                                   "draft": {"ket_luan": "Theo Điều 13, phạt 8 triệu."}}, 40, None, [], 12.34)
     assert written["giay_thay_ket_luan"] == 12.3 and written["so_tu"] == 6 and written["mo_dau_theo"]

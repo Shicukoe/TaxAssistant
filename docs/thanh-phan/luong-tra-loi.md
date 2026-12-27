@@ -4,47 +4,49 @@ Nhận một câu hỏi tiếng Việt, trả một câu trả lời có căn c�
 
 ## Nguyên tắc
 
-1. **Đồ thị cố định, không phải agent** (LangGraph `StateGraph`): thời gian dự đoán được, bước kiểm luôn chạy, lỗi truy được về đúng bước.
-2. **Model hiểu và chọn; code tính và chép; guardrail quyết định.** Model chọn khối luật làm căn cứ và viết câu trả lời. So khoảng, tính ngày, chép chữ luật, chọn cách xử lý khi kiểm không đạt là việc của code.
-3. **Mỗi việc một chỗ:** đọc biểu thức trong chữ ở `read_legal_expressions.py`; đọc chữ luật từ database ở `load_articles.py`; gọi model ở `call_model.py`; dựng câu trả lời để hiện ở `present_answer.py`.
-4. **Sửa bằng quy tắc chung**, đúng với mọi văn bản (cấu trúc luật, giá trị, đơn vị) — không viết quy tắc chỉ khớp một câu hỏi.
+1. **Luồng cố định, không phải agent:** các tầng nối tiếp trong một hàm async (`answer_question.py`) — thời gian dự đoán được, bước kiểm luôn chạy, lỗi truy được về đúng tầng.
+2. **Mỗi tầng một hợp đồng:** hàm nhận tham số rõ ràng và trả một dataclass; không có state chung. Prompt của tầng nằm trong module của tầng đó. Sửa một tầng không đụng tầng khác, và mỗi tầng đo được riêng (`../danh-gia.md`).
+3. **Model hiểu và chọn; code tính và chép; guardrail quyết định.** Model chọn khối luật làm căn cứ và viết câu trả lời. So khoảng, tính ngày, chép chữ luật, chọn cách xử lý khi kiểm không đạt là việc của code.
+4. **Mỗi việc một chỗ:** đọc biểu thức trong chữ ở `read_legal_expressions.py`; đọc chữ luật từ database ở `load_articles.py`; gọi model ở `call_model.py`; dựng câu trả lời để hiện ở `present_answer.py`.
+5. **Sửa bằng quy tắc chung**, đúng với mọi văn bản (cấu trúc luật, giá trị, đơn vị) — không viết quy tắc chỉ khớp một câu hỏi.
 
 ## Sơ đồ
 
 ```
-câu hỏi
+câu hỏi + lượt trước (questions.khung)
   │
   ▼
-understand_question ──┬─ chào / nói về app / ngoài thuế ─► reply_small_talk ────────┐
-(frame_question)      ├─ khái niệm ─► look_up_definition ─(thấy)─► check_citations ─┤
-                      │                      └─(không thấy)─► search_articles       │
-                      └─ còn lại ─► split_question ─► search_articles                │
-                                                        │                            │
-                          add_referenced_articles ◄─────┘                            │
-                                    │                                                │
-                          add_deadline_rule (compute_facts)                          │
-                                    │                                                │
-                          write_answer ──► check_citations (check_answer)            │
-                                                 │                                   │
-                                                 └──────────────────► save_answer ◄──┘
+understand_question ──┬─ chào / nói về app / ngoài thuế ─► câu mẫu ───────────────────┐
+(frame_question)      ├─ khái niệm ─► look_up_definition ─(thấy)─► check_citations ───┤
+                      │                      └─(không thấy)─► search_articles         │
+                      └─ còn lại ─► split_question ─► search_articles                 │
+                                                        │                             │
+                          add_referenced_articles ◄─────┘                             │
+                                    │                                                 │
+                          add_deadline_rule (compute_facts)                           │
+                                    │                                                 │
+                          pack_context ─► write_answer ─► check_citations             │
+                                                               │                      │
+                                                               └────► save_answer ◄───┘
 ```
 
 ## Các bước
 
-| Bước (node) | File | Đọc trong state | Ghi vào state | Gọi model |
+| Bước | File | Nhận | Trả | Gọi model |
 |---|---|---|---|---|
-| `understand_question` | `frame_question.py` | câu hỏi, câu tìm kiếm của lượt trước | mốc thời gian (+ nguồn), loại thuế (từ khoá), loại tin nhắn, thuật ngữ khái niệm, câu tìm kiếm viết lại | Định tuyến (T=0, JSON schema, ~300 token) — trừ câu chào, câu khái niệm nhận bằng quy tắc |
-| `reply_small_talk` | `answer_simple_questions.py` | loại tin nhắn | câu mẫu theo loại (chào, nói về app, ngoài thuế) | Không |
-| `look_up_definition` | `answer_simple_questions.py` | thuật ngữ, mốc | Điều định nghĩa, bản nháp = câu định nghĩa nguyên văn | Không |
-| `split_question` | `frame_question.py` | câu hỏi | 2–5 câu tìm kiếm (câu dài hoặc nhiều dấu hỏi) | Chỉ khi cần tách |
-| `search_articles` | `search_articles.py` | câu tìm kiếm, mốc | ≤ 5 Điều (câu nhiều ý ≤ 8), chỗ tuyên bố chấm dứt khoản thu, cảnh báo tìm theo nghĩa | Embedding |
-| `add_referenced_articles` | `add_referenced_articles.py` | Điều tìm được | thêm ≤ 2 Điều được dẫn chiếu trong cùng văn bản, khoản chấm dứt khoản thu | Không |
-| `add_deadline_rule` | `compute_facts.py` | câu hỏi, Điều, mốc | Điều quy tắc ngày nghỉ, lịch đã tính | Không |
-| `write_answer` | `write_answer.py` | Điều, câu hỏi, câu tìm kiếm, lịch | bản nháp, bảng mã khối, dữ kiện khoảng, ý định | Có |
-| `check_citations` | `check_answer.py` | bản nháp, Điều, bảng mã, dữ kiện | căn cứ đã kiểm, con số chưa có căn cứ, có căn cứ hay không, kết quả guardrail, bản chữ | Không |
-| `save_answer` | `answer_graph.py` | toàn bộ | `questions`, `answers`, `usage_log`, `model_calls` | Không |
+| `understand_question` | `frame_question.py` | câu hỏi, lượt trước (`PreviousTurn`: câu tìm, mốc) | `QuestionFrame`: mốc (+ nguồn), loại thuế (từ khoá), loại tin nhắn, thuật ngữ khái niệm, câu tìm viết lại, ý định | Định tuyến (T=0, JSON schema, ~300 token) — trừ câu chào, câu khái niệm nhận bằng quy tắc |
+| câu mẫu | `answer_simple_questions.py` | loại tin nhắn | câu mẫu theo loại (chào, nói về app, ngoài thuế) | Không |
+| `look_up_definition` | `answer_simple_questions.py` | thuật ngữ, mốc | Điều định nghĩa + bản nháp = câu định nghĩa nguyên văn; không thấy → tìm thường | Không |
+| `split_question` | `frame_question.py` | khung | khung với 2–5 câu tìm (câu dài hoặc nhiều dấu hỏi) | Chỉ khi cần tách |
+| `search_articles` | `search_articles.py` | các câu tìm, mốc | `SearchResult`: ≤ 5 Điều (câu nhiều ý ≤ 8), chỗ tuyên bố chấm dứt khoản thu, cảnh báo tìm theo nghĩa | Embedding |
+| `add_referenced_articles` | `add_referenced_articles.py` | Điều, chỗ chấm dứt, mốc | thêm ≤ 2 Điều được dẫn chiếu trong cùng văn bản, khoản chấm dứt khoản thu | Không |
+| `add_deadline_rule` | `compute_facts.py` | câu hỏi, Điều, mốc | thêm Điều quy tắc ngày nghỉ, lịch đã tính | Không |
+| `pack_context` | `pack_context.py` | khung, Điều, lịch | `ContextPackage`: ngữ cảnh `<doan>`, bảng mã khối, dữ kiện khoảng — đúng thứ model viết sẽ đọc | Không |
+| `write_answer` | `write_answer.py` | gói ngữ cảnh | `Draft`: bản nháp JSON, lời gọi model | Có |
+| `check_citations` | `check_answer.py` | bản nháp, gói ngữ cảnh | `CheckedAnswer`: căn cứ đã kiểm, con số chưa có căn cứ, có căn cứ hay không, kết quả guardrail | Không |
+| `save_answer` | `answer_question.py` | kết quả mọi tầng | `questions` (kèm `khung`), `answers`, `usage_log`, `model_calls` | Không |
 
-State là `AnswerState` (TypedDict) trong `answer_graph.py`. State chỉ giữ thứ các bước sau cần (ô hiểu câu hỏi, id các Điều, bản nháp, kết quả kiểm) — không nhét chữ luật vào state; bước nào cần chữ thì đọc lại bằng `load_articles`.
+Hàm điều phối `answer_question` nối các tầng và trả `AnsweredQuestion` (kết quả mọi tầng, bản chữ, id đã lưu); `answer_in_conversation` đọc lượt trước của cuộc hội thoại, trả lời, lưu. Mỗi tầng chỉ nhận đúng thứ nó cần. Kết quả tầng không chứa chữ luật (chỉ id và thông tin Điều; tầng nào cần chữ thì đọc lại bằng `load_articles`), trừ gói ngữ cảnh — đúng chữ đưa model. Sau mỗi bước, hàm gọi lại `on_step(tên bước, kết quả)` báo tiến độ (web hiện tên bước; khung debug của quản trị hiện vài ô của kết quả); chữ đang viết đi qua `on_text`. Lỗi kết nối (Postgres, embedding, model trên máy) thử lại tối đa 3 lần; mỗi bước có giới hạn thời gian (`run_step`).
 
 ## Hiểu câu hỏi
 
@@ -54,7 +56,7 @@ State là `AnswerState` (TypedDict) trong `answer_graph.py`. State chỉ giữ t
   - `cau_tim`: câu hỏi viết lại đầy đủ — viết đủ chữ viết tắt ("bn" → "bao nhiêu"), ghép ý của câu trước khi tin nhắn hỏi tiếp, dùng thuật ngữ luật, không thêm dữ kiện. Dùng để tìm Điều và để nhận ý định; model viết vẫn đọc câu gốc.
   - Câu chào rõ ràng ("alo", "xin chào") và câu khái niệm ("thuế là gì") nhận bằng quy tắc, không gọi model. Lời gọi định tuyến lỗi → coi là câu hỏi thuế với câu gốc.
 - **Loại thuế** (từ khoá): chỉ để ghi lại và hiện ngữ cảnh, không lọc tìm kiếm.
-- **Hỏi nối tiếp:** mỗi cuộc hội thoại là một `thread_id`; câu tìm kiếm của lượt trước đi vào lời gọi định tuyến, model quyết định tin nhắn có hỏi tiếp không — không đưa cả lịch sử vào model.
+- **Hỏi nối tiếp:** mỗi cuộc hội thoại là một `thread_id`; câu tìm kiếm của lượt trước (đọc từ `questions.khung` của câu hỏi trước trong cùng cuộc hội thoại) đi vào lời gọi định tuyến, model quyết định tin nhắn có hỏi tiếp không — không đưa cả lịch sử vào model. Hỏi tiếp mà tin nhắn không nêu mốc → dùng mốc của lượt trước. Tin nhắn không phải câu hỏi thuế không làm "câu trước" của lượt sau.
 - **Ý định** (`answer_policies.py`, quy tắc theo dạng câu, tính trên `cau_tim`): `xac_nhan`, `muc_phat`, `thoi_han`, `ho_so_dieu_kien`, `dinh_muc`, `khac`. Mỗi ý định có một dòng gợi ý mềm cho câu đầu trong prompt và một phép kiểm câu đầu (chế độ đo). Câu không có từ để hỏi không bị ép thành `xac_nhan`.
 
 ## Tìm Điều
@@ -103,11 +105,11 @@ State là `AnswerState` (TypedDict) trong `answer_graph.py`. State chỉ giữ t
 - Độ dài: `tra_loi` một câu (≤ 300 ký tự); `giai_thich` 1–2 câu (≤ 350 ký tự). Chuỗi chạm giới hạn thì grammar cắt giữa câu → code bỏ câu dở, giữ tới dấu kết câu cuối. Model ngoài không cắt theo độ dài — giới hạn chỉ nằm trong prompt.
 - Câu nhiều ý: `tung_y` (một câu trả lời cho mỗi ý) thay cho `tra_loi` + `giai_thich`.
 - Prompt hệ thống chung + một dòng hướng dẫn theo ý định + một ví dụ ngắn về cách viết (lời của model, câu tự nhiên, không chép câu luật). Văn phong do prompt dẫn, không do khuôn trong code; guardrail không sửa câu chữ, chỉ bỏ thứ không phải chữ của câu trả lời (ký tự lạ, dấu giữ chỗ, mã khối có dấu chấm). Thông số lấy mẫu theo model (`config.SAMPLING_BY_MODEL`).
-- Câu trả lời chạy ra từng chữ qua `get_stream_writer` của LangGraph, luôn mang nhãn "Đang viết — chưa kiểm căn cứ"; bản đã kiểm thay thế khi xong.
+- Câu trả lời chạy ra từng chữ qua hàm gọi lại `on_text` của luồng, luôn mang nhãn "Đang viết — chưa kiểm căn cứ"; bản đã kiểm thay thế khi xong.
 
 ## Gọi model
 
-Một chỗ: `call_model.py` (quy tắc bất biến số 7). Node chỉ gọi `ask_model_for_json` / `stream_model_json`, không biết model ở đâu.
+Một chỗ: `call_model.py` (quy tắc bất biến số 7). Tầng chỉ gọi `ask_model_for_json` / `stream_model_json`, không biết model ở đâu.
 
 - **Thứ tự thử** (`LLM_PROVIDERS`, danh sách cách nhau bằng dấu phẩy): `cloudflare` (Workers AI, `CLOUDFLARE_MODEL`) → `openrouter` (`OPENROUTER_MODEL`, chỉ model `:free`). Không ghi thì tự lấy những nơi đã có khoá theo thứ tự đó; chưa có khoá nào thì dùng `local` (Qwen3.5-2B trên `llm`) và ghi cảnh báo vào log. `local` không nằm sau nơi gọi khác — không dùng model nhỏ làm dự phòng. Đo một nơi riêng: `LLM_PROVIDERS=cloudflare` (hoặc `openrouter`) để lỗi lộ ra thay vì bị che.
 - **OpenRouter chỉ miễn phí:** tên model phải tận cùng `:free` (config từ chối tên khác lúc khởi động) và không gửi danh sách model dự phòng — OpenRouter tính tiền nếu chuyển sang model trả phí. Mặc định gửi `provider.data_collection: deny` (`OPENROUTER_DATA_COLLECTION`): chỉ đi tới nhà cung cấp không thu dữ liệu; không còn nhà cung cấp nào phù hợp thì OpenRouter trả 404 → ghi lỗi cấu hình, email quản trị.
@@ -137,9 +139,7 @@ Mỗi phép kiểm ghi một dòng cùng dạng vào `guardrail_checks`: `{tang,
 
 ## Lưu
 
-Chỉ bước cuối (`save_answer`) ghi database, trong một transaction: `questions`, `answers` (bản chính thức, đã kiểm), `usage_log`, `model_calls` (đúng request gửi model và chữ model trả). Lý do: thử lại và `interrupt` chạy lại node từ đầu — ghi giữa chừng sẽ bị lặp.
-
-Quy tắc dùng LangGraph: `answers` là bản ghi chính thức, checkpoint chỉ là trạng thái lúc chạy; `questions.thread_id` nối hai nơi; `durability="async"`; `LANGGRAPH_STRICT_MSGPACK=true`; ghim phiên bản LangGraph; xoá lịch sử phải xoá cả hai nơi. `RetryPolicy` chỉ cho lỗi kết nối, không thử lại khi model trả lời kém.
+Chỉ bước cuối (`save_answer`) ghi database, trong một transaction: `questions` (kèm `khung` — khung câu hỏi của lượt này: lượt sau đọc để hỏi nối tiếp, bộ đo đọc để chấm tầng hiểu câu hỏi), `answers` (bản chính thức, đã kiểm), `usage_log`, `model_calls` (đúng request gửi model và chữ model trả). Lý do: thử lại chạy lại bước từ đầu — ghi giữa chừng sẽ bị lặp; câu bị dừng giữa chừng không để lại bản ghi nửa vời. Đo (`measure_answers`) thì không lưu: bộ đo không được lẫn vào lịch sử hỏi đáp thật.
 
 ## Thêm hoặc đổi
 
@@ -148,7 +148,8 @@ Quy tắc dùng LangGraph: `answers` là bản ghi chính thức, checkpoint ch�
 | Thêm một ý định | một dòng trong `POLICIES` (`answer_policies.py`) + một ca trong bài tự kiểm |
 | Đọc thêm một dạng biểu thức (ngày, tiền, dẫn chiếu) | `read_legal_expressions.py` + bài tự kiểm (cả cặp diễn đạt) |
 | Thêm một dữ kiện code tính | `compute_facts.py`, đưa vào `<du_kien>` trong `write_answer.facts_block` |
-| Thêm một guardrail | `check_answer.py` (hoặc node riêng), ghi bằng `guardrail_result`; thêm dòng vào `../danh-gia.md` |
+| Thêm một guardrail | `check_answer.py`, ghi bằng `guardrail_result`; thêm dòng vào `../danh-gia.md` |
+| Đổi prompt của một tầng | hằng số prompt trong module của tầng đó (`frame_question.py`, `write_answer.py`); đo lại tầng đó và cả luồng |
 | Đổi cách hiện câu trả lời | `present_answer.py` + `app/web/static/hoi.js` |
 | Đổi model | Cloudflare: `CLOUDFLARE_MODEL`; OpenRouter: `OPENROUTER_MODEL` (chỉ `:free`); trên máy: `LLM_MODEL_FILE`, `LLM_MODEL`. Model mới thì thêm vào `config.SAMPLING_BY_MODEL` (thông số theo model card), đo lại |
 
@@ -156,5 +157,5 @@ Sau mỗi thay đổi: bài tự kiểm của file đã sửa (`python -m app.an
 
 ## Chạy thử
 
-- `bash scripts/chat_demo.sh` — chat trong terminal, in state sau từng bước (`/moi`, `/lichsu`, `/thoat`).
+- `bash scripts/chat_demo.sh` — chat trong terminal, in kết quả sau từng bước (`/moi`, `/lichsu` — khung các câu đã lưu của cuộc hội thoại, `/thoat`).
 - Web: khung debug sau mỗi bước, chỉ cho tài khoản quản trị (`ung-dung-web.md`).

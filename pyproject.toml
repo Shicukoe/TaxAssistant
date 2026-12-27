@@ -17,10 +17,8 @@ ingest = [
 ]
 # điều phối pipeline dữ liệu (app/pipeline)
 pipeline = ["dagster>=1.13,<1.14", "dagster-webserver>=1.13,<1.14"]
-# luồng trả lời (app/answer). LangGraph ghim đúng phiên bản: thư viện đổi nhanh, checkpoint lưu dạng đóng gói.
+# luồng trả lời (app/answer) và web
 answer = [
-    "langgraph==1.2.16",
-    "langgraph-checkpoint-postgres==3.2.0",
     "httpx>=0.28,<0.29",
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",

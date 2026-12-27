@@ -35,7 +35,7 @@ flowchart LR
 - **Citations by reference, not by generation.** Articles are stored as numbered blocks (`1.4.a` = point a, clause 4). The model returns block codes under a JSON schema; code inserts the original text. A quote that does not match the stored text is dropped.
 - **Time-aware retrieval.** Documents carry validity dates and links (consolidates, replaces, amends, repeals). Search returns only provisions in force at the question's date, or labels them.
 - **Deterministic facts.** Code, not the model, maps numbers to brackets ("75 days late" → 61–90 days), shifts deadlines past weekends and holidays, and checks each amount in the answer against the quoted text.
-- **Fixed graph, not an agent.** Every answer passes the same steps and checks (LangGraph). Blue steps call the model; green steps are plain code. Checks and their rationale: [`docs/danh-gia.md`](docs/danh-gia.md).
+- **Fixed layers, not an agent.** Every answer passes the same steps and checks; each layer is a plain async function with a typed input and output, and owns its own prompt. Blue steps call the model; green steps are plain code. Checks and their rationale: [`docs/danh-gia.md`](docs/danh-gia.md).
 
 **Data.** About 2,850 central-government tax documents (laws, decrees, circulars, official letters) split into ~18,000 articles, pulled weekly from the national legal database by a Dagster pipeline that keeps every original file.
 
@@ -58,7 +58,7 @@ flowchart LR
 |---|---|
 | Writing model | Gemma 4 26B on Cloudflare Workers AI; free Gemma 4 on OpenRouter as automatic fallback. Only the question and law excerpts leave the server |
 | Retrieval | PostgreSQL 18 full-text (`unaccent`) + pgvector; BGE-M3 embeddings on llama.cpp, CPU |
-| Orchestration | LangGraph (answers), Dagster (data pipeline), Apache Tika (Word / PDF) |
+| Orchestration | Plain async functions (answers), Dagster (data pipeline), Apache Tika (Word / PDF) |
 | Web | FastAPI, Jinja2, plain JavaScript; streamed answers in a server-side queue; strict CSP |
 | Accounts | Argon2id, email one-time codes, admin approval for new accounts |
 | Hosting | Docker Compose on a CPU-only home server. Private access over Tailscale; public access through Vercel → Tailscale Funnel, gated by a shared secret. GitHub Actions checks every push; the server deploys only passing commits |

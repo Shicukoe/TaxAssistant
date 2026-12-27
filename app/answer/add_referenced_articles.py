@@ -18,7 +18,7 @@ from psycopg.rows import dict_row
 from app import config
 from app.answer.load_articles import FROM_SQL, SELECT_COLUMNS, load_chunk_texts
 from app.answer.read_legal_expressions import REFERENCE, SOURCE_LABEL
-from app.answer.write_answer import MAX_CHARS_PER_ARTICLE
+from app.answer.pack_context import MAX_CHARS_PER_ARTICLE
 
 MAX_REFERENCED = 2  # vừa ngữ cảnh 16K token cùng các Điều tìm được (write_answer.CONTEXT_CHAR_BUDGET)
 MAX_CEASING = 1  # khoản tuyên bố chấm dứt khoản thu — một khoản ngắn, đủ trả lời "còn phải nộp không"
@@ -100,16 +100,15 @@ async def ceasing_articles(conn, sources: list[dict], as_of, have: set[int]) -> 
     return added
 
 
-async def add_referenced_articles(state: dict) -> dict:
-    """Node LangGraph: thêm vào cuối `articles` tối đa MAX_REFERENCED Điều được dẫn chiếu, và khoản tuyên bố chấm dứt
-    khoản thu của các văn bản tìm được."""
-    articles = state.get("articles") or []
+async def add_referenced_articles(articles: list[dict], ceased_sources: list[dict], as_of_date: str) -> list[dict]:
+    """`articles` thêm vào cuối tối đa MAX_REFERENCED Điều được dẫn chiếu, và khoản tuyên bố chấm dứt khoản thu của các
+    văn bản tìm được (`ceased_sources`, search_articles)."""
     native = [a for a in articles if a["text_origin"] == "native"]  # chữ OCR không trích được — dẫn chiếu cũng bỏ
     texts = await load_chunk_texts([a["chunk_id"] for a in native])
     have = {a["chunk_id"] for a in articles}
     added: list[dict] = []
     async with await psycopg.AsyncConnection.connect(config.DATABASE_CONNECTION, row_factory=dict_row) as conn:
-        added += await ceasing_articles(conn, state.get("ceased_sources") or [], state["as_of_date"], have)
+        added += await ceasing_articles(conn, ceased_sources, as_of_date, have)
         cursor = await conn.execute(AMENDING_DOCUMENTS_SQL, {"ids": [a["document_id"] for a in native]})
         amending = {row["id"] for row in await cursor.fetchall()}
         for article in native:
@@ -134,7 +133,7 @@ async def add_referenced_articles(state: dict) -> dict:
                     "dieu_ten": row["dieu_ten"], "score": 0.0, "nguon": [f"dan_chieu tu [{number}]"],
                     "dan_chieu": {"tu_doan": number, "khoan": clause if span else None, "vi_tri": span},
                 })
-    return {"articles": articles + added} if added else {}
+    return articles + added
 
 
 def self_check() -> None:

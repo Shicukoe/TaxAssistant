@@ -12,7 +12,7 @@ Chatbot tra cứu pháp luật thuế Việt Nam chạy trên một máy chủ c
                                                              Cloudflare Workers AI · lỗi thì OpenRouter (model miễn phí)
                                                                                           ▲ (model viết)
                     ┌────────────────────────── máy chủ (Docker Compose) ─────────────────┼─────────┐
- trình duyệt ──HTTPS──► tailscale serve ──► web (FastAPI) ──► luồng trả lời (LangGraph) ──┘         │
+ trình duyệt ──HTTPS──► tailscale serve ──► web (FastAPI) ──► luồng trả lời (các tầng) ───┘         │
  (mạng riêng)       │                        │      ▲                │        │                      │
                     │                        │      │                │        └──► embed (BGE-M3)    │
                     │                        ▼      │                ▼                               │
@@ -71,7 +71,7 @@ internet:    trình duyệt ──HTTPS──► <tên>.vercel.app ──(gắn 
 | Model viết | Cloudflare Workers AI, model chọn bằng bài đo (`CLOUDFLARE_MODEL`, `danh-gia.md` mục 5); dự phòng: model miễn phí (`:free`) trên OpenRouter (`OPENROUTER_MODEL`). Qwen3.5-2B (Apache-2.0, GGUF `Q4_K_M`, `llama-server`) chỉ chạy khi chưa có khoá model ngoài nào, hoặc trên máy viết code | Viết câu trả lời; tách câu nhiều ý; phân loại câu hỏi khi từ khoá không ra |
 | Chạy model | Workers AI, OpenRouter (đều API kiểu OpenAI; JSON schema chỉ "cố gắng" nên code kiểm lại); llama.cpp `llama-server` cho Qwen3.5-2B | `llama-server`: API kiểu OpenAI, ép đầu ra theo JSON schema (grammar), tham số là cờ lệnh rõ ràng. Trên CPU nhanh hơn OpenVINO GenAI; ONNX Runtime GenAI chưa chạy được Qwen3.5 (`danh-gia.md`, Số đo) |
 | Đọc file đính kèm | Apache Tika 4.1.0 trên Java 21 | `.doc`, RTF, PDF → XHTML → dòng chữ |
-| Điều phối trả lời | LangGraph `StateGraph` + checkpointer Postgres | Đồ thị cố định, hội thoại nhiều lượt, stream tiến độ và chữ |
+| Điều phối trả lời | Hàm async tuần tự, không thư viện điều phối | Mỗi tầng một hàm có hợp đồng vào / ra (dataclass); luồng cố định, không agent; lượt trước đọc từ khung câu hỏi đã lưu; tiến độ và chữ đang viết đi qua hàm gọi lại |
 | Điều phối pipeline | Dagster | Mỗi công đoạn một asset, log riêng, bài kiểm chất lượng dữ liệu |
 | Đóng gói | Docker Compose: `db`, `embed`, `web` (+ `pipeline` khi cập nhật dữ liệu, `llm` khi chưa có khoá model ngoài); mặc định CPU, `docker-compose.gpu.yml` cho GPU NVIDIA | Một lệnh dựng đủ trên máy chủ |
 | Truy cập | Mạng riêng: Tailscale `serve`. Internet: Vercel (chỉ cấu hình chuyển tiếp, gắn mã bí mật) → Tailscale Funnel → cổng internet riêng của web | Không cần tên miền; trình duyệt chỉ thấy địa chỉ `vercel.app`; cổng internet chặn mọi yêu cầu thiếu mã bí mật trước cả bước đăng nhập; tắt bằng một lệnh |

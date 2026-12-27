@@ -4,7 +4,7 @@
 
 Văn bản ghi "chậm nhất là ngày 31 tháng 10"; năm 2026 ngày đó là thứ Bảy, nên theo quy tắc ngày nghỉ (Điều 3 Nghị định
 252/2026/NĐ-CP) hạn là thứ Hai 02/11/2026. Model nhỏ không tự tính thứ trong tuần → code tính (quy tắc bất biến số 12):
-  - add_deadline_rule (node, trước khi viết): câu hỏi về thời hạn → thêm Điều quy tắc ngày nghỉ còn hiệu lực tại mốc vào
+  - add_deadline_rule (trước khi đóng gói ngữ cảnh): câu hỏi về thời hạn → thêm Điều quy tắc ngày nghỉ còn hiệu lực tại mốc vào
     ngữ cảnh, tính sẵn lịch cho ngày "D tháng M" trong các đoạn tìm được (và ngày trong câu hỏi) ở năm của mốc;
   - with_calendar_notes (gọi trong check_answer): kết luận nhắc một ngày nghỉ mà chưa nêu ngày lùi → thêm dòng lịch.
 Chỉ tính thứ Bảy, Chủ nhật và ngày lễ dương lịch cố định; Tết âm lịch, Giỗ Tổ, ngày nghỉ bù chưa tính.
@@ -116,18 +116,18 @@ def dated_value(match: re.Match) -> date | None:
         return None
 
 
-async def add_deadline_rule(state: dict) -> dict:
-    """Node LangGraph. Câu hỏi không nói về thời hạn → không làm gì."""
-    if not DEADLINE_WORDS.search(remove_diacritics(state["question"])):
-        return {"calendar_notes": []}
-    articles = state.get("articles") or []
+async def add_deadline_rule(question: str, articles: list[dict], as_of_date: str) -> tuple[list[dict], list[dict]]:
+    """(Điều, lịch ngày nghỉ): câu hỏi về thời hạn → thêm Điều quy tắc ngày nghỉ, tính lịch. Không nói về thời hạn →
+    giữ nguyên, lịch rỗng."""
+    if not DEADLINE_WORDS.search(remove_diacritics(question)):
+        return articles, []
     async with await psycopg.AsyncConnection.connect(config.DATABASE_CONNECTION, row_factory=dict_row) as conn:
-        rule = await (await conn.execute(HOLIDAY_RULE_SQL, {"as_of": state["as_of_date"]})).fetchone()
+        rule = await (await conn.execute(HOLIDAY_RULE_SQL, {"as_of": as_of_date})).fetchone()
     if rule is not None and rule["chunk_id"] not in {a["chunk_id"] for a in articles}:
         articles = articles + [{**rule, "score": 0.0, "nguon": ["quy_tac_ngay_nghi"]}]
     texts = await load_chunk_texts([a["chunk_id"] for a in articles])
-    year = date.fromisoformat(str(state["as_of_date"])[:10]).year
-    return {"articles": articles, "calendar_notes": calendar_notes(state["question"], list(texts.values()), year)}
+    year = date.fromisoformat(str(as_of_date)[:10]).year
+    return articles, calendar_notes(question, list(texts.values()), year)
 
 
 def with_calendar_notes(conclusion: str, question: str, notes: list[dict], year: int) -> str:

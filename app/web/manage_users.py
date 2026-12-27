@@ -9,7 +9,7 @@ việc duyệt tài khoản mới (approve_accounts.py); đổi quyền chỉ b�
                                                                     trang duyệt không vào được, ví dụ máy chủ dựng mới
     python -m app.web.manage_users --nhan-hoi-thoai-cu <email>     gán mọi hội thoại chưa có chủ cho tài khoản này
     python -m app.web.manage_users --xoa-hoi-thoai <thread_id>      xoá hẳn một cuộc hội thoại (câu hỏi, câu trả lời,
-                                                                    đánh giá, lời gọi model, checkpoint)
+                                                                    đánh giá, lời gọi model, checkpoint cũ)
 """
 
 import sys
@@ -20,7 +20,9 @@ from psycopg import sql
 from app import config
 
 FLAG_COLUMNS = {"--quan-tri": "is_admin", "--huan-luyen": "allow_training"}
-CHECKPOINT_TABLES = ("checkpoint_writes", "checkpoint_blobs", "checkpoints")  # bảng do LangGraph .setup() tạo
+# Bảng checkpoint cũ của LangGraph — luồng trả lời không còn dùng; còn trên máy chủ cũ cho tới migration xoá, database
+# dựng mới không có (docs/thanh-phan/co-so-du-lieu.md)
+CHECKPOINT_TABLES = ("checkpoint_writes", "checkpoint_blobs", "checkpoints")
 
 
 def list_users(conn: psycopg.Connection) -> None:
@@ -82,8 +84,9 @@ def main() -> None:
                 # answers, model_calls, answer_feedback xoá theo khoá ngoại ON DELETE CASCADE từ questions
                 questions = conn.execute("delete from questions where thread_id = %s", (thread_id,)).rowcount
                 for table in CHECKPOINT_TABLES:
-                    conn.execute(sql.SQL("delete from {} where thread_id = %s").format(sql.Identifier(table)),
-                                 (thread_id,))
+                    if conn.execute("select to_regclass(%s)", (table,)).fetchone()[0] is not None:
+                        conn.execute(sql.SQL("delete from {} where thread_id = %s").format(sql.Identifier(table)),
+                                     (thread_id,))
                 conn.execute("delete from conversations where thread_id = %s", (thread_id,))
             print(f"Đã xoá hẳn {questions} câu hỏi của cuộc hội thoại {thread_id}.")
         else:

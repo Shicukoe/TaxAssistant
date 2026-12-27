@@ -56,15 +56,16 @@
 
 - FastAPI + template Jinja2 render từ server; JS thuần chỉ khi cần tương tác trên trình duyệt. Không bước build.
 - Route chỉ nhận yêu cầu, kiểm đầu vào, gọi xuống tầng tìm kiếm/trả lời, rồi render. Không gọi model hay viết SQL trong route.
-- **Luồng trả lời bằng LangGraph:** mỗi bước là một node — hàm **async** nhận state (TypedDict) và trả dict chứa phần cập nhật (đúng chữ ký trong mã nguồn `StateGraph`). Async vì `TimeoutPolicy` dựa vào huỷ asyncio; node đồng bộ bị chặn thì timeout không chạy.
-- Node không ghi database giữa chừng; chỉ node cuối ghi `questions`/`answers`. Lý do: `interrupt` và thử lại chạy lại node từ đầu — tác dụng phụ trước đó sẽ bị lặp.
-- State chỉ chứa thứ cần cho các bước sau (ô hiểu câu hỏi, id các đoạn tìm được, bản nháp, kết quả guardrail) — không nhét cả văn bản luật vào state. **Ngoại lệ:** usage của mỗi lời gọi model mang theo `request` (đúng body gửi `llama-server`) và `output` (chữ model trả) để node cuối ghi `model_calls` — node không được ghi database giữa chừng, nên đây là đường duy nhất giữ được đúng ngữ cảnh model đã nhận. Debug không hiện hai ô này.
-- `RetryPolicy` chỉ cho lỗi kết nối (`llama-server`, Postgres), không thử lại khi model trả lời kém.
+- **Luồng trả lời là các tầng nối tiếp** (`app/answer/answer_question.py`, `thanh-phan/luong-tra-loi.md`): mỗi tầng là một hàm **async** nhận tham số rõ ràng và trả một dataclass — hợp đồng của tầng, đặt trong module của tầng sinh ra nó. Tầng không đọc / ghi state chung, không nhận kết quả của mọi tầng trước, chỉ nhận đúng thứ nó cần. Async vì giới hạn thời gian mỗi bước dựa vào huỷ asyncio (`asyncio.timeout`); hàm đồng bộ bị chặn thì không huỷ được.
+- **Prompt của tầng nào nằm trong module của tầng đó.** Không module nào import chữ prompt của tầng khác; guardrail không so với chữ trong prompt. Sửa prompt một tầng thì chỉ bộ đo của tầng đó và bộ đo cả luồng phải chạy lại.
+- Các tầng không ghi database; chỉ bước lưu cuối cùng ghi `questions` / `answers` / `usage_log` / `model_calls` trong một transaction. Lý do: thử lại chạy lại tầng từ đầu — ghi giữa chừng sẽ bị lặp; câu bị dừng giữa chừng không để lại bản ghi nửa vời.
+- Kết quả của tầng không chứa cả văn bản luật (chỉ id và thông tin Điều; tầng nào cần chữ thì đọc lại bằng `load_articles`) — trừ gói ngữ cảnh, vốn là đúng chữ đưa model. Usage của mỗi lời gọi model mang theo `request` (đúng body gửi model) và `output` (chữ model trả) để bước lưu ghi `model_calls` — đường duy nhất giữ được đúng ngữ cảnh model đã nhận. Debug không hiện hai ô này.
+- Thử lại chỉ cho lỗi kết nối (Postgres, embedding, model trên máy) — tối đa 3 lần (`answer_question.run_step`); không thử lại khi model trả lời kém.
 - **Mọi lời gọi model gửi rõ thông số lấy mẫu** — không dựa vào mặc định của server. Viết câu trả lời: `config.LLM_ANSWER_TEMPERATURE` + `LLM_TOP_P`, `LLM_TOP_K` (chọn theo model trong `config.SAMPLING_BY_MODEL`, `.env` ghi đè được), `LLM_SEED`, `LLM_ANSWER_MAX_TOKENS`; phân loại: `config.LLM_CLASSIFY_TEMPERATURE` (0). Không bật phạt lặp (`presence_penalty`, `repeat_penalty`) — làm sai chữ trong đoạn trích. Lý do và nguồn: `danh-gia.md`.
 - **Async trên Windows:** psycopg async không chạy với `ProactorEventLoop` mặc định của Windows (tài liệu psycopg) → chạy bằng `asyncio.run(..., loop_factory=asyncio.SelectorEventLoop)`.
-- Gọi `llama-server` bằng `httpx.AsyncClient` (async, có timeout); usage của từng lời gọi giữ trong state, bước cuối mới ghi `usage_log`.
+- Gọi model bằng `httpx.AsyncClient` (async, có timeout); usage của từng lời gọi giữ trong kết quả của tầng, bước lưu mới ghi `usage_log`.
 - **uvicorn trên Windows tự chọn `ProactorEventLoop`** (mã nguồn uvicorn 0.54, `loops/asyncio.py`) → không chạy `uvicorn` bằng dòng lệnh; chạy `uvicorn.Server(config).serve()` trong `asyncio.run(..., loop_factory=SelectorEventLoop)` (`app/web/server.py`).
-- Mỗi lúc chỉ chạy một câu hỏi (khoá `asyncio.Lock`): `llama-server` chạy `-np 1`, checkpointer dùng một kết nối Postgres.
+- Mỗi lúc chỉ chạy một câu hỏi (hàng đợi `run_answer_jobs.py`): gói miễn phí của model ngoài giới hạn số lượt gọi mỗi phút; model trên máy chạy một slot.
 - Template Jinja2 tự thoát HTML (`autoescape`) — chữ văn bản luật và câu hỏi không bao giờ được chèn bằng `|safe`.
 - **Đăng nhập và phiên** (`architecture.md`, Truy cập và phân quyền):
   - Route mới mặc định cần đăng nhập (middleware). Thêm đường dẫn công khai = sửa `PUBLIC_PATHS` trong `server.py`, có lý do. Đường dẫn chỉ cho quản trị = thêm vào `ADMIN_PATHS` — không kiểm quyền rải rác trong route.
@@ -88,7 +89,7 @@
 - `app/db/` — schema, migration, tạo user, bài tự kiểm database
 - `app/ingest/` — tải, tách, nạp văn bản; mỗi file một việc, tên là việc đó
 - `app/pipeline/definitions.py` — nối công đoạn thành pipeline Dagster; không chứa logic
-- `scripts/chat_demo.sh` — demo chat trong terminal, in state sau từng bước; lệnh `/moi`, `/lichsu`, `/thoat`
+- `scripts/chat_demo.sh` — demo chat trong terminal, in kết quả sau từng tầng; lệnh `/moi`, `/lichsu`, `/thoat`
 - `scripts/run_model_server.sh` — chạy `llama-server`; mỗi cờ có chú thích lý do, lấy từ README của đúng bản llama.cpp đang dùng
 - `scripts/run_pipeline.sh` — chạy pipeline / mở giao diện Dagster. Script viết bằng bash (chạy trên Git Bash và Linux); PowerShell chỉ cho việc phải chạy trên Windows của máy host (`scripts/measure_model_speed.ps1`)
 - `data/raw/` — bản gốc tải về, không commit

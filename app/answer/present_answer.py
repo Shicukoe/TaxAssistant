@@ -1,18 +1,21 @@
 """Chỗ duy nhất dựng câu trả lời để hiện (docs/architecture.md, Thư mục):
 
 - render_answer: bản chữ lưu vào answers.text (cũng in ra ở chat_in_terminal);
-- answer_view: dữ liệu gửi trình duyệt khi vừa trả lời xong (từ state của luồng trả lời);
-- turn_view: cùng dạng đó cho một lượt đã lưu (từ database), để trình duyệt dựng bằng một hàm.
+- answer_view: dữ liệu gửi trình duyệt khi vừa trả lời xong (từ kết quả của luồng trả lời — AnsweredQuestion);
+- turn_view: cùng dạng đó cho một lượt đã lưu (từ database), để trình duyệt dựng bằng một hàm;
+- debug_view: kết quả từng tầng cho khung debug (web, chỉ quản trị) và chat_in_terminal.
 Trình duyệt dựng bằng textContent, không chèn HTML. Đổi cách trình bày câu trả lời chỉ sửa ở đây và static/hoi.js.
 
 Chạy bài tự kiểm: python -m app.answer.present_answer --check
 """
 
+from dataclasses import asdict, is_dataclass
+from types import SimpleNamespace
 from urllib.parse import quote
 
 from app.answer.call_model import PROVIDER_NAMES
 from app.answer.frame_question import NOT_TAX_KINDS
-from app.answer.load_articles import provision_anchor
+from app.answer.load_articles import provision_anchor, provision_label
 
 # Dòng cảnh báo trong answers.text — web đọc lại khi mở cuộc hội thoại cũ (saved_unverified_numbers).
 UNVERIFIED_NUMBERS_LINE = "⚠ Con số chưa có căn cứ trong đoạn trích: "
@@ -25,10 +28,10 @@ def is_dropped(citation: dict) -> bool:
     return citation["trang_thai"].startswith("bo_khong") or citation["trang_thai"] == "bo_doan_khong_ton_tai"
 
 
-def render_answer(state: dict, draft: dict, citations: list[dict], unverified_numbers: list[str],
+def render_answer(as_of_date: str, draft: dict, citations: list[dict], unverified_numbers: list[str],
                   has_cause: bool) -> str:
     """Bản chữ: mốc, kết luận, cảnh báo con số, các căn cứ."""
-    lines = [f"Áp dụng tại mốc: {state['as_of_date']}"]
+    lines = [f"Áp dụng tại mốc: {as_of_date}"]
     if not has_cause:
         lines.append("KHÔNG CÓ CĂN CỨ trong dữ liệu đã tìm.")
     lines.append(draft.get("ket_luan", ""))
@@ -119,18 +122,17 @@ def result_view(*, small_talk: bool, answer_id, rating: dict | None, as_of, cont
     }
 
 
-def answer_view(state: dict) -> dict:
-    """Câu trả lời vừa xong, từ state của luồng trả lời. Hỏi nối tiếp → ghi ngữ cảnh mang từ lượt trước."""
-    carried = state.get("label_source") == "luot_truoc"
-    context = (" · ".join(state.get("tax_types") or []) + f" · mốc {vn_date(state.get('as_of_date'))}"
-               if carried else None)
+def answer_view(answered) -> dict:
+    """Câu trả lời vừa xong (answer_question.AnsweredQuestion). Hỏi nối tiếp → ghi ngữ cảnh mang từ lượt trước."""
+    frame, checked = answered.frame, answered.checked
+    context = (" · ".join(frame.tax_types) + f" · mốc {vn_date(frame.as_of_date)}"
+               if frame.label_source == "luot_truoc" else None)
+    write = next(iter(answered.draft.model_calls if answered.draft else []), {})
     return result_view(
-        small_talk=state.get("question_kind") in NOT_TAX_KINDS, answer_id=state.get("answer_id"), rating=None,
-        as_of=state.get("as_of_date"), context=context, has_cause=state.get("has_cause", False),
-        conclusion=(state.get("draft") or {}).get("ket_luan", ""),
-        unverified_numbers=state.get("unverified_numbers", []), citations=state.get("citations", []),
-        fallback_note=next(iter(state.get("write_usage") or []), {}).get("fallback_reason"),
-        written_by=next(iter(state.get("write_usage") or []), {}).get("provider"))
+        small_talk=frame.kind in NOT_TAX_KINDS, answer_id=answered.answer_id, rating=None, as_of=frame.as_of_date,
+        context=context, has_cause=checked.has_cause, conclusion=checked.draft.get("ket_luan", ""),
+        unverified_numbers=checked.unverified_numbers, citations=checked.citations,
+        fallback_note=write.get("fallback_reason"), written_by=write.get("provider"))
 
 
 def turn_view(row: dict) -> dict:
@@ -143,26 +145,63 @@ def turn_view(row: dict) -> dict:
         unverified_numbers=saved_unverified_numbers(row["tra_loi"] or ""), citations=row["citations"] or [])}
 
 
+# Khung debug: ô nào của kết quả mỗi tầng — đủ để thấy lỗi nằm ở tầng nào (hiểu sai / tìm sai / viết sai).
+DEBUG_FIELDS = {
+    "understand_question": ["as_of_date", "as_of_source", "tax_types", "kind", "concept_term", "label_source",
+                            "search_text", "intent"],
+    "look_up_definition": ["articles"],
+    "split_question": ["search_parts"],
+    "search_articles": ["articles", "search_warning"],
+    "add_referenced_articles": ["articles"],
+    "add_deadline_rule": ["calendar_notes", "articles"],
+    "pack_context": ["intent", "range_facts", "unit_table"],
+    "write_answer": ["content", "model_calls"],
+    "check_citations": ["citations", "unverified_numbers", "has_cause", "guardrail_checks"],
+    "save_answer": ["question_id"],
+}
+
+
+def debug_view(step: str, result: object) -> dict:
+    values = asdict(result) if is_dataclass(result) else dict(result or {})
+    view = {}
+    for field_name in DEBUG_FIELDS.get(step, []):
+        value = values.get(field_name)
+        if field_name == "articles":
+            value = [f"{a['score']}  {a['loai']} {a['so_hieu']} — {provision_label(a['dieu_level'], a['dieu_so'])}. "
+                     f"{(a['dieu_ten'] or '')[:60]}  [{', '.join(a.get('nguon', []))}]" for a in value or []]
+        elif field_name == "model_calls":  # request (cả ngữ cảnh gửi model) và output quá dài cho khung debug
+            value = [{k: v for k, v in usage.items() if k not in ("request", "output")} for usage in value or []]
+        elif field_name == "unit_table":
+            value = list(value or {})  # chỉ các mã khối đã đưa model
+        view[field_name] = value
+    return view
+
+
 def self_check() -> None:
-    saved = render_answer({"as_of_date": "2026-10-23"}, {"ket_luan": "Phạt 8–25 triệu"}, [], ["25.000.000", "90"], True)
+    saved = render_answer("2026-10-23", {"ket_luan": "Phạt 8–25 triệu"}, [], ["25.000.000", "90"], True)
     assert saved_unverified_numbers(saved) == ["25.000.000", "90"], "mở lại cuộc hội thoại vẫn thấy cảnh báo"
     assert saved_unverified_numbers("Áp dụng tại mốc: 2026-10-23\nPhạt 8 triệu") == []
     citation = {"trang_thai": "dat", "vi_tri": "khoản 3 Điều 13", "loai": "Nghị định", "so_hieu": "125/2020/NĐ-CP",
                 "trich_dan": "Phạt tiền từ 5.000.000 đồng", "link": "https://x", "document_id": "abc", "chunk_id": 7}
-    text = render_answer({"as_of_date": "2026-10-23"}, {"ket_luan": "Phạt 5–8 triệu"},
-                         [citation, {"trang_thai": "bo_khong_khop"}], [], True)
+    text = render_answer("2026-10-23", {"ket_luan": "Phạt 5–8 triệu"}, [citation, {"trang_thai": "bo_khong_khop"}], [],
+                         True)
     assert legacy_conclusion(text) == "Phạt 5–8 triệu", "bản chữ cũ → chỉ lấy kết luận"
     assert vn_date("2026-12-31") == "31/12/2026" and vn_date(None) == ""
-    state = {"question_kind": "tra_cuu", "as_of_date": "2026-10-23", "has_cause": True, "answer_id": 3,
-             "draft": {"ket_luan": "Phạt 5–8 triệu"}, "citations": [citation, {"trang_thai": "bo_khong_khop"}]}
-    live = answer_view(state)
+    citations = [citation, {"trang_thai": "bo_khong_khop"}]
+    # dạng của answer_question.AnsweredQuestion — chỉ các ô answer_view đọc
+    answered = SimpleNamespace(
+        frame=SimpleNamespace(kind="tra_cuu", as_of_date="2026-10-23", label_source="model", tax_types=[]),
+        checked=SimpleNamespace(has_cause=True, draft={"ket_luan": "Phạt 5–8 triệu"}, unverified_numbers=[],
+                                citations=citations),
+        draft=None, answer_id=3)
+    live = answer_view(answered)
     assert live["can_cu"][0]["link"] == "/van-ban/abc?so_hieu=125/2020/N%C4%90-CP#khoan-3-dieu-13", \
         "link tới đúng khoản, kèm số hiệu để tìm lại văn bản đã nạp lại"
     assert citation_link({"trang_thai": "bo_chu_ocr", "document_id": "abc"}) == "/van-ban/abc"
     assert citation_link({"trang_thai": "dat", "vi_tri": "Điều 1"}) is None, "định dạng cũ, không có document_id"
     assert live["so_trich_dan_bi_bo"] == 1 and live["moc"] == "23/10/2026" and live["ngu_canh"] is None
     row = {"cau_hoi": "q", "kind": "tra_cuu", "answer_id": 3, "verdict": None, "note": None, "as_of_date": "2026-10-23",
-           "has_cause": True, "ket_luan": "Phạt 5–8 triệu", "tra_loi": text, "citations": state["citations"]}
+           "has_cause": True, "ket_luan": "Phạt 5–8 triệu", "tra_loi": text, "citations": citations}
     assert turn_view(row)["ket_qua"] == live, "lượt đã lưu và kết quả trực tiếp cùng một dạng"
     print("PASS")
 

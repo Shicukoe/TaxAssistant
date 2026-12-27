@@ -4,7 +4,7 @@
 - khái niệm ("thuế là gì") → tra thẳng khoản "<thuật ngữ> là …" trong Điều "Giải thích từ ngữ" hoặc Điều mang
   đúng tên khái niệm, của văn bản dùng
   được tại mốc hỏi; kết luận chính là câu định nghĩa, rồi đi tiếp kiểm trích dẫn như mọi câu trả lời.
-  Không thấy → luồng tìm thường (answer_graph).
+  Không thấy → luồng tìm thường (answer_question).
 Cả hai không gọi model nên trả lời gần như tức thì.
 """
 
@@ -69,27 +69,20 @@ DEFINITION_SQL = f"""
     limit 1"""
 
 
-async def reply_small_talk(state: dict) -> dict:
-    """Node LangGraph: câu trả lời mẫu cho tin nhắn không phải câu hỏi thuế (chào, nói về trợ lý, ngoài phạm vi)."""
-    answer = FALLBACK_ANSWERS.get(state.get("question_kind"), SMALL_TALK_ANSWER)
-    return {"articles": [], "draft": {"co_can_cu": False, "ket_luan": answer, "can_cu": []},
-            "citations": [], "unverified_numbers": [], "has_cause": False, "answer_text": answer,
-            "write_usage": [], "guardrail_checks": []}
+def small_talk_answer(kind: str) -> str:
+    """Câu trả lời mẫu cho tin nhắn không phải câu hỏi thuế (chào, nói về trợ lý, ngoài phạm vi)."""
+    return FALLBACK_ANSWERS.get(kind, SMALL_TALK_ANSWER)
 
 
-async def look_up_definition(state: dict) -> dict:
-    """Node LangGraph: định nghĩa trong luật. Không thấy → articles rỗng, answer_graph chuyển sang tìm thường."""
-    term = state.get("concept_term") or ""
+async def look_up_definition(term: str, as_of_date: str) -> tuple[dict, dict] | None:
+    """Định nghĩa trong luật: (Điều chứa định nghĩa, bản nháp có kết luận là câu định nghĩa nguyên văn). Không thấy →
+    None, answer_question chuyển sang tìm thường."""
     # Đã bỏ dấu và chỉ còn [a-z0-9 ] (detect_simple_question) — an toàn để ghép vào biểu thức chính quy.
     pattern = rf"^\s*(\d+(\.\d+)*[.)]|[a-z][)/.])?\s*{re.escape(term)}\s+(la|duoc hieu la)\s"
     async with await psycopg.AsyncConnection.connect(config.DATABASE_CONNECTION, row_factory=dict_row) as conn:
-        row = await (await conn.execute(DEFINITION_SQL, {"pattern": pattern, "term": term, "as_of": state["as_of_date"]})).fetchone()
+        row = await (await conn.execute(DEFINITION_SQL, {"pattern": pattern, "term": term, "as_of": as_of_date})).fetchone()
     if row is None:
-        return {"articles": []}
+        return None
     definition = row.pop("dinh_nghia")
     sentence = NUMBER_PREFIX.sub("", definition, count=1)
-    return {
-        "articles": [row],
-        "draft": {"co_can_cu": True, "ket_luan": sentence, "can_cu": [{"doan": 1, "trich_dan": definition}]},
-        "write_usage": [],
-    }
+    return row, {"co_can_cu": True, "ket_luan": sentence, "can_cu": [{"doan": 1, "trich_dan": definition}]}

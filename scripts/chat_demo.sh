@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Demo chatbot thuế trong terminal: vừa chat vừa xem state sau từng bước.
+# Demo chatbot thuế trong terminal: vừa chat vừa xem kết quả sau từng tầng.
 #
 #   bash scripts/run_model_server.sh     (cửa sổ 1 — model)
 #   bash scripts/chat_demo.sh            (cửa sổ 2 — chat)
 #
-# Lệnh trong lúc chat: /moi (hội thoại mới), /lichsu (state sau từng bước), /thoat
+# Lệnh trong lúc chat: /moi (hội thoại mới), /lichsu (khung câu hỏi đã lưu), /thoat
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && { pwd -W 2>/dev/null || pwd; })"

@@ -32,7 +32,7 @@ Trong Docker, `docker/initdb/` tạo user và extension khi volume database còn
 
 | Bảng | Giữ gì |
 |---|---|
-| `questions` | Câu hỏi, loại, loại thuế, mốc, `thread_id` |
+| `questions` | Câu hỏi, loại, loại thuế, mốc, `thread_id`, khung câu hỏi (`khung`, JSON: câu tìm, các ý, ý định… — lượt sau đọc để hỏi nối tiếp) |
 | `answers` | Bản chữ đã kiểm, kết luận (`ket_luan`), căn cứ (`citations`, JSON), có căn cứ không, thời gian (`duration_ms`) |
 | `usage_log` | Token, thời gian từng lời gọi model |
 | `model_calls` | Đúng request gửi model và chữ model trả — dữ liệu đánh giá / fine-tune (quy tắc bất biến số 15) |
@@ -40,7 +40,7 @@ Trong Docker, `docker/initdb/` tạo user và extension khi volume database còn
 
 **Tài khoản:** `users` (`is_admin`, `allow_training`, `approved_at` — trống là đang chờ duyệt, `disabled_at`), `sessions` (chỉ SHA-256 của mã phiên), `email_codes` (chỉ HMAC của mã OTP), `login_attempts`, `conversations` (chủ sở hữu, `hidden_at`).
 
-**Checkpoint LangGraph** (`checkpoints`, `checkpoint_blobs`, `checkpoint_writes`, `checkpoint_migrations`, do `PostgresSaver.setup()` tạo): trạng thái lúc chạy, gồm bản nháp trước guardrail. Không hiện câu trả lời từ đây.
+**Bảng checkpoint cũ** (`checkpoints`, `checkpoint_blobs`, `checkpoint_writes`, `checkpoint_migrations` — của thư viện LangGraph, luồng trả lời không còn dùng): không đọc, không ghi; còn trên máy chủ cho tới migration xoá. Xoá hẳn một cuộc hội thoại (`manage_users --xoa-hoi-thoai`) vẫn xoá cả dòng trong các bảng này nếu còn.
 
 ## Quy tắc
 

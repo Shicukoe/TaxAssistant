@@ -1,12 +1,12 @@
 """Hàng đợi câu hỏi (docs/thanh-phan/ung-dung-web.md, Ranh giới).
 
-Mỗi câu hỏi là một việc; một worker chạy lần lượt từng việc qua đồ thị trả lời (llama-server chạy một slot,
-checkpointer dùng một kết nối). Việc chạy tách khỏi kết nối của trình duyệt: F5, chuyển trang, mất mạng giữa chừng
-không huỷ việc — trình duyệt chỉ theo dõi (follow), nối lại thì nhận lại mọi dòng từ đầu. Mỗi người tối đa một việc
-chưa xong (như ChatGPT / Claude: đang trả lời thì nút Gửi thành nút Dừng).
+Mỗi câu hỏi là một việc; một worker chạy lần lượt từng việc qua luồng trả lời (answer_question.answer_in_conversation)
+— gói miễn phí của model ngoài giới hạn số lượt gọi mỗi phút. Việc chạy tách khỏi kết nối của trình duyệt: F5, chuyển
+trang, mất mạng giữa chừng không huỷ việc — trình duyệt chỉ theo dõi (follow), nối lại thì nhận lại mọi dòng từ đầu.
+Mỗi người tối đa một việc chưa xong (như ChatGPT / Claude: đang trả lời thì nút Gửi thành nút Dừng).
 
 Hàng đợi nằm trong bộ nhớ của web: khởi động lại web thì mất việc đang chờ. Việc xong giữ KEEP_FINISHED_SECONDS để
-trình duyệt nối lại lấy kết quả; câu trả lời chính thức đã ghi database ở bước cuối của đồ thị (save_answer).
+trình duyệt nối lại lấy kết quả; câu trả lời chính thức đã ghi database ở bước cuối của luồng (save_answer).
 """
 
 import asyncio
@@ -15,12 +15,12 @@ import logging
 import time
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 from app.answer.call_model import ModelUnavailableError
-from app.answer.load_articles import provision_label
-from app.answer.present_answer import answer_view
+from app.answer.present_answer import answer_view, debug_view
 
 log = logging.getLogger(__name__)
 
@@ -33,36 +33,12 @@ STEP_NAMES = {  # tên bước hiện cho người dùng trong lúc chờ
     "search_articles": "Tìm Điều luật liên quan",
     "add_referenced_articles": "Kéo thêm Điều được dẫn chiếu",
     "add_deadline_rule": "Kiểm thời hạn rơi vào ngày nghỉ",
+    "pack_context": "Chọn khối luật đưa model",
     "write_answer": "Viết câu trả lời",
     "check_citations": "Kiểm từng trích dẫn với văn bản gốc",
     "save_answer": "Lưu câu trả lời",
 }
-# Khung debug (chỉ tài khoản quản trị): ô nào của state sau mỗi bước — giống bản terminal.
-DEBUG_FIELDS = {
-    "understand_question": ["as_of_date", "as_of_source", "tax_types", "question_kind", "concept_term", "label_source",
-                            "search_text"],
-    "look_up_definition": ["articles"],
-    "split_question": ["search_parts"],
-    "search_articles": ["articles", "search_warning"],
-    "add_referenced_articles": ["articles"],
-    "add_deadline_rule": ["calendar_notes", "articles"],
-    "write_answer": ["answer_intent", "range_facts", "draft", "write_usage"],
-    "check_citations": ["citations", "unverified_numbers", "has_cause", "guardrail_checks"],
-    "save_answer": ["question_id"],
-}
-
-
-def debug_view(node: str, update: dict) -> dict:
-    view = {}
-    for field_name in DEBUG_FIELDS.get(node, []):
-        value = update.get(field_name)
-        if field_name == "articles":
-            value = [f"{a['score']}  {a['loai']} {a['so_hieu']} — {provision_label(a['dieu_level'], a['dieu_so'])}. "
-                     f"{(a['dieu_ten'] or '')[:60]}  [{', '.join(a.get('nguon', []))}]" for a in value or []]
-        elif field_name == "write_usage":  # request (cả ngữ cảnh gửi model) và output quá dài cho khung debug
-            value = [{k: v for k, v in usage.items() if k not in ("request", "output")} for usage in value or []]
-        view[field_name] = value
-    return view
+AnswerFunction = Callable[..., Awaitable]  # answer_question.answer_in_conversation(câu hỏi, thread_id, on_step, on_text)
 
 
 def ndjson_line(payload: dict) -> str:
@@ -77,7 +53,9 @@ class AnswerJob:
     question: str
     show_debug: bool
     lines: list[str] = field(default_factory=list)  # mọi dòng NDJSON đã phát — trình duyệt nối lại thì nhận lại từ đầu
-    changed: asyncio.Condition = field(default_factory=asyncio.Condition)
+    # đặt mỗi khi có dòng mới; người theo dõi xoá rồi chờ. Phát dòng là hàm thường (gọi được từ hàm gọi lại của luồng
+    # trả lời), và asyncio chạy một luồng nên giữa lúc kiểm số dòng và lúc chờ không ai chen vào
+    changed: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task | None = None
     finished_at: float | None = None
     answer_id: int | None = None
@@ -91,8 +69,8 @@ class AnswerJob:
 
 
 class AnswerJobs:
-    def __init__(self, graph):
-        self.graph = graph
+    def __init__(self, answer: AnswerFunction):
+        self.answer_function = answer
         self.jobs: dict[str, AnswerJob] = {}
         self.waiting: deque[AnswerJob] = deque()
         self.has_work = asyncio.Event()
@@ -126,9 +104,9 @@ class AnswerJobs:
         job = AnswerJob(id=str(uuid.uuid4()), user_id=user_id, thread_id=thread_id, question=question,
                         show_debug=show_debug)
         self.jobs[job.id] = job
-        await self.publish(job, {"viec": job.id})
+        self.publish(job, {"viec": job.id})
         self.waiting.append(job)
-        await self.announce_positions()
+        self.announce_positions()
         self.has_work.set()
         return job
 
@@ -137,8 +115,8 @@ class AnswerJobs:
             return
         if job in self.waiting:
             self.waiting.remove(job)
-            await self.finish(job, {"da_dung": True})
-            await self.announce_positions()
+            self.finish(job, {"da_dung": True})
+            self.announce_positions()
         elif job.task is not None:
             job.task.cancel()  # answer() bắt CancelledError, phát "da_dung"
 
@@ -146,33 +124,31 @@ class AnswerJobs:
         """Mọi dòng của việc, từ đầu, rồi chờ dòng mới tới khi việc xong. Trình duyệt ngắt kết nối → chỉ dừng theo dõi."""
         sent = 0
         while True:
-            async with job.changed:
-                # lambda chạy xong ngay trong vòng này, `sent` không đổi giữa chừng
-                await job.changed.wait_for(lambda: len(job.lines) > sent or job.finished)  # noqa: B023
-                new_lines, done = job.lines[sent:], job.finished
-            for line in new_lines:
-                yield line
-            sent += len(new_lines)
-            if done and sent == len(job.lines):
+            if sent < len(job.lines):
+                new_lines = job.lines[sent:]
+                sent += len(new_lines)
+                for line in new_lines:
+                    yield line
+                continue
+            if job.finished:
                 return
+            job.changed.clear()
+            await job.changed.wait()
 
-    async def publish(self, job: AnswerJob, payload: dict) -> None:
-        async with job.changed:
-            job.lines.append(ndjson_line(payload))
-            job.changed.notify_all()
+    def publish(self, job: AnswerJob, payload: dict) -> None:
+        job.lines.append(ndjson_line(payload))
+        job.changed.set()
 
-    async def finish(self, job: AnswerJob, payload: dict) -> None:
-        async with job.changed:
-            job.lines.append(ndjson_line(payload))
-            job.finished_at = time.time()
-            job.changed.notify_all()
+    def finish(self, job: AnswerJob, payload: dict) -> None:
+        job.finished_at = time.time()
+        self.publish(job, payload)
 
-    async def announce_positions(self) -> None:
+    def announce_positions(self) -> None:
         """Mỗi việc đang chờ biết còn bao nhiêu câu trước nó (kể cả câu đang chạy)."""
         ahead = 1 if self.current is not None else 0
         for position, job in enumerate(self.waiting):
             if ahead + position:
-                await self.publish(job, {"cho": ahead + position})
+                self.publish(job, {"cho": ahead + position})
 
     def forget_old_jobs(self) -> None:
         cutoff = time.time() - KEEP_FINISHED_SECONDS
@@ -186,63 +162,68 @@ class AnswerJobs:
                 await self.has_work.wait()
             job = self.waiting.popleft()
             self.current = job
-            await self.announce_positions()
+            self.announce_positions()
             job.task = asyncio.create_task(self.answer(job))
             # wait thay cho await: việc bị Dừng (huỷ) không được làm dừng worker
             await asyncio.wait([job.task])
             self.current = None
 
     async def answer(self, job: AnswerJob) -> None:
-        state, started, written = {}, time.perf_counter(), ""
-        run_config = {"configurable": {"thread_id": job.thread_id}}
+        started, written = time.perf_counter(), ""
+
+        def on_step(step: str, result: object) -> None:  # xong một bước
+            event = {"buoc": step, "ten": STEP_NAMES.get(step, step), "ms": round((time.perf_counter() - started) * 1000)}
+            if job.show_debug:
+                event["debug"] = debug_view(step, result)
+            self.publish(job, event)
+
+        def on_text(text: str) -> None:  # kết luận đang viết (write_answer) — chỉ gửi phần chữ mới thêm
+            nonlocal written
+            self.publish(job, {"viet_them": text[len(written):]} if text.startswith(written) else {"dang_viet": text})
+            written = text
+
         try:
-            # "updates": xong từng bước; "custom": kết luận đang viết (write_answer) — chỉ gửi phần chữ mới thêm
-            async for mode, chunk in self.graph.astream(
-                    {"question": job.question, "thread_id": job.thread_id, "started_at": time.time()}, run_config,
-                    stream_mode=["updates", "custom"], durability="async"):
-                if mode == "custom":
-                    text = chunk.get("dang_viet", "")
-                    await self.publish(job, {"viet_them": text[len(written):]} if text.startswith(written)
-                                       else {"dang_viet": text})
-                    written = text
-                    continue
-                for node, update in chunk.items():
-                    state.update(update or {})
-                    event = {"buoc": node, "ten": STEP_NAMES.get(node, node),
-                             "ms": round((time.perf_counter() - started) * 1000)}
-                    if job.show_debug:
-                        event["debug"] = debug_view(node, update or {})
-                    await self.publish(job, event)
+            answered = await self.answer_function(job.question, job.thread_id, on_step, on_text)
         except asyncio.CancelledError:
-            await self.finish(job, {"da_dung": True})
+            self.finish(job, {"da_dung": True})
             raise
         except ModelUnavailableError as e:  # mọi nơi gọi model đều lỗi — đã ghi log từng lần gọi (call_model)
             log.error("Không trả lời được: %s", e)
-            await self.finish(job, {"loi": e.user_message})
+            self.finish(job, {"loi": e.user_message})
             return
         except Exception as e:  # lỗi một câu hỏi không làm sập app
             log.exception("Lỗi khi trả lời")
-            await self.finish(job, {"loi": f"Lỗi khi trả lời: {type(e).__name__}. Thử hỏi lại."})
+            self.finish(job, {"loi": f"Lỗi khi trả lời: {type(e).__name__}. Thử hỏi lại."})
             return
-        job.answer_id = state.get("answer_id")
-        await self.finish(job, {"ket_qua": answer_view(state), "giay": round(time.perf_counter() - started, 1)})
+        job.answer_id = answered.answer_id
+        self.finish(job, {"ket_qua": answer_view(answered), "giay": round(time.perf_counter() - started, 1)})
 
 
 async def self_check() -> None:
-    """Hàng đợi với đồ thị giả: chạy lần lượt, theo dõi lại từ đầu, dừng việc đang chờ và đang chạy."""
-    class FakeGraph:
-        async def astream(self, inputs, run_config, **_):
-            yield "custom", {"dang_viet": "Bị phạt"}
-            await asyncio.sleep(0.05 if inputs["question"] != "chậm" else 10)
-            yield "updates", {"save_answer": {"answer_id": 7, "question_kind": "chao_hoi", "draft": {"ket_luan": "x"}}}
+    """Hàng đợi với luồng trả lời giả: chạy lần lượt, theo dõi lại từ đầu, dừng việc đang chờ và đang chạy."""
+    async def fake_answer(question, thread_id, on_step, on_text):
+        on_text("Bị phạt")
+        on_text("Bị phạt 8 triệu")
+        await asyncio.sleep(0.05 if question != "chậm" else 10)
+        on_step("save_answer", {"question_id": 1})
+        return SimpleNamespace(  # dạng của answer_question.AnsweredQuestion — chỉ các ô answer_view đọc
+            answer_id=7, draft=None,
+            frame=SimpleNamespace(kind="chao_hoi", as_of_date="2026-12-27", label_source="quy_tac", tax_types=[]),
+            checked=SimpleNamespace(has_cause=False, draft={"ket_luan": "x"}, unverified_numbers=[], citations=[]))
 
-    jobs = AnswerJobs(FakeGraph())
+    jobs = AnswerJobs(fake_answer)
     jobs.start()
     first = await jobs.submit(1, "t1", "nhanh", False)
     slow = await jobs.submit(2, "t2", "chậm", False)
     waiting = await jobs.submit(3, "t3", "chờ", False)
     lines = [json.loads(line) async for line in jobs.follow(first)]
     assert lines[0] == {"viec": first.id} and "ket_qua" in lines[-1] and first.answer_id == 7, lines
+    assert {"viet_them": "Bị phạt"} in lines and {"viet_them": " 8 triệu"} in lines, "chỉ gửi phần chữ mới thêm"
+    assert any(line.get("buoc") == "save_answer" for line in lines), lines
+    from app.answer.search_articles import SearchResult
+    assert debug_view("search_articles", SearchResult([], [], "x")) == {"articles": [], "search_warning": "x"}
+    assert debug_view("add_deadline_rule", {"articles": [], "calendar_notes": []}) == {"calendar_notes": [],
+                                                                                       "articles": []}
     assert [json.loads(line) async for line in jobs.follow(first)] == lines, "theo dõi lại → cùng các dòng từ đầu"
     assert {"cho": 2} in [json.loads(line) for line in waiting.lines], "việc thứ ba chờ hai câu trước"
     assert jobs.unfinished_job(2) is slow and jobs.job_of(slow.id, 1) is None, "chỉ chủ thấy việc"

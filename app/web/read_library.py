@@ -175,8 +175,8 @@ def original_file(document: dict) -> Path | None:
 
 
 async def load_thread_turns(thread_id: str, user_id: int) -> list[dict]:
-    """Các lượt hỏi–đáp đã lưu của một cuộc hội thoại của người này (bản ghi chính thức: questions/answers, không
-    phải checkpoint), kèm đánh giá đã chấm."""
+    """Các lượt hỏi–đáp đã lưu của một cuộc hội thoại của người này (bản ghi chính thức: questions/answers), kèm
+    đánh giá đã chấm."""
     async with await psycopg.AsyncConnection.connect(config.DATABASE_CONNECTION, row_factory=dict_row) as conn:
         return await (await conn.execute("""
             select q.text as cau_hoi, q.kind, q.as_of_date, a.id as answer_id, a.text as tra_loi, a.ket_luan,

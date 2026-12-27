@@ -1,4 +1,4 @@
-"""Web app: Hỏi (luồng trả lời LangGraph) + Tra cứu (đọc thẳng văn bản), có đăng nhập. docs/ui-context.md
+"""Web app: Hỏi (luồng trả lời, app/answer) + Tra cứu (đọc thẳng văn bản), có đăng nhập. docs/ui-context.md
 
 Chạy:  bash scripts/run_web_demo.sh      (cần bash scripts/run_model_server.sh đang chạy)
 Nghe 127.0.0.1; máy khác vào qua `tailscale serve` (HTTPS) — docs/thanh-phan/ung-dung-web.md, Bảo mật.
@@ -22,10 +22,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
 from app import config
-from app.answer.answer_graph import build_answer_graph
+from app.answer.answer_question import answer_in_conversation
 from app.answer.call_model import model_is_ready
 from app.answer.present_answer import turn_view
 from app.web import (approve_accounts, authenticate_users, manage_conversations, read_library, read_performance,
@@ -69,15 +68,13 @@ async def lifespan(app: FastAPI):
     # Đăng ký / quên mật khẩu cần gửi mã — thiếu cấu hình thì dừng ngay, kèm cách sửa, thay vì lỗi 500 lúc đăng ký
     for name in ("AUTH_SECRET", "SMTP_USER", "SMTP_PASSWORD"):
         config.require_env(name)
-    async with AsyncPostgresSaver.from_conn_string(config.DATABASE_CONNECTION) as checkpointer:
-        await checkpointer.setup()
-        # Mỗi lúc một câu hỏi: llama-server chạy -np 1, checkpointer dùng một kết nối (docs/code-standards.md) —
-        # hàng đợi chạy lần lượt, tách khỏi kết nối của trình duyệt (run_answer_jobs)
-        app.state.jobs = AnswerJobs(build_answer_graph(checkpointer))
-        app.state.jobs.start()
-        log.info("Sẵn sàng.")
-        yield
-        await app.state.jobs.stop()
+    # Mỗi lúc một câu hỏi (docs/code-standards.md): hàng đợi chạy lần lượt, tách khỏi kết nối của trình duyệt
+    # (run_answer_jobs)
+    app.state.jobs = AnswerJobs(answer_in_conversation)
+    app.state.jobs.start()
+    log.info("Sẵn sàng.")
+    yield
+    await app.state.jobs.stop()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)

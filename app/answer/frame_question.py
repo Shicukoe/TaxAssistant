@@ -1,8 +1,10 @@
-"""Khung câu hỏi — hai node LangGraph (docs/thanh-phan/luong-tra-loi.md, Hiểu câu hỏi):
+"""Khung câu hỏi — tầng hiểu câu hỏi của luồng trả lời (docs/thanh-phan/luong-tra-loi.md, Hiểu câu hỏi). Hợp đồng:
+câu hỏi + lượt trước (PreviousTurn) → QuestionFrame.
 
 - understand_question: mốc thời gian, loại thuế (quy tắc, quy tắc bất biến số 12); loại tin nhắn và câu tìm kiếm viết
   lại do một lời gọi định tuyến ngắn. Câu chào rõ ràng, câu khái niệm nhận bằng quy tắc, không gọi model. Model đọc
   câu tìm kiếm của lượt trước nên tự nhận ra hỏi nối tiếp; viết đủ chữ viết tắt và dùng thuật ngữ luật để tìm đúng Điều.
+  Ý định (answer_policies) tính trên câu tìm.
 - split_question: tách câu nhiều ý thành các câu tìm kiếm ngắn — mỗi ý tìm riêng. Câu hỏi phân tích ("khoản chi nào
   được trừ, khoản nào bị loại, cần bổ sung hồ sơ gì, rủi ro truy thu, xử phạt") cần 5–6 mảng luật; tìm một lần với cả
   câu chỉ ra vài Điều của một hai mảng. Câu ngắn một ý, hoặc câu hỏi nối tiếp → giữ nguyên, không gọi model. Câu tách
@@ -12,12 +14,14 @@ Chạy bài tự kiểm: python -m app.answer.frame_question --check
 """
 
 import re
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date
 
+from app.answer.answer_policies import detect_intent
 from app.answer.call_model import ModelUnavailableError, ask_model_for_json
 from app.answer.read_legal_expressions import find_as_of_date, remove_diacritics
 
-# Loại tin nhắn. Hai loại nhận bằng quy tắc, rẽ nhánh riêng trong answer_graph: chào hỏi, khái niệm. Ba loại không phải
+# Loại tin nhắn. Hai loại nhận bằng quy tắc, rẽ nhánh riêng trong answer_question: chào hỏi, khái niệm. Ba loại không phải
 # câu hỏi thuế (định tuyến) → câu trả lời mẫu (answer_simple_questions.FALLBACK_ANSWERS).
 TAX_QUESTION, SMALL_TALK, CONCEPT, ABOUT_APP, OUT_OF_SCOPE = "tra_cuu", "chao_hoi", "khai_niem", "ung_dung", "ngoai_pham_vi"
 NOT_TAX_KINDS = (SMALL_TALK, ABOUT_APP, OUT_OF_SCOPE)
@@ -94,6 +98,38 @@ ROUTE_PROMPT = (
 NUMBER = re.compile(r"\d+")
 
 
+@dataclass
+class PreviousTurn:
+    """Lượt trước của cuộc hội thoại — chỉ khung, không lịch sử (answer_question đọc từ questions.khung)."""
+    search_text: str  # câu tìm của lượt trước
+    as_of_date: str | None = None  # ISO; hỏi tiếp mà tin nhắn không nêu mốc thì dùng mốc này
+
+
+@dataclass
+class QuestionFrame:
+    """Hiểu câu hỏi ra sao — đầu vào của mọi tầng sau, lưu vào questions.khung (trừ lời gọi model)."""
+    question: str  # câu gốc
+    kind: str  # TAX_QUESTION, CONCEPT hoặc một loại trong NOT_TAX_KINDS
+    as_of_date: str  # ISO
+    as_of_source: str
+    tax_types: list[str]  # từ khoá — chỉ để ghi lại và hiện ngữ cảnh
+    concept_term: str | None  # thuật ngữ đã bỏ dấu của câu hỏi khái niệm ("thue")
+    label_source: str  # quy_tac / model / loi_dinh_tuyen / luot_truoc
+    # câu tìm của lượt này (đã viết đủ chữ, đã ghép ý câu trước); tin nhắn không phải câu hỏi thuế giữ câu tìm của lượt
+    # trước — để lượt sau vẫn hỏi tiếp được câu thuế trước đó
+    search_text: str
+    search_parts: list[str]  # câu nhiều ý → các câu tìm (split_question); một ý → [câu tìm]
+    intent: str  # ý định (answer_policies) — chọn hướng dẫn câu đầu, phép kiểm câu đầu
+    model_calls: list[dict] = field(default_factory=list)  # usage + request + chữ trả của từng lời gọi model
+
+    def next_turn(self) -> PreviousTurn:
+        return PreviousTurn(self.search_text, self.as_of_date)
+
+    def saved(self) -> dict:
+        """Khung lưu vào questions.khung — lời gọi model đã có trong model_calls."""
+        return {key: value for key, value in asdict(self).items() if key != "model_calls"}
+
+
 def match_tax_types(question: str) -> list[str]:
     """Loại thuế bằng từ khoá — chỉ để ghi lại và hiện ngữ cảnh, không lọc tìm kiếm."""
     plain = remove_diacritics(question) + " "
@@ -115,14 +151,13 @@ def read_route(labels: dict, question: str, previous_question: str = "") -> tupl
     return kind, (search_text if kind == TAX_QUESTION and search_text and not invented else question)
 
 
-async def understand_question(state: dict) -> dict:
-    """Node LangGraph. Ghi đè mọi ô của lượt này — checkpoint còn giữ giá trị của lượt trước."""
-    question = state["question"]
+async def understand_question(question: str, previous: PreviousTurn | None) -> QuestionFrame:
+    """Khung của tin nhắn; `previous`: lượt trước của cuộc hội thoại (None: câu đầu)."""
     today = date.today()
     as_of, as_of_source = find_as_of_date(question, today)
     kind, concept_term = detect_simple_question(question)
     search_text, label_source, usage = question, "quy_tac", []
-    previous_question = state.get("search_text") or ""
+    previous_question = previous.search_text if previous else ""
     if kind is None:
         try:
             labels, call_usage = await ask_model_for_json(
@@ -137,24 +172,19 @@ async def understand_question(state: dict) -> dict:
             # định tuyến lỗi không được chặn câu hỏi thật (docs/danh-gia.md, guardrail h)
             kind, label_source = TAX_QUESTION, "loi_dinh_tuyen"
     is_follow_up = kind == TAX_QUESTION and bool(previous_question) and search_text != question
-    if as_of is None and is_follow_up and state.get("as_of_date"):
-        as_of, as_of_source = date.fromisoformat(state["as_of_date"]), "luot_truoc"
+    if as_of is None and is_follow_up and previous and previous.as_of_date:
+        as_of, as_of_source = date.fromisoformat(previous.as_of_date), "luot_truoc"
     if as_of is None:
         as_of, as_of_source = today, "mac_dinh_hom_nay"
-    return {
-        "as_of_date": as_of.isoformat(),
-        "as_of_source": as_of_source,
-        "tax_types": match_tax_types(search_text),
-        "question_kind": kind,
-        "concept_term": concept_term,
-        "label_source": "luot_truoc" if is_follow_up else label_source,  # present_answer hiện ngữ cảnh mang sang
-        # câu không phải câu hỏi thuế không làm "câu trước" của lượt sau
-        "search_text": search_text if kind not in NOT_TAX_KINDS else previous_question,
-        "search_parts": [search_text],  # split_question ghi đè nếu tách
-        "calendar_notes": [],  # compute_facts ghi đè nếu câu hỏi về thời hạn
-        "understand_usage": usage,
-        "split_usage": [],
-    }
+    # câu không phải câu hỏi thuế không làm "câu trước" của lượt sau
+    carried = search_text if kind not in NOT_TAX_KINDS else previous_question
+    return QuestionFrame(
+        question=question, kind=kind, as_of_date=as_of.isoformat(), as_of_source=as_of_source,
+        tax_types=match_tax_types(search_text), concept_term=concept_term,
+        label_source="luot_truoc" if is_follow_up else label_source,  # present_answer hiện ngữ cảnh mang sang
+        search_text=carried, search_parts=[search_text],  # split_question thay nếu tách
+        # câu đã viết đủ chữ của bước định tuyến ("bn" → "bao nhiêu"; hỏi nối tiếp đã ghép ý câu trước)
+        intent=detect_intent(carried or question), model_calls=usage)
 
 
 # --- Tách câu nhiều ý ---
@@ -187,17 +217,16 @@ def clean_parts(parts: list[str], fallback: str) -> list[str]:
     return kept[:MAX_PARTS] or [fallback]
 
 
-async def split_question(state: dict) -> dict:
-    """Node LangGraph. Trả các câu tìm kiếm — một câu nếu không cần tách."""
-    question, search_text = state["question"], state["search_text"]
-    if not needs_split(question):
-        return {"search_parts": [search_text], "split_usage": []}
+async def split_question(frame: QuestionFrame) -> QuestionFrame:
+    """Khung với các câu tìm kiếm — một câu nếu không cần tách."""
+    if not needs_split(frame.question):
+        return replace(frame, search_parts=[frame.search_text])
     result, usage = await ask_model_for_json(
-        [{"role": "system", "content": SPLIT_PROMPT}, {"role": "user", "content": question}],
+        [{"role": "system", "content": SPLIT_PROMPT}, {"role": "user", "content": frame.question}],
         SPLIT_SCHEMA, purpose="classify", max_tokens=400, step="split_question",
     )
-    return {"search_parts": clean_parts(result["cac_y"], search_text),
-            "split_usage": [{**usage, "step": "split_question"}]}
+    return replace(frame, search_parts=clean_parts(result["cac_y"], frame.search_text),
+                   model_calls=frame.model_calls + [{**usage, "step": "split_question"}])
 
 
 def self_check() -> None:
@@ -217,6 +246,10 @@ def self_check() -> None:
     assert clean_parts(["  Khai bổ sung  hồ sơ ", "Khai bổ sung hồ sơ", ""], "cả câu") == ["Khai bổ sung hồ sơ"]
     assert clean_parts(["", "  "], "cả câu") == ["cả câu"]
     assert len(clean_parts([str(i) for i in range(9)], "x")) == MAX_PARTS
+    frame = QuestionFrame("q", TAX_QUESTION, "2026-12-27", "mac_dinh_hom_nay", [], None, "model", "Câu tìm?", ["Câu tìm?"],
+                          "khac", [{"step": "understand_question"}])
+    assert "model_calls" not in frame.saved() and frame.saved()["search_text"] == "Câu tìm?", "khung lưu không kèm lời gọi"
+    assert frame.next_turn() == PreviousTurn("Câu tìm?", "2026-12-27")
     print("PASS")
 
 

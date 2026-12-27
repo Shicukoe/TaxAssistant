@@ -3,6 +3,7 @@
 """
 
 import re
+from dataclasses import dataclass
 
 import httpx
 import psycopg
@@ -126,14 +127,19 @@ def interleave(result_lists: list[list[dict]]) -> list[dict]:
     return picked
 
 
-async def search_articles(state: dict) -> dict:
-    """Node LangGraph: tìm kết hợp — mỗi ý của câu hỏi một lần (split_question). Chỉ giữ id và thông tin văn bản
-    trong state — không nhét chữ luật vào state."""
-    parts = state.get("search_parts") or [state["search_text"]]
-    found = [await search(part, state["as_of_date"]) for part in parts]
+@dataclass
+class SearchResult:
+    articles: list[dict]  # id và thông tin văn bản, Điều — không có chữ luật (tầng sau đọc lại bằng load_articles)
+    ceased_sources: list[dict]  # chỗ tuyên bố chấm dứt khoản thu của các ứng viên (add_referenced_articles kéo vào)
+    search_warning: str | None  # tìm theo nghĩa lỗi (server embedding tắt) → chỉ còn từ khoá
+
+
+async def search_articles(search_parts: list[str], as_of_date: str) -> SearchResult:
+    """Tìm kết hợp — mỗi ý của câu hỏi một lần (frame_question.split_question)."""
+    found = [await search(part, as_of_date) for part in search_parts]
     vector_error = next((error for _, error in found if error), None)
-    articles = found[0][0][:RESULT_LIMIT] if len(parts) == 1 else interleave([results for results, _ in found])
-    return {"articles": articles, "search_warning": vector_error, "ceased_sources": ceased_sources(found)}
+    articles = found[0][0][:RESULT_LIMIT] if len(search_parts) == 1 else interleave([results for results, _ in found])
+    return SearchResult(articles, ceased_sources(found), vector_error)
 
 
 def ceased_sources(found: list[tuple[list[dict], str | None]]) -> list[dict]:

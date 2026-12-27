@@ -1,4 +1,5 @@
-"""Guardrail tất định cho câu trả lời (docs/danh-gia.md, mục 5 — Guardrail khi chạy):
+"""Tầng kiểm — guardrail tất định cho câu trả lời (docs/danh-gia.md, mục 5 — Guardrail khi chạy). Hợp đồng: bản nháp
++ gói ngữ cảnh (pack_context.ContextPackage) → CheckedAnswer. Chỉ đọc database, không ghi.
 
 a. đoạn trích là chữ gốc của khối theo mã model ghi, code cắt từ Điều đã lưu (write_answer.build_context); vẫn kiểm lại
    khớp từng chữ trước khi hiện — không khớp thì bỏ (quy tắc bất biến số 1). Nhánh tra định nghĩa đưa sẵn nguyên văn
@@ -30,6 +31,7 @@ Bài tự kiểm: python -m app.answer.check_answer --check
 """
 
 import re
+from dataclasses import dataclass
 from datetime import date
 
 import psycopg
@@ -39,7 +41,8 @@ from app.answer.answer_policies import BY_INTENT
 from app.answer.answer_simple_questions import NO_BASIS_ANSWER
 from app.answer.compute_facts import dates_without_basis, fix_weekdays, with_calendar_notes
 from app.answer.load_articles import expiry_note, label_position, load_chunk_texts
-from app.answer.present_answer import SHOWN_STATES, render_answer
+from app.answer.pack_context import ContextPackage
+from app.answer.present_answer import SHOWN_STATES
 from app.answer.read_legal_expressions import (
     COPIED_SOURCE_PIECES, NUMBER_PATTERN, REFERENCE_NUMBERS, REFERENCE_WORDS, SOURCE_OPENING, Quantity,
     find_quantities, find_ranges, readable_number,
@@ -268,10 +271,19 @@ def resolve_items(draft: dict, table: dict, articles: list[dict], texts: dict[in
     return resolved
 
 
-async def check_citations(state: dict) -> dict:
-    """Node LangGraph. Chỉ đọc database, không ghi."""
-    table = state.get("passage_units") or {}
-    draft, foreign = dict(state["draft"]), []
+@dataclass
+class CheckedAnswer:
+    draft: dict  # bản nháp đã làm sạch, đánh lại dấu [n]; không có căn cứ → ket_luan là câu mẫu nói thật
+    citations: list[dict]  # mọi căn cứ model ghi, kèm trang_thai (dat / bo_…); chỉ trạng thái SHOWN_STATES được hiện
+    unverified_numbers: list[str]  # con số / ngày chưa có căn cứ — gắn cờ khi hiện
+    has_cause: bool  # có ít nhất một trích dẫn đối chiếu đạt
+    guardrail_checks: list[dict]  # mỗi phép kiểm một dòng (guardrail_result)
+
+
+async def check_citations(draft: dict, package: ContextPackage) -> CheckedAnswer:
+    """Kiểm bản nháp với gói ngữ cảnh model đã đọc (bảng mã khối, Điều, dữ kiện code tính)."""
+    table = package.unit_table
+    draft, foreign = dict(draft), []
     for key in ("tra_loi", "giai_thich", "ket_luan"):
         if draft.get(key):
             draft[key], removed = clean_model_text(draft[key])
@@ -279,9 +291,9 @@ async def check_citations(state: dict) -> dict:
     if draft.get("tung_y"):
         draft["tung_y"] = [{**part, "tra_loi": clean_model_text(part["tra_loi"])[0]} for part in draft["tung_y"]]
     draft, mentioned = cite_mentioned_codes(draft, table)
-    articles = state.get("articles") or []
+    articles = package.articles
     # b6 chế độ đo: chỉ ghi phần chép, không sửa chữ của model
-    _, copied = strip_copied_sources(draft, [a.get("dieu_ten") or "" for a in articles], state.get("search_parts") or [])
+    _, copied = strip_copied_sources(draft, [a.get("dieu_ten") or "" for a in articles], package.parts)
     texts = await load_chunk_texts([a["chunk_id"] for a in articles])
     citations, mapping, shown = [], {}, 0
     async with await psycopg.AsyncConnection.connect(config.DATABASE_CONNECTION) as conn:
@@ -326,19 +338,20 @@ async def check_citations(state: dict) -> dict:
     draft["ket_luan"] = conclusion
 
     verified = [c for c in citations if c["trang_thai"] == "dat"]
-    notes = state.get("calendar_notes") or []
-    range_facts = state.get("range_facts") or []
-    as_of = date.fromisoformat(str(state["as_of_date"])[:10])
+    notes = package.calendar_notes
+    range_facts = package.range_facts
+    question = package.question
+    as_of = date.fromisoformat(str(package.as_of_date)[:10])
     # ngày trong dòng lịch, dữ kiện khoảng do code tính — không cần đoạn trích làm căn cứ
     basis = " ".join([c["trich_dan"] for c in verified] + [piece for c in verified for piece in c.get("cau_dan") or []])
     unmarked = SOURCE_MARK.sub(" ", conclusion)  # "[2]" là dấu trỏ căn cứ, không phải con số
     unverified_numbers = numbers_without_basis(
         unmarked, basis,
-        known=[state["question"], f"{as_of:%d/%m/%Y}"] + [c["so_hieu"] or "" for c in verified]
+        known=[question, f"{as_of:%d/%m/%Y}"] + [c["so_hieu"] or "" for c in verified]
         + [note["ghi_chu"] for note in notes] + [fact["chu"] for fact in range_facts])
     # ngày đủ năm kiểm cả ngày, thứ trong tuần kiểm bằng lịch — kiểm từng số rời không bắt được ngày sai
     unverified_numbers += dates_without_basis(
-        unmarked, [basis, state["question"], f"{as_of:%d/%m/%Y}"], notes, as_of.year)
+        unmarked, [basis, question, f"{as_of:%d/%m/%Y}"], notes, as_of.year)
     # có căn cứ = có trích dẫn đã đối chiếu đạt — code quyết bằng bằng chứng; cờ co_can_cu của model nhỏ không đáng tin
     # (đo 29/11/2026: 5/22 câu có trích dẫn đạt mà model vẫn ghi false)
     # b7: chép câu ví dụ của prompt mà con số không có trong căn cứ → model không tìm thấy câu trả lời, không phải đáp án
@@ -347,8 +360,8 @@ async def check_citations(state: dict) -> dict:
                       and bool(unverified_numbers))
     has_cause = bool(verified) and not copied_example
     if notes and has_cause:
-        draft["ket_luan"] = with_calendar_notes(draft["ket_luan"], state["question"], notes, as_of.year)
-    intent = state.get("answer_intent")
+        draft["ket_luan"] = with_calendar_notes(draft["ket_luan"], question, notes, as_of.year)
+    intent = package.intent
     first = draft.get("tra_loi") or (draft.get("tung_y") or [{}])[0].get("tra_loi", "")
     cited_codes = {c.get("ma") for c in verified}
     states = [c["trang_thai"] for c in citations]
@@ -375,14 +388,7 @@ async def check_citations(state: dict) -> dict:
     if not has_cause:  # d: nói thật, không hiện chữ model đoán (vẫn lưu trong model_calls để xem lại)
         draft = {**draft, "ket_luan": NO_BASIS_ANSWER}
         unverified_numbers = []
-    return {
-        "draft": draft,
-        "citations": citations,
-        "unverified_numbers": unverified_numbers,
-        "has_cause": has_cause,
-        "guardrail_checks": checks,
-        "answer_text": render_answer(state, draft, citations, unverified_numbers, has_cause),
-    }
+    return CheckedAnswer(draft, citations, unverified_numbers, has_cause, checks)
 
 
 def mapping_of(citations: list[dict], index: int) -> int:

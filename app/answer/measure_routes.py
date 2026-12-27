@@ -12,7 +12,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from app.answer.frame_question import understand_question
+from app.answer.frame_question import PreviousTurn, understand_question
 from app.answer.read_legal_expressions import remove_diacritics
 
 DEFAULT_FILE = Path(__file__).with_name("route_eval_questions.json")
@@ -24,19 +24,20 @@ async def measure(path: Path) -> dict:
     seconds, models = [], Counter()
     for item in items:
         started = time.perf_counter()
-        result = await understand_question({"question": item["hoi"], "search_text": item.get("cau_truoc", "")})
+        previous = PreviousTurn(item["cau_truoc"]) if item.get("cau_truoc") else None
+        result = await understand_question(item["hoi"], previous)
         seconds.append(time.perf_counter() - started)
-        kind_ok = result["question_kind"] == item["loai"]
-        rewritten = remove_diacritics(result["search_parts"][0]).lower()
+        kind_ok = result.kind == item["loai"]
+        rewritten = remove_diacritics(result.search_parts[0]).lower()
         words_ok = all(word in rewritten for word in item.get("can_co", []))
         right_kind += kind_ok
         right_words += kind_ok and words_ok
-        failed += result["label_source"] == "loi_dinh_tuyen"  # mọi nơi gọi model đều lỗi (call_model)
-        model = next(iter(result["understand_usage"]), {}).get("model", "quy_tac")
+        failed += result.label_source == "loi_dinh_tuyen"  # mọi nơi gọi model đều lỗi (call_model)
+        model = next(iter(result.model_calls), {}).get("model", "quy_tac")
         models[model] += 1
         mark = "đạt" if kind_ok and words_ok else "SAI"
-        print(f"{mark:<4} {seconds[-1]:5.1f}s  {item['hoi'][:50]:<50} → {result['question_kind']:<14} "
-              f"{result['search_parts'][0][:90]}  [{model}]", flush=True)
+        print(f"{mark:<4} {seconds[-1]:5.1f}s  {item['hoi'][:50]:<50} → {result.kind:<14} "
+              f"{result.search_parts[0][:90]}  [{model}]", flush=True)
     return {"so_cau": len(items), "dung_loai": right_kind, "dung_loai_va_chu": right_words,
             "loi_goi_model": failed, "model": dict(models),
             "giay_trung_binh": round(sum(seconds) / len(seconds), 1), "giay_cham_nhat": round(max(seconds), 1)}

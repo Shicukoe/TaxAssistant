@@ -5,15 +5,15 @@ FastAPI + uvicorn, HTML render bằng Jinja2 từ server, JS thuần chỉ ở c
 ## Ranh giới
 
 - Route chỉ nhận yêu cầu, kiểm đầu vào, gọi xuống `app/answer/` hoặc các file đọc / ghi của `app/web/`, rồi render. Route không gọi model, không viết SQL.
-- **Hàng đợi câu hỏi** (`run_answer_jobs.py`): mỗi câu hỏi là một việc; một worker chạy lần lượt từng việc (gói miễn phí của model ngoài giới hạn số lượt gọi mỗi phút, model trên máy chỉ chạy một slot, checkpointer dùng một kết nối). Việc chạy tách khỏi kết nối của trình duyệt: F5, chuyển trang, điện thoại khoá màn hình không huỷ việc; trình duyệt chỉ theo dõi. Mỗi người tối đa một việc đang chờ / đang chạy (như ChatGPT, Claude: đang trả lời thì nút Gửi thành nút Dừng). Hàng đợi nằm trong bộ nhớ của web: khởi động lại web thì mất việc đang chờ; việc xong giữ 10 phút để trình duyệt nối lại lấy kết quả.
+- **Hàng đợi câu hỏi** (`run_answer_jobs.py`): mỗi câu hỏi là một việc; một worker chạy lần lượt từng việc (gói miễn phí của model ngoài giới hạn số lượt gọi mỗi phút, model trên máy chỉ chạy một slot). Việc chạy tách khỏi kết nối của trình duyệt: F5, chuyển trang, điện thoại khoá màn hình không huỷ việc; trình duyệt chỉ theo dõi. Mỗi người tối đa một việc đang chờ / đang chạy (như ChatGPT, Claude: đang trả lời thì nút Gửi thành nút Dừng). Hàng đợi nằm trong bộ nhớ của web: khởi động lại web thì mất việc đang chờ; việc xong giữ 10 phút để trình duyệt nối lại lấy kết quả.
 - Server nghe `127.0.0.1` trên hai cổng: `WEB_PORT` cho mạng riêng (`tailscale serve`), `WEB_INTERNET_PORT` cho đường internet (Vercel → Tailscale Funnel). Cổng internet chỉ mở khi có `INTERNET_PROXY_SECRET` (≥ 32 ký tự); `WEB_INTERNET_PORT=0` (mặc định) thì không mở.
 
 ## Các file
 
 | File | Việc |
 |---|---|
-| `server.py` | Route, middleware đăng nhập + CSRF, header bảo mật; dựng đồ thị trả lời và hàng đợi lúc khởi động |
-| `run_answer_jobs.py` | Hàng đợi câu hỏi: việc, worker chạy đồ thị trả lời, ghi lại các dòng NDJSON để trình duyệt theo dõi / nối lại, dừng việc |
+| `server.py` | Route, middleware đăng nhập + CSRF, header bảo mật; dựng hàng đợi câu hỏi lúc khởi động |
+| `run_answer_jobs.py` | Hàng đợi câu hỏi: việc, worker chạy luồng trả lời (`answer_question.answer_in_conversation`), ghi lại các dòng NDJSON để trình duyệt theo dõi / nối lại, dừng việc |
 | `authenticate_users.py` | Mật khẩu (Argon2id), phiên, khoá sau nhiều lần sai |
 | `send_email_codes.py` | Mã OTP qua email (đăng ký, quên mật khẩu); hàm gửi email dùng chung (cả email báo lỗi pipeline) |
 | `approve_accounts.py` | Tài khoản mới chờ duyệt: danh sách chờ, duyệt / từ chối, email báo quản trị và người được duyệt |
