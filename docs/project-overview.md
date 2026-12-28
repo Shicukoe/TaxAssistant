@@ -19,7 +19,7 @@ Chatbot tra cứu pháp luật thuế Việt Nam. Người dùng hỏi bằng ti
 1. **Không có trích dẫn sai.** Mọi trích dẫn hiện ra khớp từng chữ với đoạn đã lưu; không khớp thì không hiện.
 2. **Tìm đúng Điều.** Với câu hỏi thật của mẹ, Điều đúng nằm trong 5 kết quả đầu (recall@5, MRR@10 — `danh-gia.md`).
 3. **Đúng theo thời gian.** Hỏi "ngưỡng doanh thu miễn thuế của hộ kinh doanh năm 2025 và năm 2026" ra đúng 500 triệu và 1 tỷ.
-4. **Dữ liệu ở nhà, trả lời đủ nhanh.** Database, tìm kiếm, kiểm trích dẫn chạy trên máy của gia đình; chỉ câu hỏi và đoạn luật được gửi tới model trên Cloudflare Workers AI (không lưu, không huấn luyện); dự phòng là model miễn phí trên OpenRouter. Mẹ chờ tối đa **1–2 phút** một câu.
+4. **Dữ liệu ở nhà, trả lời đủ nhanh.** Database, tìm kiếm, kiểm trích dẫn chạy trên máy của gia đình; chỉ câu hỏi và đoạn luật được gửi tới model trên Cloudflare Workers AI (không lưu, không huấn luyện); dự phòng là gói miễn phí của Groq, rồi model miễn phí trên OpenRouter. Mẹ chờ tối đa **1–2 phút** một câu.
 5. **Được dùng thật** ít nhất 4 tuần.
 
 ## Luồng sử dụng

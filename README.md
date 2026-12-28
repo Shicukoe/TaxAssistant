@@ -56,7 +56,7 @@ flowchart LR
 
 | | |
 |---|---|
-| Writing model | Gemma 4 26B on Cloudflare Workers AI; free Gemma 4 on OpenRouter as automatic fallback. Only the question and law excerpts leave the server |
+| Writing model | Gemma 4 26B on Cloudflare Workers AI; gpt-oss-120b on Groq's free plan, then free Gemma 4 on OpenRouter, as automatic fallbacks. Only the question and law excerpts leave the server |
 | Retrieval | PostgreSQL 18 full-text (`unaccent`) + pgvector; BGE-M3 embeddings on llama.cpp, CPU |
 | Orchestration | Plain async functions (answers), Dagster (data pipeline), Apache Tika (Word / PDF) |
 | Web | FastAPI, Jinja2, plain JavaScript; streamed answers in a server-side queue; strict CSP |
@@ -85,7 +85,7 @@ python -m app.<package>.<module> --check  # per-module self-checks, no network o
 
 ## Limitations
 
-- **Free quotas.** When Cloudflare's daily free quota and the OpenRouter fallback are both used up, questions wait until the next day.
+- **Free quotas.** When Cloudflare's daily free quota and both free fallbacks (Groq, OpenRouter) are used up, questions wait until a quota comes back.
 - **Validity labels depend on the source.** A consolidated text that the source never marks as expired can still be cited.
 - **Retrieval depends on wording.** Some phrasings miss the right article. Scanned (OCR) documents are searchable but never quoted, so an answer built on one shows only a link.
 - **Lunar-calendar holidays** are not in the deadline calendar.

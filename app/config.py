@@ -79,8 +79,8 @@ EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "bge-m3")
 # Đổi file GGUF / cách gắn ngữ cảnh → đổi phiên bản này để tính lại mọi vector.
 EMBEDDING_MODEL_VERSION = os.getenv("EMBEDDING_MODEL_VERSION", "f16-b11796-ctx1")
 
-# --- Model viết: Cloudflare Workers AI, dự phòng OpenRouter (docs/thanh-phan/luong-tra-loi.md, Gọi model) ---
-CLOUD_PROVIDERS = ("cloudflare", "openrouter")
+# --- Model viết: Cloudflare Workers AI, dự phòng Groq rồi OpenRouter (docs/thanh-phan/luong-tra-loi.md, Gọi model) ---
+CLOUD_PROVIDERS = ("cloudflare", "groq", "openrouter")
 CLOUDFLARE_ACCOUNT_ID = os.getenv("CLOUDFLARE_ACCOUNT_ID", "")
 CLOUDFLARE_API_TOKEN = os.getenv("CLOUDFLARE_API_TOKEN", "")  # bí mật — token chỉ có quyền Workers AI
 CLOUDFLARE_MODEL = os.getenv("CLOUDFLARE_MODEL", "@cf/google/gemma-4-26b-a4b-it")
@@ -94,7 +94,7 @@ CLOUDFLARE_EXTRA_BODY_BY_MODEL: dict[str, dict] = {
     "@cf/openai/gpt-oss-120b": {"reasoning_effort": "low"},
 }
 # Token suy luận tính vào max_tokens: model không tắt được suy luận cần thêm chỗ, không thì bị cắt trước khi viết JSON
-REASONING_TOKENS_BY_MODEL = {"@cf/openai/gpt-oss-120b": 1024}
+REASONING_TOKENS_BY_MODEL = {"@cf/openai/gpt-oss-120b": 1024, "openai/gpt-oss-120b": 1024}
 # Kiểm ủng hộ (app/answer/check_support.py): model khác model viết, chạy sau khi đã hiện câu trả lời, chỉ ghi lại.
 # Để trống = tắt.
 SUPPORT_CHECK_MODEL = os.getenv("SUPPORT_CHECK_MODEL", "@cf/openai/gpt-oss-120b")
@@ -102,6 +102,16 @@ if SUPPORT_CHECK_MODEL == CLOUDFLARE_MODEL:
     raise RuntimeError("SUPPORT_CHECK_MODEL phải khác CLOUDFLARE_MODEL — model viết không tự chấm mình (docs/danh-gia.md)")
 # Lỗi hết lượt miễn phí trong ngày: mã 3036 "You have used up your daily free allocation of 10,000 neurons"
 CLOUDFLARE_QUOTA_MARKERS = ("daily free allocation", "3036")
+
+# Groq — gói Free, không gắn thẻ nên không phát sinh tiền: 10 lượt/phút, 100 lượt/ngày, 8.000 token/phút, 200.000
+# token/ngày cho gpt-oss-120b (console.groq.com/docs/rate-limits). Hợp đồng dịch vụ mục 4.2: không dùng câu hỏi / câu
+# trả lời để huấn luyện.
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")  # bí mật
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+GROQ_TIMEOUT_SECONDS = float(os.getenv("GROQ_TIMEOUT_SECONDS", "60"))
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+# Chữ trong lỗi 429 khi hết lượt / token trong NGÀY ("… on tokens per day (TPD): Limit …") — khác quá mức mỗi phút
+GROQ_QUOTA_MARKERS = ("per day",)
 
 # OpenRouter — chỉ model miễn phí (":free"): tên khác bị từ chối ngay khi khởi động, vì OpenRouter tính tiền theo model
 # thật sự trả lời (trang Free Variant). Gói free: 20 lượt/phút, 50 lượt/ngày khi chưa từng nạp tiền (trang Limits).
@@ -127,10 +137,11 @@ def provider_order() -> tuple[str, ...]:
     if written := os.getenv("LLM_PROVIDERS", "").strip():
         order = tuple(name.strip() for name in written.split(",") if name.strip())
     else:
-        has_key = {"cloudflare": bool(CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN), "openrouter": bool(OPENROUTER_API_KEY)}
+        has_key = {"cloudflare": bool(CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN), "groq": bool(GROQ_API_KEY),
+                   "openrouter": bool(OPENROUTER_API_KEY)}
         order = tuple(name for name in CLOUD_PROVIDERS if has_key[name]) or ("local",)
     if order != ("local",) and not all(name in CLOUD_PROVIDERS for name in order):
-        raise RuntimeError(f"LLM_PROVIDERS={written} không hợp lệ — ghi cloudflare, openrouter (theo thứ tự thử) hoặc "
+        raise RuntimeError(f"LLM_PROVIDERS={written} không hợp lệ — ghi cloudflare, groq, openrouter (theo thứ tự thử) hoặc "
                            "chỉ local")
     return order
 
@@ -156,6 +167,7 @@ SAMPLING_BY_MODEL = {
     "@cf/google/gemma-4-26b-a4b-it": {"temperature": 1.0, "top_p": 0.95, "top_k": None},
     "@cf/openai/gpt-oss-120b": {"temperature": 1.0, "top_p": 1.0, "top_k": None},
     "@cf/qwen/qwen3.8-27b": {"temperature": 0.7, "top_p": 0.8, "top_k": None},
+    "openai/gpt-oss-120b": {"temperature": 1.0, "top_p": 1.0, "top_k": None},  # Groq — như trên Cloudflare
     # OpenRouter — default_parameters ở /api/v1/models; nhà cung cấp Google AI Studio không nhận top_k. Suy luận của
     # Gemma 4 mặc định tắt trên OpenRouter (reasoning.default_enabled = false) nên không cần gửi gì thêm.
     "google/gemma-4-26b-a4b-it:free": {"temperature": 1.0, "top_p": 0.95, "top_k": None},

@@ -129,9 +129,10 @@ python -m app.db.setup_database && python -m app.db.check_database
 |---|---|
 | Database | `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD` (bí mật), `PGDATABASE`; Docker thêm `POSTGRES_ADMIN_PASSWORD` (bí mật) |
 | Model kiểm ủng hộ (chỉ ghi lại) | `SUPPORT_CHECK_MODEL` (một model Workers AI có trong `config.SAMPLING_BY_MODEL`; để trống = tắt) |
-| Thứ tự gọi model | `LLM_PROVIDERS` (vd. `cloudflare,openrouter`; bỏ trống = những nơi đã có khoá, chưa có khoá nào thì `local`) |
+| Thứ tự gọi model | `LLM_PROVIDERS` (vd. `cloudflare,groq,openrouter`; bỏ trống = những nơi đã có khoá, chưa có khoá nào thì `local`) |
 | Model viết — Cloudflare | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` (bí mật; token chỉ quyền Workers AI), `CLOUDFLARE_MODEL`, `CLOUDFLARE_TIMEOUT_SECONDS` |
-| Model viết — OpenRouter (dự phòng) | `OPENROUTER_API_KEY` (bí mật), `OPENROUTER_MODEL` (phải tận cùng `:free`), `OPENROUTER_DATA_COLLECTION` (`deny` mặc định / `allow`), `OPENROUTER_TIMEOUT_SECONDS` |
+| Model viết — Groq (dự phòng) | `GROQ_API_KEY` (bí mật; tài khoản gói Free, không gắn thẻ), `GROQ_MODEL`, `GROQ_TIMEOUT_SECONDS` |
+| Model viết — OpenRouter (dự phòng sau Groq) | `OPENROUTER_API_KEY` (bí mật), `OPENROUTER_MODEL` (phải tận cùng `:free`), `OPENROUTER_DATA_COLLECTION` (`deny` mặc định / `allow`), `OPENROUTER_TIMEOUT_SECONDS` |
 | Model viết — trên máy (khi chưa có khoá) | `LLM_BASE_URL`, `LLM_MODEL`, `LLM_MODEL_FILE` (Docker), `LLM_SEED`, `LLM_ANSWER_MAX_TOKENS`, `LLM_TIMEOUT_SECONDS`. Thông số lấy mẫu tự chọn theo `LLM_MODEL` (`SAMPLING_BY_MODEL`); `LLM_ANSWER_TEMPERATURE`, `LLM_TOP_P`, `LLM_TOP_K` chỉ ghi khi muốn ghi đè |
 | Embedding | `EMBEDDING_BASE_URL`, `EMBEDDING_MODEL`, `EMBEDDING_MODEL_VERSION` (đổi → tính lại mọi vector) |
 | Web | `WEB_HOST`, `WEB_PORT`, `WEB_PUBLIC_ORIGIN` (chống CSRF), `WEB_INTERNET_PORT` (0 = tắt), `WEB_INTERNET_ORIGIN`, `INTERNET_PROXY_SECRET` (bí mật, ≥ 32 ký tự), `AUTH_SECRET` (bí mật), `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` (bí mật) |

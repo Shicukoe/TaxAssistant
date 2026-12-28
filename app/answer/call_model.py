@@ -1,5 +1,5 @@
-"""Chỗ duy nhất gọi model (quy tắc bất biến số 7): model viết trên Cloudflare Workers AI, dự phòng model miễn phí trên
-OpenRouter (hoặc chỉ llama-server trên máy khi chưa có khoá nào), và model embedding BGE-M3 trên máy (cổng 9932).
+"""Chỗ duy nhất gọi model (quy tắc bất biến số 7): model viết trên Cloudflare Workers AI, dự phòng Groq (gói Free) rồi
+model miễn phí trên OpenRouter (hoặc chỉ llama-server trên máy khi chưa có khoá nào), và model embedding BGE-M3 trên máy (cổng 9932).
 docs/thanh-phan/luong-tra-loi.md, Gọi model.
 
 Thứ tự thử: config.LLM_PROVIDERS. Mỗi nơi gọi lỗi được xếp vào một lý do (REASONS) để log, giao diện và người quản trị
@@ -40,8 +40,9 @@ REASONS = {
     "cau_hinh": "chưa cấu hình đủ",
     "tam_ngat": "đang tạm ngắt sau lỗi trước",
     "tu_choi": "bộ lọc nội dung từ chối câu này",
+    "qua_dai": "câu hỏi kèm đoạn luật dài quá mức nơi này nhận",
 }
-PROVIDER_NAMES = {"cloudflare": "Cloudflare", "openrouter": "OpenRouter", "local": "model trên máy chủ"}
+PROVIDER_NAMES = {"cloudflare": "Cloudflare", "groq": "Groq", "openrouter": "OpenRouter", "local": "model trên máy chủ"}
 # Ngắt một nơi gọi một thời gian sau lỗi không tự hết ngay — câu sau không mất thời gian chờ một nơi chắc chắn lỗi
 # Hết lượt: thử lại sau từng này phút chứ không tin mốc 00:00 UTC — 28/12/2026 Cloudflare còn báo hết lượt sau mốc 11
 # phút; ngắt tới mốc kế tiếp thì mất cả ngày. Lần gọi bị từ chối không tốn lượt, mất chưa tới một giây.
@@ -49,6 +50,10 @@ QUOTA_PAUSE = timedelta(minutes=15)
 AUTH_PAUSE = timedelta(minutes=10)
 NETWORK_PAUSE = timedelta(minutes=2)
 NETWORK_FAILURES_BEFORE_PAUSE = 3
+# Quá tốc độ mà nơi gọi báo chờ không lâu hơn chừng này: chờ rồi gọi lại tại chỗ, thay vì bỏ sang nơi kế tiếp. Cần cho
+# Groq — 8.000 token/phút, một câu hỏi (phân tích + viết) gần chạm.
+MAX_RATE_LIMIT_WAIT = timedelta(seconds=40)
+RATE_LIMIT_WAITS = 2  # số lần chờ như vậy trong một lời gọi
 SCHEMA_RETRIES = 1  # model ngoài trả sai schema / bị cắt: thử lại một lần trước khi chuyển sang nơi kế tiếp
 # Mã lỗi Workers AI ({"errors": [{"code", "message"}]}) → lý do — nghien-cuu-cloudflare-workers-ai.md, câu 5
 CLOUDFLARE_ERROR_CODES = {
@@ -70,6 +75,7 @@ OPENROUTER_ERROR_TYPES = {
 }
 ALERT_HINTS = {
     "cloudflare": "Kiểm CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN (còn hạn, có quyền Workers AI), CLOUDFLARE_MODEL",
+    "groq": "Kiểm GROQ_API_KEY, GROQ_MODEL (console.groq.com)",
     "openrouter": "Kiểm OPENROUTER_API_KEY, OPENROUTER_MODEL (model còn bản :free không); lỗi nói không có nhà cung cấp "
                   "hợp chính sách dữ liệu thì model miễn phí này chỉ chạy khi cho phép thu dữ liệu "
                   "(OPENROUTER_DATA_COLLECTION) — việc người dùng quyết",
@@ -82,7 +88,7 @@ class ProviderError(RuntimeError):
     def __init__(self, reason: str, detail: str = "", until: datetime | None = None) -> None:
         super().__init__(f"{reason}: {detail}" if detail else reason)
         self.reason, self.detail = reason, detail
-        self.until = until  # nơi gọi tự báo dùng lại được lúc nào (OpenRouter: X-RateLimit-Reset)
+        self.until = until  # nơi gọi tự báo dùng lại được lúc nào (reset_time)
 
 
 class ModelUnavailableError(RuntimeError):
@@ -102,12 +108,13 @@ class ModelUnavailableError(RuntimeError):
 
 @dataclass
 class Provider:
-    name: str  # "cloudflare" | "openrouter" | "local"
+    name: str  # "cloudflare" | "groq" | "openrouter" | "local"
     base_url: str
     model: str
     headers: dict
     timeout: httpx.Timeout
     enforces_schema: bool  # llama.cpp ép đúng schema bằng grammar; Workers AI, OpenRouter chỉ cố gắng
+    streams_json: bool = True  # Groq không stream được khi ép schema (trang Structured Outputs)
 
 
 @dataclass
@@ -125,6 +132,8 @@ health = {name: ProviderHealth() for name in config.CLOUD_PROVIDERS}
 def is_configured(name: str) -> bool:
     if name == "cloudflare":
         return bool(config.CLOUDFLARE_ACCOUNT_ID and config.CLOUDFLARE_API_TOKEN)
+    if name == "groq":
+        return bool(config.GROQ_API_KEY)
     if name == "openrouter":
         return bool(config.OPENROUTER_API_KEY)
     return True
@@ -135,6 +144,10 @@ def make_provider(name: str) -> Provider:
         return Provider("cloudflare", config.CLOUDFLARE_BASE_URL, config.CLOUDFLARE_MODEL,
                         {"Authorization": f"Bearer {config.CLOUDFLARE_API_TOKEN}"},
                         httpx.Timeout(config.CLOUDFLARE_TIMEOUT_SECONDS, connect=10), enforces_schema=False)
+    if name == "groq":
+        return Provider("groq", config.GROQ_BASE_URL, config.GROQ_MODEL,
+                        {"Authorization": f"Bearer {config.GROQ_API_KEY}"},
+                        httpx.Timeout(config.GROQ_TIMEOUT_SECONDS, connect=10), enforces_schema=False, streams_json=False)
     if name == "openrouter":
         return Provider("openrouter", config.OPENROUTER_BASE_URL, config.OPENROUTER_MODEL,
                         {"Authorization": f"Bearer {config.OPENROUTER_API_KEY}"},
@@ -175,12 +188,12 @@ async def note_result(name: str, error: ProviderError | None, now: datetime) -> 
     """Sau mỗi lần gọi một nơi ngoài: đếm lỗi mạng liên tiếp, ngắt khi cần, email quản trị một lần khi khoá / cấu hình
     hỏng."""
     state = health[name]
-    if error is None or error.reason in ("json_sai", "cat_ngang", "tu_choi"):  # nơi gọi vẫn trả lời được
+    if error is None or error.reason in ("json_sai", "cat_ngang", "tu_choi", "qua_dai"):  # nơi gọi vẫn trả lời được
         state.network_failures = 0
         return
     if error.reason == "het_luot":
         pause(name, "het_luot", error.until or min(now + QUOTA_PAUSE, next_utc_midnight(now)))
-    elif error.reason == "toc_do" and error.until:  # OpenRouter báo mốc dùng lại (20 lượt/phút của gói free)
+    elif error.reason == "toc_do" and error.until:  # nơi gọi báo mốc dùng lại (mức mỗi phút của gói miễn phí)
         pause(name, "toc_do", error.until)
     elif error.reason in ("xac_thuc", "cau_hinh"):  # sửa .env mới hết — không gọi lại liên tục
         pause(name, error.reason, now + AUTH_PAUSE)
@@ -221,6 +234,12 @@ def request_body(provider: Provider, messages: list[dict], purpose: str, max_tok
         if json_schema is not None:
             # Ép đầu ra theo schema (grammar của llama.cpp) — README tools/server, mục response_format.
             body["response_format"] = {"type": "json_object", "schema": json_schema}
+    elif provider.name == "groq":
+        # gpt-oss không tắt được suy luận; phần suy luận không xin về vì app không dùng (trang Reasoning)
+        body |= {"reasoning_effort": "low", "include_reasoning": False}
+        if json_schema is not None:  # strict: ép đúng schema khi sinh chữ → không cần viết schema vào prompt
+            body["response_format"] = {"type": "json_schema", "json_schema": {
+                "name": "ket_qua", "schema": strict_schema(json_schema), "strict": True}}
     elif json_schema is not None:  # model ngoài chỉ cố gắng theo schema; viết schema vào prompt hệ thống cho rõ khuôn
         body["messages"] = with_schema_hint(messages, json_schema)
     if provider.name == "cloudflare":
@@ -237,6 +256,19 @@ def request_body(provider: Provider, messages: list[dict], purpose: str, max_tok
     if stream:
         body |= {"stream": True, "stream_options": {"include_usage": True}}
     return body
+
+
+def strict_schema(schema: dict) -> dict:
+    """Phần schema chế độ strict của Groq nhận: type, enum, properties, items; mọi ô bắt buộc, object đóng. Giới hạn độ
+    dài / số phần tử bỏ khỏi request — schema_errors vẫn kiểm theo schema gốc."""
+    if "enum" in schema:
+        return {"type": "string", "enum": schema["enum"]}
+    if schema["type"] == "object":
+        return {"type": "object", "properties": {key: strict_schema(value) for key, value in schema["properties"].items()},
+                "required": list(schema["properties"]), "additionalProperties": False}
+    if schema["type"] == "array":
+        return {"type": "array", "items": strict_schema(schema["items"])}
+    return {"type": schema["type"]}
 
 
 def prompt_version(request: dict) -> str:
@@ -294,9 +326,13 @@ def openrouter_error_type(text: str) -> str | None:
 
 
 def reset_time(headers: httpx.Headers | dict | None) -> datetime | None:
-    """X-RateLimit-Reset của OpenRouter (mili giây từ mốc Unix) → thời điểm dùng lại (trang Limits)."""
-    value = (headers or {}).get("x-ratelimit-reset")
+    """Thời điểm dùng lại được: Retry-After của Groq (giây — trang Rate Limits), hoặc X-RateLimit-Reset của OpenRouter
+    (mili giây từ mốc Unix — trang Limits)."""
+    headers = headers or {}
+    value = headers.get("x-ratelimit-reset")
     try:
+        if after := headers.get("retry-after"):
+            return datetime.now(UTC) + timedelta(seconds=float(after))
         return datetime.fromtimestamp(int(value) / 1000, UTC) if value else None
     except (ValueError, OverflowError):
         return None
@@ -311,19 +347,22 @@ def error_from_response(status: int, text: str, headers: httpx.Headers | dict | 
     for code in error_codes(text):
         if code in CLOUDFLARE_ERROR_CODES:
             return ProviderError(CLOUDFLARE_ERROR_CODES[code], f"mã {code}: {detail}")
-    if any(marker in lowered for marker in (*config.CLOUDFLARE_QUOTA_MARKERS, *config.OPENROUTER_QUOTA_MARKERS)):
+    if any(marker in lowered for marker in (*config.CLOUDFLARE_QUOTA_MARKERS, *config.GROQ_QUOTA_MARKERS,
+                                         *config.OPENROUTER_QUOTA_MARKERS)):
         return ProviderError("het_luot", detail, until)
     if reason := OPENROUTER_ERROR_TYPES.get(openrouter_error_type(text) or ""):
         return ProviderError(reason, detail, until)
     if status in (401, 403):
         return ProviderError("xac_thuc", detail)
+    if status == 413:  # Groq: một lời gọi lớn hơn cả giới hạn token mỗi phút
+        return ProviderError("qua_dai", detail)
     if status in (402, 404):  # 402: tài khoản OpenRouter âm tiền; 404: sai tên model / không còn nhà cung cấp hợp lệ
         return ProviderError("cau_hinh", detail)
     if status == 429:
         return ProviderError("toc_do", detail, until)
     if status >= 500 or status == 408:
         return ProviderError("may_chu", detail)
-    if "json mode couldn't be met" in lowered:
+    if "json mode couldn't be met" in lowered or "json_validate_failed" in lowered:
         return ProviderError("json_sai", detail)
     return ProviderError("may_chu", f"HTTP {status}: {detail}")
 
@@ -452,6 +491,22 @@ def checked_output(text: str, json_schema: dict, finish_reason: str | None, max_
 
 # --- Gọi theo thứ tự dự phòng ---
 
+async def call_waiting_for_rate_limit(provider: Provider, body: dict,
+                                      on_text: Callable[[str], None] | None) -> tuple[str, dict, str]:
+    """call_once, và khi nơi gọi báo quá tốc độ mà chỉ cần chờ ngắn (MAX_RATE_LIMIT_WAIT) thì chờ rồi gọi lại."""
+    for waits_left in range(RATE_LIMIT_WAITS, -1, -1):
+        try:
+            return await call_once(provider, body, on_text)
+        except ProviderError as error:
+            wait = error.until - datetime.now(UTC) if error.until else None
+            if error.reason != "toc_do" or wait is None or wait > MAX_RATE_LIMIT_WAIT or not waits_left:
+                raise
+            seconds = max(wait.total_seconds(), 0) + 1
+            log.info("goi_model nha_cung_cap=%s cho_toc_do giay=%.1f", provider.name, seconds)
+            await asyncio.sleep(seconds)
+    raise AssertionError("không tới được đây")
+
+
 async def call_model_json(messages: list[dict], json_schema: dict, *, purpose: str, max_tokens: int, step: str,
                           on_text: Callable[[str], None] | None = None) -> tuple[dict, dict]:
     """Thử từng nơi gọi theo thứ tự; trả (JSON đã kiểm, usage). Mọi nơi lỗi → ModelUnavailableError."""
@@ -471,7 +526,7 @@ async def call_model_json(messages: list[dict], json_schema: dict, *, purpose: s
         for attempt in range(1, retries + 2):
             started = time.perf_counter()
             # lần thử lại không stream: nhà cung cấp chỉ ép JSON theo schema khi không stream (request_body)
-            stream = on_text is not None and attempt == 1
+            stream = on_text is not None and attempt == 1 and provider.streams_json
             try:
                 body = request_body(provider, attempt_messages, purpose, max_tokens, json_schema, stream=stream)
             except RuntimeError as error:  # model chưa có thông số (config.sampling_of)
@@ -479,7 +534,8 @@ async def call_model_json(messages: list[dict], json_schema: dict, *, purpose: s
                 break
             error, output, usage = None, "", {}
             try:
-                output, usage, finish_reason = await call_once(provider, body, on_text if stream else None)
+                output, usage, finish_reason = await call_waiting_for_rate_limit(provider, body,
+                                                                                 on_text if stream else None)
                 value = checked_output(output, json_schema, finish_reason, max_tokens)
             except ProviderError as caught:
                 error = caught
@@ -669,6 +725,50 @@ def self_check() -> None:
     assert '"enum"' in body["messages"][0]["content"], "schema nằm trong prompt hệ thống"
     streamed = request_body(openrouter, [{"role": "user", "content": "Hỏi"}], "answer", 500, schema, stream=True)
     assert "response_format" not in streamed and streamed["stream"] is True
+
+    # Groq: ép schema bằng strict, lỗi theo trang Rate Limits / Errors
+    groq = Provider("groq", "", "openai/gpt-oss-120b", {}, httpx.Timeout(1), False, streams_json=False)
+    limited = {"type": "object", "properties": {"ma": {"enum": ["1", "2"]}, "y": {"type": "array", "maxItems": 2,
+               "items": {"type": "string", "maxLength": 9}}}, "required": ["ma"], "additionalProperties": False}
+    body = request_body(groq, [{"role": "system", "content": "Viết."}], "answer", 500, limited, stream=False)
+    assert body["response_format"]["json_schema"] == {"name": "ket_qua", "strict": True, "schema": {
+        "type": "object", "properties": {"ma": {"type": "string", "enum": ["1", "2"]},
+                                         "y": {"type": "array", "items": {"type": "string"}}},
+        "required": ["ma", "y"], "additionalProperties": False}}
+    assert body["messages"] == [{"role": "system", "content": "Viết."}], "đã ép schema thì không viết schema vào prompt"
+    assert body["reasoning_effort"] == "low" and body["max_tokens"] == 1524 and "top_k" not in body
+    minute = '{"error":{"message":"Rate limit reached for model on tokens per minute (TPM): Limit 8000","code":"rate_limit_exceeded"}}'
+    soon = error_from_response(429, minute, {"retry-after": "7"})
+    assert soon.reason == "toc_do" and timedelta(seconds=5) < soon.until - datetime.now(UTC) <= timedelta(seconds=7)
+    day = error_from_response(429, minute.replace("per minute (TPM)", "per day (TPD)"), {"retry-after": "3600"})
+    assert day.reason == "het_luot" and day.until > datetime.now(UTC) + timedelta(minutes=59)
+    assert error_from_response(413, minute).reason == "qua_dai"
+    assert error_from_response(401, '{"error":{"message":"Invalid API Key","code":"invalid_api_key"}}').reason == "xac_thuc"
+    assert error_from_response(400, '{"error":{"message":"x","code":"json_validate_failed"}}').reason == "json_sai"
+
+    async def rate_limited_then_ok(provider, body, on_text):
+        tries.append(1)
+        if len(tries) <= case["so_lan_bi_chan"]:
+            raise ProviderError("toc_do", "", datetime.now(UTC) + case["cho"])
+        return "{}", {}, "stop"
+
+    async def no_sleep(seconds):
+        slept.append(seconds)
+
+    saved = globals()["call_once"], asyncio.sleep
+    globals()["call_once"], asyncio.sleep = rate_limited_then_ok, no_sleep
+    try:
+        for case in ({"so_lan_bi_chan": 2, "cho": timedelta(seconds=7), "dat": True},
+                     {"so_lan_bi_chan": 3, "cho": timedelta(seconds=7), "dat": False},
+                     {"so_lan_bi_chan": 1, "cho": timedelta(minutes=5), "dat": False}):
+            tries, slept = [], []
+            try:
+                asyncio.run(call_waiting_for_rate_limit(groq, {}, None))
+                assert case["dat"] and len(tries) == 3 and all(7 < s <= 8 for s in slept), (tries, slept)
+            except ProviderError as error:
+                assert not case["dat"] and error.reason == "toc_do", "chờ quá lâu / chờ mãi thì sang nơi kế tiếp"
+    finally:
+        globals()["call_once"], asyncio.sleep = saved
 
     # JSON sai → thử lại không stream, kèm lỗi lần trước (không gọi mạng: thay call_once)
     calls = []
