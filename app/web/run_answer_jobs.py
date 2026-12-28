@@ -233,7 +233,7 @@ async def self_check() -> None:
     assert any(line.get("buoc") == "save_answer" for line in lines), lines
     from app.answer.search_articles import SearchResult
     assert debug_view("search_articles", SearchResult([], [], "x", ["a"])) == {
-        "articles": [], "search_warning": "x", "search_parts": ["a"]}
+        "articles": [], "search_warning": "x", "search_parts": ["a"], "document_notes": []}
     assert debug_view("add_deadline_rule", {"articles": [], "calendar_notes": []}) == {"calendar_notes": [],
                                                                                        "articles": []}
     assert [json.loads(line) async for line in jobs.follow(first)] == lines, "theo dõi lại → cùng các dòng từ đầu"

@@ -18,12 +18,11 @@ from psycopg.rows import dict_row
 from app import config
 from app.answer.load_articles import FROM_SQL, SELECT_COLUMNS, load_chunk_texts
 from app.answer.read_legal_expressions import REFERENCE, SOURCE_LABEL
-from app.answer.pack_context import MAX_CHARS_PER_ARTICLE
+from app.answer.pack_context import CEASED_CHARGE_NOTE, MAX_CHARS_PER_ARTICLE
 
 MAX_REFERENCED = 2  # vừa ngữ cảnh 16K token cùng các Điều tìm được (write_answer.CONTEXT_CHAR_BUDGET)
 MAX_CEASING = 1  # khoản tuyên bố chấm dứt khoản thu — một khoản ngắn, đủ trả lời "còn phải nộp không"
 MAX_DECLARED = 3  # khoản tuyên bố văn bản được gọi tên hết hiệu lực (find_named_documents.MAX_DOCUMENTS)
-CEASED_CHARGE_NOTE = "quy định chấm dứt khoản thu: văn bản về khoản thu đó không còn áp dụng"
 # Khoản tuyên bố chấm dứt khoản thu (docs/thanh-phan/luong-tra-loi.md): đủ cột như kết quả tìm kiếm.
 CEASING_SQL = f"""
     select {SELECT_COLUMNS}, kp.char_start, kp.char_end

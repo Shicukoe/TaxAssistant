@@ -56,15 +56,18 @@ def labels(row: dict) -> list[tuple[str, str]]:
     """(chữ nhãn, loại nhãn cho CSS) — nhãn luôn có chữ (docs/ui-context.md, Icon)."""
     found = []
     today = date.today()
-    if row["eff_status_code"] == "HHL" or (row["eff_to"] and row["eff_to"] <= today):
+    replaced = row["het_hieu_luc"]
+    if replaced and replaced["loai_quan_he"] != "cham_dut":  # lời tuyên bố trong văn bản mới, đáng tin hơn ngày của cổng
+        pass
+    elif row["eff_status_code"] == "HHL" or (row["eff_to"] and row["eff_to"] <= today):
         found.append(("Hết hiệu lực" + (f" từ {row['eff_to']:%d/%m/%Y}" if row["eff_to"] else ""), "expired"))
     elif row["eff_status_code"] == "HHL1P":
         found.append(("Hết hiệu lực một phần", "expired"))
     if row["het_theo_nam"] and row["het_theo_nam"] <= today:
         found.append((f"Hết hiệu lực — chỉ áp dụng trong năm {row['het_theo_nam'].year - 1} "
                       "(cổng chưa ghi ngày hết hiệu lực)", "expired"))
-    if row["het_hieu_luc"]:
-        found.append((expiry_note(row["het_hieu_luc"]), "expired"))
+    if replaced:
+        found.append((expiry_note(replaced), "expired"))
     elif row["can_kiem_hieu_luc"]:
         found.append(("Cần kiểm hiệu lực — văn bản cũ, cổng ghi còn hiệu lực", "check"))
     if row["loai"] == "Công văn" or row["doc_group"] == "CV":

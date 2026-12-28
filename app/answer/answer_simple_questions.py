@@ -15,7 +15,7 @@ from psycopg.rows import dict_row
 
 from app import config
 from app.answer.frame_question import ABOUT_APP, OUT_OF_SCOPE, SMALL_TALK
-from app.answer.load_articles import AUTHORITY_WEIGHT_SQL, NEEDS_VALIDITY_CHECK_SQL, REPLACED_BY_SQL
+from app.answer.load_articles import AUTHORITY_WEIGHT_SQL, NEEDS_VALIDITY_CHECK_SQL, NOT_ENDED_SQL, REPLACED_BY_SQL
 from app.answer.read_legal_expressions import NUMBER_PREFIX
 
 # Câu mẫu không xưng hô — cùng giọng với tầng viết (docs/thanh-phan/luong-tra-loi.md, Viết)
@@ -61,8 +61,7 @@ DEFINITION_SQL = f"""
       and not exists (select 1 from quarantined_documents qd where qd.document_id = d.id)
       and d.content_matches_number is not false
       and (d.eff_from is null or d.eff_from <= %(as_of)s)
-      and (d.eff_to is null or d.eff_to > %(as_of)s)
-      and not (coalesce(d.eff_status_code, '') = 'HHL' and d.eff_to is null)
+      and {NOT_ENDED_SQL}
       and (d.doc_group <> 'VBHN' or d.ngay_ban_hanh is null or d.ngay_ban_hanh <= %(as_of)s)
     -- tên cột tự đặt không dùng được trong biểu thức ORDER BY → lặp lại biểu thức
     order by {REPLACED_BY_SQL} is not null, can_kiem_hieu_luc, {AUTHORITY_WEIGHT_SQL} desc, d.ngay_ban_hanh desc nulls last

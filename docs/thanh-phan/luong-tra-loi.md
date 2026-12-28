@@ -49,7 +49,7 @@ Hàm điều phối `answer_question` nối các tầng và trả `AnsweredQuest
 
 ## Hiểu câu hỏi
 
-- **Mốc thời gian** (quy tắc): ngày đủ năm → ngày đó; tháng, quý, năm ("tháng 7/2025", "quý I năm 2025", "năm 2025") → ngày cuối của kỳ đó, kỳ đang chứa hôm nay → hôm nay; "hiện nay" hoặc không nhắc → hôm nay. Nhiều mốc → mốc viết sau cùng. Bốn chữ số trong số hiệu văn bản ("Thông tư 80/2021/TT-BTC", "nghị định 123/2020") và số tiền ("2000 triệu") không phải mốc.
+- **Mốc thời gian** (quy tắc): ngày đủ năm → ngày đó; tháng, quý, năm ("tháng 7/2025", "quý I năm 2025", "năm 2025") → ngày cuối của kỳ đó, kỳ đang chứa hôm nay → hôm nay; "hiện nay" hoặc không nhắc → hôm nay. Nhiều mốc → mốc viết sau cùng ("quý 3, 4/2025" → hết quý 4). "Trước ngày 1/7/2025" → ngày 30/6/2025; "6 tháng đầu năm 2025" → 30/6/2025. Bốn chữ số trong số hiệu văn bản ("Thông tư 80/2021/TT-BTC", "nghị định 123/2020"), ngày ban hành viết kèm số hiệu ("… ngày 19/10/2020") và số lượng ("2000 triệu", "2000 m2") không phải mốc.
 - **Phân tích** (một lời gọi, không stream, JSON schema, không persona): model đọc câu tìm kiếm của lượt trước (nếu có) và tin nhắn, trả theo thứ tự:
   - `loai`: `thue` (hỏi về thuế, phí, lệ phí, hoá đơn, kê khai, xử phạt, đất đai, hải quan); `chao` (chào, cảm ơn); `ung_dung` (nói về chính trợ lý: chậm, lỗi, khen chê, cách dùng); `khac` (không liên quan thuế).
   - `hoi_tiep`: tin nhắn có hỏi tiếp câu trước không. Chỉ tính khi có lượt trước; hỏi tiếp mới mang mốc của lượt trước sang.
@@ -68,15 +68,18 @@ Hàm điều phối `answer_question` nối các tầng và trả `AnsweredQuest
 - Lọc theo hiệu lực tại mốc (câu SQL chung trong `load_articles.py`, trang Tra cứu dùng cùng câu):
   - văn bản gốc đã có bản hợp nhất có chữ → dùng bản hợp nhất mới nhất ban hành không sau mốc;
   - văn bản bị tuyên bố hết hiệu lực / thay thế / bãi bỏ, hoặc khoản thu bị chấm dứt → vẫn tìm được nhưng xếp sau mọi văn bản khác, luôn mang nhãn ghi văn bản và khoản tuyên bố;
+  - ngày hết hiệu lực: lời tuyên bố thay thế / bãi bỏ trong văn bản mới thắng ngày ghi trên cổng — cổng ghi Thông tư 78/2014/TT-BTC hết hiệu lực từ 2012, văn bản thay nó có hiệu lực từ 10/03/2026, nên câu hỏi về năm 2024 vẫn tìm được Thông tư 78/2014;
   - văn bản "… trong năm YYYY" mà nguồn không ghi ngày hết hiệu lực → hết hiệu lực từ 01/01 năm sau;
   - văn bản cũ hơn mốc 10 năm mà nguồn vẫn ghi còn hiệu lực → nhãn "cần kiểm hiệu lực", xếp sau;
   - văn bản mà JSON chứa nhầm văn bản khác không bao giờ làm căn cứ.
 - Câu nhiều ý: mỗi ý tìm riêng, lần lượt lấy Điều chưa có của từng ý. Các ý chỉ khác nhau tên sắc thuế mà cùng tìm ra một văn bản đứng đầu (một nghị định gia hạn cho ba sắc thuế) thì code gộp thành một ý — không trả lời ba lần cùng một câu.
 - **Văn bản được gọi tên** (`find_named_documents.py`, quy tắc, không gọi model): câu hỏi ghi số hiệu ("Thông tư 80/2021/TT-BTC", "nghị định 123/2020") → tra thẳng văn bản đó trong kho.
+  - So số hiệu chỉ theo chữ cái, chữ số và "/": "80/2021/TT BTC", "NĐ123/2020", "Nghị định 123 năm 2020" đều nhận. Mẫu biểu ("05/QTT-TNCN"), hợp đồng ("45/2024"), niên độ ("2024/2025") không phải số hiệu văn bản.
   - Số hiệu bị bỏ khỏi câu tìm: để lại thì "123", "2020" khớp bừa vào các văn bản sửa đổi.
-  - Còn hiệu lực tại mốc → Điều được nêu số ("Điều 13 Nghị định 125/2020") và 3 Điều hợp nhất trong chính văn bản đó (hoặc bản hợp nhất đang dùng) đứng trước, tìm chung lấp chỗ còn lại. Đã hết hiệu lực → tìm trong văn bản thay nó, kèm khoản tuyên bố thay thế / bãi bỏ làm căn cứ.
+  - Còn hiệu lực tại mốc → Điều được nêu số ("Điều 13 Nghị định 125/2020"; mỗi số Điều gắn với văn bản viết cạnh nó) và 3 Điều hợp nhất trong chính văn bản đó (hoặc bản hợp nhất đang dùng) đứng trước, tìm chung lấp chỗ còn lại. Đã hết hiệu lực → tìm trong văn bản thay nó, kèm khoản tuyên bố thay thế / bãi bỏ làm căn cứ.
   - Câu chỉ hỏi hiệu lực ("còn hiệu lực không", "bị thay thế chưa") → không tìm chung: chỉ khoản tuyên bố, hoặc Điều hiệu lực thi hành của văn bản.
-  - Dòng "Hiệu lực: …" do code viết từ dữ liệu của cổng Bộ Tư pháp và câu tuyên bố trong văn bản mới, đưa vào `<du_kien>` và luôn hiện cuối câu trả lời. Số hiệu không có trong kho → dòng này nói rõ là không có.
+  - Dòng "Hiệu lực: …" do code viết từ dữ liệu của cổng Bộ Tư pháp và câu tuyên bố trong văn bản mới, đưa vào `<du_kien>` và luôn hiện cuối câu trả lời. Hỏi về mốc đã qua → dòng này nói cả tình trạng tại mốc lẫn ngày hết hiệu lực về sau; cổng không ghi ngày thì nói là chưa rõ.
+  - Số hiệu không có trong kho → nói rõ là không có. Ghi loại này mà kho chỉ có loại khác cùng số ("Nghị định 80/2021" — Thông tư 80/2021/TT-BTC) → nói ra, không tự coi là một. Số hiệu văn bản hợp nhất dùng lại mỗi năm ("15/VBHN-BTC") → bản mới nhất tại mốc, kèm ngày ban hành.
 - Kéo Điều được dẫn chiếu ("khoản 2 Điều 9 Luật này") trong cùng văn bản; bỏ dẫn chiếu sang văn bản khác và dẫn chiếu trong văn bản sửa đổi.
 
 ## Đưa căn cứ cho model
@@ -85,8 +88,8 @@ Hàm điều phối `answer_question` nối các tầng và trả `AnsweredQuest
 - **Chữ sạch:** bỏ số chú thích của văn bản hợp nhất ("b)[85]"), gộp khoảng trắng — chỉ để model đọc. Trích dẫn hiện ra là chữ gốc.
 - **Ngân sách:** trần cứng, tính cả phần đầu Điều: tổng ≤ 6.500 ký tự (câu nhiều ý ≤ 11.000). Nhỏ hơn thì model mất khoản cần dẫn ở các Điều xếp sau (đo: 5.000 ký tự → dẫn đúng văn bản 17/22, 6.500 → 21/22). Trên CPU, đọc ngữ cảnh chiếm phần lớn thời gian (máy chủ HP: ~53 token/giây). Ngân sách chia kiểu "rót nước": Điều ngắn lấy đủ, phần dư dồn cho Điều dài — không chia đều rồi bỏ phí. Điều dài: phần đầu Điều + khối có nhiều từ chung với câu hỏi + khối khớp dữ kiện khoảng; điểm được chọn kéo theo câu dẫn của khoản chứa nó. Không bớt số Điều: model dẫn từ mọi thứ hạng tìm kiếm.
 - **Dữ kiện code tính** (`compute_facts.py`, khối `<du_kien>`): con số trong câu hỏi thuộc khoảng của khối nào (so theo giá trị và đơn vị, `read_legal_expressions.find_ranges`); khi khớp, các khối khác cùng Điều có khoảng cùng đơn vị mà không chứa con số bị rút khỏi ngữ cảnh. Thời hạn rơi vào ngày nghỉ: lịch đã lùi sang ngày làm việc.
-- **Lịch ngày nghỉ:** thứ Bảy, Chủ nhật, ngày lễ dương lịch cố định (1/1, 30/4, 1/5, 2/9, và 24/11 từ năm 2026 theo Nghị quyết 28/2026/QH16), cộng ngày nghỉ riêng của từng năm trong bảng `public_holidays` (lịch của cơ quan nhà nước, theo thông báo của Bộ Nội vụ). Năm chưa có trong bảng → dòng lịch ghi rõ là chưa tính Tết Âm lịch, Giỗ Tổ, nghỉ bù.
-- **Ngày không ghi năm** ("31/1", "ngày 31 tháng 10"): câu hỏi có nêu năm → năm của mốc; không nêu → lần gần mốc nhất (hỏi ngày 28/12/2026 về hạn 31/1 → 31/1/2027). Dòng lịch luôn ghi đủ năm để người đọc thấy code hiểu là năm nào.
+- **Lịch ngày nghỉ:** thứ Bảy, Chủ nhật, ngày lễ dương lịch cố định (1/1, 30/4, 1/5, 2/9, và 24/11 từ năm 2026 theo Nghị quyết 28/2026/QH16), cộng ngày nghỉ riêng của từng năm trong bảng `public_holidays` (lịch của cơ quan nhà nước, theo thông báo của Bộ Nội vụ). Năm chưa có trong bảng → dòng lịch ghi rõ là chưa tính Tết Âm lịch, Giỗ Tổ, nghỉ bù; ngày trong tuần từ 19/1 đến 27/2 của năm đó có dòng nói có thể rơi vào kỳ nghỉ Tết.
+- **Ngày không ghi năm** ("31/1", "ngày 31 tháng 10"): câu hỏi có nêu năm → năm của mốc; không nêu → lần gần mốc nhất (hỏi ngày 28/12/2026 về hạn 31/1 → 31/1/2027). Luật ghi "ngày 31 tháng 01 năm sau" → lần kế tiếp tính từ mốc (kỳ năm 2025 → 31/1/2026). Dòng lịch luôn ghi đủ năm để người đọc thấy code hiểu là năm nào.
 
 - **Không để mồi chép:** model nhỏ hay chép nguyên chữ ở gần chỗ nó đang viết. Nguồn đi trong thuộc tính của thẻ (`van_ban`, `dieu`, `ghi_chu`, `hieu_luc`), không viết thành câu; không có dấu `[n]` nào trong ngữ cảnh; chữ của khối bỏ nhãn đầu ("4.", "a)", "Điều 13.") vì mã đã nói vị trí. Trích dẫn hiện ra vẫn là chữ gốc cắt từ Điều đã lưu.
 

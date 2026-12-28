@@ -54,6 +54,13 @@ REPLACED_BY_SQL = """(
 # ngày hết hiệu lực → hết hiệu lực từ 01/01 năm sau. Cổng có ghi thì dùng ngày của cổng (docs/thanh-phan/luong-tra-loi.md).
 YEAR_ONLY_END_SQL = r"""(case when d.eff_to is null and d.tieu_de ~ 'trong năm \d{4}'
          then make_date(substring(d.tieu_de from 'trong năm (\d{4})')::int + 1, 1, 1) end)"""
+# Chưa hết hiệu lực tại mốc. Ngày hết hiệu lực của cổng thua lời tuyên bố thay thế / bãi bỏ trong văn bản mới: cổng ghi
+# Thông tư 78/2014 hết hiệu lực từ 2012, trong khi Thông tư 20/2026 mới thay nó từ 10/03/2026. Văn bản HHL mà không ghi
+# ngày và không có lời tuyên bố nào thì không biết còn dùng được tại mốc hay không → coi như đã hết.
+NOT_ENDED_SQL = """((d.eff_to is null and coalesce(d.eff_status_code, '') <> 'HHL') or d.eff_to > %(as_of)s
+           or exists (select 1 from document_relations ended
+                      where ended.to_doc = d.id and ended.relation_type in ('thay_the', 'bai_bo')
+                        and ended.effective_from > %(as_of)s))"""
 # Cột chung của một Điều làm căn cứ. uu_tien = thứ bậc × hệ số OCR, tìm kiếm nhân vào điểm sau khi gộp.
 SELECT_COLUMNS = f"""
     ch.id as chunk_id, d.id::text as document_id, d.so_hieu, d.tieu_de, d.loai, d.text_origin, d.source_url,
@@ -71,11 +78,8 @@ FROM_SQL = """
 # Bộ lọc chung: dùng được tại mốc hỏi. Giống nhau cho từ khoá và theo nghĩa — hai đường không được lệch nhau.
 FILTER_SQL = f"""
           (d.eff_from is null or d.eff_from <= %(as_of)s)
-      and (d.eff_to is null or d.eff_to > %(as_of)s)
+      and {NOT_ENDED_SQL}
       and ({YEAR_ONLY_END_SQL} is null or {YEAR_ONLY_END_SQL} > %(as_of)s)
-      -- coalesce: trạng thái trống (NULL) làm cả điều kiện thành NULL → dòng bị loại; phần lớn văn bản hợp nhất
-      -- không ghi trạng thái.
-      and not (coalesce(d.eff_status_code, '') = 'HHL' and d.eff_to is null)
       -- JSON chứa văn bản khác (vd NĐ 125/2020 chứa công văn đính chính): trích sẽ ghi sai số hiệu
       and d.content_matches_number is not false
       -- bản hợp nhất ban hành sau mốc hỏi đã gộp cả sửa đổi đến sau → không dùng cho mốc này

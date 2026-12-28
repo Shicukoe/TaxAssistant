@@ -11,6 +11,8 @@ CREATE TABLE public_holidays (
 );
 
 INSERT INTO public_holidays (day, name, is_day_off, source) VALUES
+    ('2026-01-02', 'nghỉ Tết Dương lịch, hoán đổi với thứ Bảy 10/1', true, 'Thông báo 12590/TB-BNV ngày 25/12/2025'),
+    ('2026-01-10', 'làm bù cho thứ Sáu 2/1', false, 'Thông báo 12590/TB-BNV ngày 25/12/2025'),
     ('2026-02-16', 'nghỉ Tết Âm lịch', true, 'Thông báo 9441/TB-BNV ngày 16/10/2025'),
     ('2026-02-17', 'nghỉ Tết Âm lịch', true, 'Thông báo 9441/TB-BNV ngày 16/10/2025'),
     ('2026-02-18', 'nghỉ Tết Âm lịch', true, 'Thông báo 9441/TB-BNV ngày 16/10/2025'),

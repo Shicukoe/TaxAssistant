@@ -19,6 +19,9 @@ from app.answer.load_articles import (
 )
 from app.answer.read_legal_expressions import ARTICLE_HEADING, CLAUSE_LABEL, remove_diacritics
 
+# Ghi chú của khoản kéo vào vì chấm dứt một khoản thu (add_referenced_articles); lượt đã lưu không ghi sẵn thì dùng câu này
+CEASED_CHARGE_NOTE = "quy định chấm dứt khoản thu: văn bản về khoản thu đó không còn áp dụng"
+
 MAX_CHARS_PER_ARTICLE = 6000
 MAX_REFERENCED_CHARS = 3000  # Điều được dẫn chiếu: chỉ để model thấy nửa còn lại của quy định
 # Tổng chữ luật đưa model — trần cứng, tính cả phần đầu Điều. Trên CPU, thời gian chủ yếu là đọc ngữ cảnh (máy chủ HP:
@@ -123,7 +126,7 @@ def build_context(articles: list[dict], texts: dict[int, str], spans: dict[int, 
         if reference := article.get("dan_chieu"):
             attributes["dieu"] += f", khoản {reference['khoan']}" if reference["vi_tri"] else ""
             attributes["ghi_chu"] = (f"được dẫn chiếu từ đoạn {reference['tu_doan']}" if reference["tu_doan"]
-                                     else reference["ghi_chu"])
+                                     else reference.get("ghi_chu") or CEASED_CHARGE_NOTE)
         if article.get("het_hieu_luc"):
             attributes["hieu_luc"] = f"ĐÃ HẾT HIỆU LỰC: {expiry_note(article['het_hieu_luc'])}"
         kept = select_units(kept_units[number], unit_texts, query, limit, matched)

@@ -25,8 +25,8 @@ from psycopg.rows import dict_row
 from app import config
 from app.answer.load_articles import FILTER_SQL, FROM_SQL, SELECT_COLUMNS, load_chunk_texts
 from app.answer.read_legal_expressions import (
-    DATED, LONG_DATE, SHORT_DATE, find_quantities, find_ranges, readable_number, remove_diacritics,
-    time_points,
+    DATED, LONG_DATE, SHORT_DATE, find_quantities, find_ranges, readable_number, remove_diacritics, time_points,
+    without_document_mentions,
 )
 
 # Câu hỏi về thời hạn (đã bỏ dấu): "thời hạn", "hạn cuối", "hạn nộp", "là hạn", "chậm nhất", "đến hạn", "quá hạn"
@@ -36,6 +36,10 @@ DEADLINE_WORDS = re.compile(
 # Ngày lễ dương lịch cố định → năm đầu tiên được nghỉ (0: từ trước). Bộ luật Lao động 2019, Điều 112: Tết Dương lịch,
 # 30/4, 1/5, Quốc khánh 2/9; Nghị quyết 28/2026/QH16, Điều 2: Ngày Văn hóa Việt Nam 24/11, hiệu lực 01/7/2026
 FIXED_HOLIDAYS = {(1, 1): 0, (30, 4): 0, (1, 5): 0, (2, 9): 0, (24, 11): 2026}
+# Khoảng ngày (tháng, ngày) kỳ nghỉ Tết Âm lịch có thể rơi vào: mùng Một từ 21/1 tới 20/2, nghỉ từ trước một, hai ngày
+TET_WINDOW = ((1, 19), (2, 27))
+# "ngày 31 tháng 01 năm sau", "… của năm tiếp theo" trong văn bản luật
+FOLLOWING_YEAR = re.compile(r"\s+(?:của\s+)?năm\s+(?:sau|tiếp theo|kế tiếp|liền kề|liền sau)\b")
 WEEKDAYS = ["thứ Hai", "thứ Ba", "thứ Tư", "thứ Năm", "thứ Sáu", "thứ Bảy", "Chủ nhật"]
 MAX_NOTES = 5
 HOLIDAY_RULE_SQL = f"""
@@ -73,12 +77,26 @@ def is_fixed_holiday(day: date) -> bool:
     return first_year is not None and day.year >= first_year
 
 
-def full_date_reader(question: str, as_of: date) -> Callable[[int, int], date]:
+def next_occurrence(day: int, month: int, start: date) -> date:
+    """Lần đầu ngày D/M rơi vào `start` hoặc sau đó."""
+    for year in range(start.year, start.year + 9):  # 29/2 cách nhau tối đa 8 năm
+        try:
+            if (candidate := date(year, month, day)) >= start:
+                return candidate
+        except ValueError:
+            continue
+    raise ValueError(f"{day}/{month} không phải ngày")
+
+
+def full_date_reader(question: str, as_of: date) -> Callable[..., date]:
     """Hàm (ngày, tháng) → ngày đủ năm, cho ngày không ghi năm. Câu hỏi nêu năm → năm của mốc. Không nêu → lần gần mốc
-    nhất: hỏi cuối tháng 12 về hạn 31/1 là hỏi hạn sắp tới, không phải hạn đã qua 11 tháng."""
+    nhất: hỏi cuối tháng 12 về hạn 31/1 là hỏi hạn sắp tới, không phải hạn đã qua 11 tháng. in_following_year (luật ghi
+    "ngày 31 tháng 01 năm sau") → lần kế tiếp tính từ mốc: hạn của kỳ năm 2025 là 31/01/2026."""
     years = [as_of.year] if time_points(question) else [as_of.year, as_of.year + 1, as_of.year - 1]
 
-    def full_date(day: int, month: int) -> date:
+    def full_date(day: int, month: int, in_following_year: bool = False) -> date:
+        if in_following_year:
+            return next_occurrence(day, month, as_of)
         candidates = []
         for year in years:
             try:
@@ -92,27 +110,38 @@ def full_date_reader(question: str, as_of: date) -> Callable[[int, int], date]:
     return full_date
 
 
-def find_dates(text: str, full_date: Callable[[int, int], date], patterns: tuple[re.Pattern, ...],
+def find_dates(text: str, full_date: Callable[..., date], patterns: tuple[re.Pattern, ...],
                yearless_only: bool = False) -> list[date]:
     """Ngày trong chữ; không ghi năm thì `full_date` chọn năm. yearless_only: bỏ ngày có ghi năm (trong văn bản luật đó
     là mốc lịch sử, không phải thời hạn lặp lại hằng năm)."""
     found = []
     for pattern in patterns:
-        for day, month, written_year in pattern.findall(text):
+        for match in pattern.finditer(text):
+            day, month, written_year = match.groups()
             if yearless_only and written_year:
                 continue
             try:
                 found.append(date(int(written_year), int(month), int(day)) if written_year
-                             else full_date(int(day), int(month)))
+                             else full_date(int(day), int(month), bool(FOLLOWING_YEAR.match(text, match.end()))))
             except ValueError:  # "31/2", "1/13" — không phải ngày
                 continue
     return found
 
 
+def asked_dates(question: str, full_date: Callable[..., date]) -> list[date]:
+    """Ngày người hỏi nêu; ngày ban hành viết kèm số hiệu văn bản không phải ngày được hỏi."""
+    return find_dates(without_document_mentions(question), full_date, (LONG_DATE, SHORT_DATE))
+
+
 def calendar_note(day: date, calendar: WorkCalendar) -> dict | None:
-    """Ghi chú lịch cho ngày nghỉ, hoặc None nếu là ngày làm việc."""
+    """Ghi chú lịch cho ngày nghỉ, hoặc None nếu là ngày làm việc. Ngày trong tuần có thể rơi vào kỳ nghỉ Tết của năm chưa
+    có lịch → ghi chú nói là chưa biết, để câu trả lời không coi nó là ngày làm việc."""
     if calendar.is_working_day(day):
-        return None
+        if calendar.knows_year(day.year) or not TET_WINDOW[0] <= (day.month, day.day) <= TET_WINDOW[1]:
+            return None
+        return {"ngay": day.isoformat(), "ngay_lui": day.isoformat(),
+                "ghi_chu": f"{day:%d/%m/%Y} là {WEEKDAYS[day.weekday()]}, có thể rơi vào kỳ nghỉ Tết Âm lịch — chưa có lịch "
+                           f"nghỉ năm {day.year} để tính"}
     shifted = calendar.next_working_day(day)
     name = "ngày lễ" if is_fixed_holiday(day) else calendar.days_off.get(day)
     missing = "" if calendar.knows_year(day.year) else (
@@ -127,7 +156,7 @@ def calendar_notes(question: str, passages: list[str], as_of: date, calendar: Wo
     Câu hỏi nêu ngày → chỉ giữ ghi chú có ngày đó (là ngày nghỉ, hoặc là ngày lùi tới): ghi chú thừa làm model lấy
     nhầm thứ của ngày khác."""
     full_date = full_date_reader(question, as_of)
-    asked = find_dates(question, full_date, (LONG_DATE, SHORT_DATE))
+    asked = asked_dates(question, full_date)
     days = list(asked)
     for text in passages:
         days += find_dates(text, full_date, (LONG_DATE,), yearless_only=True)
@@ -184,7 +213,7 @@ def with_calendar_notes(conclusion: str, question: str, notes: list[dict], as_of
     kể cả khi model đã tự viết ngày lùi: dòng này là bản tính tất định để người đọc đối chiếu."""
     full_date = full_date_reader(question, as_of)
     in_conclusion = set(find_dates(conclusion, full_date, (LONG_DATE, SHORT_DATE)))
-    in_question = set(find_dates(question, full_date, (LONG_DATE, SHORT_DATE)))
+    in_question = set(asked_dates(question, full_date))
     lines = [note["ghi_chu"] for note in notes
              if date.fromisoformat(note["ngay"]) in in_conclusion | in_question
              or date.fromisoformat(note["ngay_lui"]) in in_question]
@@ -270,12 +299,23 @@ def self_check() -> None:
     assert tet["ghi_chu"] == ("05/02/2027 là thứ Sáu (nghỉ Tết Âm lịch) → ngày cuối cùng của thời hạn tính là thứ Năm "
                               "11/02/2027"), tet
     assert "chưa có lịch nghỉ năm 2028" in calendar_note(date(2028, 1, 1), calendar)["ghi_chu"]
+    unknown_tet = calendar_note(date(2028, 1, 31), calendar)
+    assert unknown_tet["ngay_lui"] == "2028-01-31" and "có thể rơi vào kỳ nghỉ Tết" in unknown_tet["ghi_chu"], unknown_tet
+    assert calendar_note(date(2028, 3, 31), calendar) is None and calendar_note(date(2027, 2, 24), calendar) is None
     # ngày không ghi năm
     in_2026 = full_date_reader("hạn năm 2026", date(2026, 10, 23))
     december = full_date_reader("Hạn nộp ngày 31/1 là thứ mấy", date(2026, 12, 28))
     assert december(31, 1) == date(2027, 1, 31) and december(31, 10) == date(2026, 10, 31), "lần gần mốc nhất"
     assert full_date_reader("ngày 31/1 năm 2026", date(2026, 12, 28))(31, 1) == date(2026, 1, 31), "nêu năm → đúng năm đó"
     assert full_date_reader("hạn 31/12", date(2027, 1, 5))(31, 12) == date(2026, 12, 31)
+    for question, mark, day in (("Hạn nộp hồ sơ kỳ năm 2025", date(2025, 12, 31), date(2026, 1, 31)),
+                                ("Hạn nộp hồ sơ tháng 1/2026", date(2026, 1, 31), date(2026, 1, 31)),
+                                ("Hạn nộp hồ sơ năm 2026", date(2026, 10, 23), date(2027, 1, 31)),
+                                ("Hạn nộp hồ sơ", date(2026, 3, 10), date(2027, 1, 31))):
+        for text in ("chậm nhất là ngày 31 tháng 01 năm sau", "chậm nhất là ngày 31 tháng 01 của năm tiếp theo"):
+            assert find_dates(text, full_date_reader(question, mark), (LONG_DATE,), yearless_only=True) == [day], question
+    assert next_occurrence(29, 2, date(2026, 3, 1)) == date(2028, 2, 29)
+    assert asked_dates("Nghị định 125/2020/NĐ-CP ngày 19/10/2020, hạn 2-11", in_2026) == [date(2026, 11, 2)]
     assert find_dates("hạn 29/2", december, (SHORT_DATE,)) == [], "không năm nào quanh mốc có 29/2"
     assert find_dates("Ngày 2-11 là hạn cuối", in_2026, (LONG_DATE, SHORT_DATE)) == [date(2026, 11, 2)]
     assert find_dates("theo 25/2026/VBHN-BTC, giảm 1/13", in_2026, (SHORT_DATE,)) == []
