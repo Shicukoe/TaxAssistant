@@ -37,7 +37,7 @@ understand_question ──┬─ chào / nói về app / ngoài thuế ─► c�
 | `understand_question` | `frame_question.py` | câu hỏi, lượt trước (`PreviousTurn`: câu tìm, mốc) | `QuestionFrame`: mốc (+ nguồn), loại thuế (từ khoá), loại tin nhắn, thuật ngữ khái niệm, câu tìm viết lại, 1–5 câu tìm (câu nhiều ý), hỏi tiếp hay không, ý định; ghi lại các ý model tách, tiền đề, dữ kiện thiếu | Một lời gọi phân tích (T=0, JSON schema) — trừ câu chào, câu khái niệm nhận bằng quy tắc |
 | câu mẫu | `answer_simple_questions.py` | loại tin nhắn | câu mẫu theo loại (chào, nói về app, ngoài thuế) | Không |
 | `look_up_definition` | `answer_simple_questions.py` | thuật ngữ, mốc | Điều định nghĩa + bản nháp = câu định nghĩa nguyên văn; không thấy → tìm thường | Không |
-| `search_articles` | `search_articles.py` | các câu tìm, mốc | `SearchResult`: ≤ 5 Điều (câu nhiều ý ≤ 8), chỗ tuyên bố chấm dứt khoản thu, cảnh báo tìm theo nghĩa, các ý phải trả lời (đã gộp ý cùng một quy định) | Embedding |
+| `search_articles` | `search_articles.py`, `find_named_documents.py` | các câu tìm, mốc, câu gốc (đọc số hiệu văn bản) | `SearchResult`: ≤ 5 Điều (câu nhiều ý ≤ 8), hiệu lực của văn bản được gọi tên, chỗ tuyên bố hết hiệu lực / chấm dứt khoản thu, cảnh báo tìm theo nghĩa, các ý phải trả lời (đã gộp ý cùng một quy định) | Embedding |
 | `add_referenced_articles` | `add_referenced_articles.py` | Điều, chỗ chấm dứt, mốc | thêm ≤ 2 Điều được dẫn chiếu trong cùng văn bản, khoản chấm dứt khoản thu | Không |
 | `add_deadline_rule` | `compute_facts.py` | câu hỏi, Điều, mốc | thêm Điều quy tắc ngày nghỉ, lịch đã tính | Không |
 | `pack_context` | `pack_context.py` | khung, Điều, lịch | `ContextPackage`: ngữ cảnh `<doan>`, bảng mã khối, dữ kiện khoảng — đúng thứ model viết sẽ đọc | Không |
@@ -72,6 +72,11 @@ Hàm điều phối `answer_question` nối các tầng và trả `AnsweredQuest
   - văn bản cũ hơn mốc 10 năm mà nguồn vẫn ghi còn hiệu lực → nhãn "cần kiểm hiệu lực", xếp sau;
   - văn bản mà JSON chứa nhầm văn bản khác không bao giờ làm căn cứ.
 - Câu nhiều ý: mỗi ý tìm riêng, lần lượt lấy Điều chưa có của từng ý. Các ý chỉ khác nhau tên sắc thuế mà cùng tìm ra một văn bản đứng đầu (một nghị định gia hạn cho ba sắc thuế) thì code gộp thành một ý — không trả lời ba lần cùng một câu.
+- **Văn bản được gọi tên** (`find_named_documents.py`, quy tắc, không gọi model): câu hỏi ghi số hiệu ("Thông tư 80/2021/TT-BTC", "nghị định 123/2020") → tra thẳng văn bản đó trong kho.
+  - Số hiệu bị bỏ khỏi câu tìm: để lại thì "123", "2020" khớp bừa vào các văn bản sửa đổi.
+  - Còn hiệu lực tại mốc → Điều được nêu số ("Điều 13 Nghị định 125/2020") và 3 Điều hợp nhất trong chính văn bản đó (hoặc bản hợp nhất đang dùng) đứng trước, tìm chung lấp chỗ còn lại. Đã hết hiệu lực → tìm trong văn bản thay nó, kèm khoản tuyên bố thay thế / bãi bỏ làm căn cứ.
+  - Câu chỉ hỏi hiệu lực ("còn hiệu lực không", "bị thay thế chưa") → không tìm chung: chỉ khoản tuyên bố, hoặc Điều hiệu lực thi hành của văn bản.
+  - Dòng "Hiệu lực: …" do code viết từ dữ liệu của cổng Bộ Tư pháp và câu tuyên bố trong văn bản mới, đưa vào `<du_kien>` và luôn hiện cuối câu trả lời. Số hiệu không có trong kho → dòng này nói rõ là không có.
 - Kéo Điều được dẫn chiếu ("khoản 2 Điều 9 Luật này") trong cùng văn bản; bỏ dẫn chiếu sang văn bản khác và dẫn chiếu trong văn bản sửa đổi.
 
 ## Đưa căn cứ cho model

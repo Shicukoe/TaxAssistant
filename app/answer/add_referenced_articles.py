@@ -22,6 +22,8 @@ from app.answer.pack_context import MAX_CHARS_PER_ARTICLE
 
 MAX_REFERENCED = 2  # vừa ngữ cảnh 16K token cùng các Điều tìm được (write_answer.CONTEXT_CHAR_BUDGET)
 MAX_CEASING = 1  # khoản tuyên bố chấm dứt khoản thu — một khoản ngắn, đủ trả lời "còn phải nộp không"
+MAX_DECLARED = 3  # khoản tuyên bố văn bản được gọi tên hết hiệu lực (find_named_documents.MAX_DOCUMENTS)
+CEASED_CHARGE_NOTE = "quy định chấm dứt khoản thu: văn bản về khoản thu đó không còn áp dụng"
 # Khoản tuyên bố chấm dứt khoản thu (docs/thanh-phan/luong-tra-loi.md): đủ cột như kết quả tìm kiếm.
 CEASING_SQL = f"""
     select {SELECT_COLUMNS}, kp.char_start, kp.char_end
@@ -80,9 +82,12 @@ def attached_part(number: str | None) -> tuple[str, str | None]:
 
 
 async def ceasing_articles(conn, sources: list[dict], as_of, have: set[int]) -> list[dict]:
-    """Khoản tuyên bố chấm dứt khoản thu (search_articles.ceased_sources), mỗi chỗ tuyên bố một lần."""
+    """Khoản tuyên bố văn bản được gọi tên hết hiệu lực (có `ghi_chu`) và khoản tuyên bố chấm dứt khoản thu
+    (search_articles.SearchResult), mỗi chỗ tuyên bố một lần."""
+    declared = [source for source in sources if source.get("ghi_chu")]
+    ceased = [source for source in sources if not source.get("ghi_chu")]
     added = []
-    for source in sources[:MAX_CEASING]:
+    for source in declared[:MAX_DECLARED] + ceased[:MAX_CEASING]:
         match = SOURCE_LABEL.fullmatch(source["vi_tri"])
         if match is None:
             continue
@@ -96,7 +101,8 @@ async def ceasing_articles(conn, sources: list[dict], as_of, have: set[int]) -> 
         row.pop("uu_tien")
         span = (start, end) if start is not None else None
         added.append({**row, "score": 0.0, "nguon": ["cham_dut"],
-                      "dan_chieu": {"tu_doan": None, "khoan": match["khoan"] if span else None, "vi_tri": span}})
+                      "dan_chieu": {"tu_doan": None, "khoan": match["khoan"] if span else None, "vi_tri": span,
+                                    "ghi_chu": source.get("ghi_chu") or CEASED_CHARGE_NOTE}})
     return added
 
 

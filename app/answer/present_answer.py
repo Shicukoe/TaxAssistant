@@ -151,7 +151,7 @@ DEBUG_FIELDS = {
                             "search_text", "search_parts", "intent", "follow_up", "model_parts", "premise",
                             "missing_facts"],
     "look_up_definition": ["articles"],
-    "search_articles": ["articles", "search_warning", "search_parts"],
+    "search_articles": ["document_notes", "articles", "search_warning", "search_parts"],
     "add_referenced_articles": ["articles"],
     "add_deadline_rule": ["calendar_notes", "articles"],
     "pack_context": ["intent", "range_facts", "unit_table"],

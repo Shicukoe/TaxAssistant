@@ -130,8 +130,9 @@ async def answer_question(question: str, previous: PreviousTurn | None, *, on_st
                 calendar_notes=[])
             draft = Draft(content, [])
     if package is None:  # câu khái niệm không thấy định nghĩa: ngắn, một ý — tìm bằng cả câu
-        found = await run_step(lambda: search_articles(frame.search_parts, frame.as_of_date, frame.search_text),
-                               SEARCH_STEP_SECONDS)
+        found = await run_step(
+            lambda: search_articles(frame.search_parts, frame.as_of_date, frame.search_text, frame.question),
+            SEARCH_STEP_SECONDS)
         on_step("search_articles", found)
         frame = replace(frame, search_parts=found.search_parts)
         articles = await run_step(
@@ -140,7 +141,8 @@ async def answer_question(question: str, previous: PreviousTurn | None, *, on_st
         articles, calendar_notes = await run_step(
             lambda: add_deadline_rule(frame.question, articles, frame.as_of_date), OTHER_STEP_SECONDS)
         on_step("add_deadline_rule", {"articles": articles, "calendar_notes": calendar_notes})
-        package = await run_step(lambda: pack_context(frame, articles, calendar_notes), OTHER_STEP_SECONDS)
+        package = await run_step(lambda: pack_context(frame, articles, calendar_notes, found.document_notes),
+                                 OTHER_STEP_SECONDS)
         on_step("pack_context", package)
         draft = await run_step(lambda: write_answer(package, on_text), MODEL_STEP_SECONDS)
         on_step("write_answer", draft)

@@ -10,7 +10,7 @@ Chạy bài tự kiểm: python -m app.answer.pack_context --check
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from app.answer.compute_facts import match_ranges
 from app.answer.frame_question import QuestionFrame
@@ -46,6 +46,7 @@ class ContextPackage:
     unit_table: dict[str, list[int]]  # mã khối → [số đoạn, đầu, cuối] trong chữ gốc của Điều
     range_facts: list[dict]  # dữ kiện khoảng (compute_facts.match_ranges)
     calendar_notes: list[dict]  # thời hạn rơi vào ngày nghỉ (compute_facts.add_deadline_rule)
+    document_notes: list[str] = field(default_factory=list)  # hiệu lực của văn bản được gọi tên (find_named_documents)
 
 
 def query_words(query: str) -> set[str]:
@@ -122,7 +123,7 @@ def build_context(articles: list[dict], texts: dict[int, str], spans: dict[int, 
         if reference := article.get("dan_chieu"):
             attributes["dieu"] += f", khoản {reference['khoan']}" if reference["vi_tri"] else ""
             attributes["ghi_chu"] = (f"được dẫn chiếu từ đoạn {reference['tu_doan']}" if reference["tu_doan"]
-                                     else "quy định chấm dứt khoản thu: văn bản về khoản thu đó không còn áp dụng")
+                                     else reference["ghi_chu"])
         if article.get("het_hieu_luc"):
             attributes["hieu_luc"] = f"ĐÃ HẾT HIỆU LỰC: {expiry_note(article['het_hieu_luc'])}"
         kept = select_units(kept_units[number], unit_texts, query, limit, matched)
@@ -141,8 +142,8 @@ def build_context(articles: list[dict], texts: dict[int, str], spans: dict[int, 
     return "\n\n".join(blocks), table, facts
 
 
-def facts_block(range_facts: list[dict], calendar_notes: list[dict]) -> str:
-    lines = [fact["chu"] for fact in range_facts]
+def facts_block(range_facts: list[dict], calendar_notes: list[dict], document_notes: list[str]) -> str:
+    lines = document_notes + [fact["chu"] for fact in range_facts]
     if calendar_notes:  # compute_facts.add_deadline_rule: thời hạn rơi vào ngày nghỉ
         lines.append("Thời hạn trong luật rơi vào ngày nghỉ thì ngày cuối cùng là ngày làm việc liền kề sau, theo khối "
                      "quy định về ngày nghỉ ở trên. Câu hỏi nêu một ngày thì so ngày đó với thời hạn sau khi lùi:")
@@ -154,13 +155,13 @@ def facts_block(range_facts: list[dict], calendar_notes: list[dict]) -> str:
 
 
 async def pack_context(frame: QuestionFrame, articles: list[dict], calendar_notes: list[dict],
-                       budget: int | None = None) -> ContextPackage:
+                       document_notes: list[str], budget: int | None = None) -> ContextPackage:
     """Gói ngữ cảnh cho tầng viết. Không có Điều → gói rỗng (tầng viết không gọi model). `budget`: số ký tự ngữ cảnh —
     chỉ bộ đo đặt (so ngân sách, measure_writing --ngan-sach); mặc định theo số ý."""
     package = ContextPackage(
         question=frame.question, understood=frame.search_text or frame.question, as_of_date=frame.as_of_date,
         parts=frame.search_parts, intent=frame.intent, articles=articles, context="", unit_table={}, range_facts=[],
-        calendar_notes=calendar_notes)
+        calendar_notes=calendar_notes, document_notes=document_notes)
     if not articles:
         return package
     chunk_ids = [a["chunk_id"] for a in articles]
@@ -197,7 +198,7 @@ def self_check() -> None:
     assert 'ma="1.3"' not in context and 'ma="1.4.b"' not in context, "khối có khoảng ngày không chứa 75 bị rút"
     assert 'ma="1.4"' in context, "câu dẫn có mức tiền của khoản 4 giữ lại"
     assert article[table["1.4.a"][1]:table["1.4.a"][2]].startswith("a) Nộp hồ sơ"), "bảng mã → vị trí chữ gốc"
-    assert "75 ngày trong câu hỏi thuộc khối 1.4.a" in facts_block(facts, [])
+    assert "75 ngày trong câu hỏi thuộc khối 1.4.a" in facts_block(facts, [], [])
     small, _, _ = build_context(articles, {7: article}, {7: spans}, question, "Thuế suất?", 250)
     assert 'ma="1"' in small and 'ma="1.4.a"' not in small, "Điều dài: phần đầu + khối khớp câu hỏi"
     print("PASS")

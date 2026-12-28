@@ -372,10 +372,10 @@ async def check_citations(draft: dict, package: ContextPackage) -> CheckedAnswer
     unverified_numbers = numbers_without_basis(
         unmarked, basis,
         known=[question, f"{as_of:%d/%m/%Y}"] + [c["so_hieu"] or "" for c in verified]
-        + [note["ghi_chu"] for note in notes] + [fact["chu"] for fact in range_facts])
+        + [note["ghi_chu"] for note in notes] + [fact["chu"] for fact in range_facts] + package.document_notes)
     # ngày đủ năm kiểm cả ngày, thứ trong tuần kiểm bằng lịch — kiểm từng số rời không bắt được ngày sai
     unverified_numbers += dates_without_basis(
-        unmarked, question, [basis, f"{as_of:%d/%m/%Y}"], notes, as_of)
+        unmarked, question, [basis, f"{as_of:%d/%m/%Y}", *package.document_notes], notes, as_of)
     # có căn cứ = có trích dẫn đã đối chiếu đạt — code quyết bằng bằng chứng; cờ co_can_cu của model nhỏ không đáng tin
     # (đo 29/11/2026: 5/22 câu có trích dẫn đạt mà model vẫn ghi false)
     has_cause = bool(verified)
@@ -406,7 +406,17 @@ async def check_citations(draft: dict, package: ContextPackage) -> CheckedAnswer
     if not has_cause:  # d: nói thật, không hiện chữ model đoán (vẫn lưu trong model_calls để xem lại)
         draft = {**draft, "ket_luan": NO_BASIS_ANSWER}
         unverified_numbers = []
+    draft["ket_luan"] = with_document_notes(draft["ket_luan"], package.document_notes, has_cause)
     return CheckedAnswer(draft, citations, unverified_numbers, has_cause, checks)
+
+
+def with_document_notes(conclusion: str, notes: list[str], has_cause: bool) -> str:
+    """Dòng hiệu lực của văn bản được gọi tên, do code viết từ dữ liệu — luôn hiện để người đọc đối chiếu. Không có căn cứ
+    khác thì dòng này đứng trước câu mẫu: nó là phần trả lời được."""
+    if not notes:
+        return conclusion
+    line = "Hiệu lực: " + ". ".join(notes) + "."
+    return f"{conclusion}\n\n{line}" if has_cause else f"{line}\n\n{conclusion}"
 
 
 def mapping_of(citations: list[dict], index: int) -> int:
@@ -415,6 +425,10 @@ def mapping_of(citations: list[dict], index: int) -> int:
 
 
 def self_check() -> None:
+    status = ["Thông tư 78/2021/TT-BTC đã hết hiệu lực từ 01/06/2025"]
+    assert with_document_notes("Không.", status, True) == f"Không.\n\nHiệu lực: {status[0]}."
+    assert with_document_notes("Chưa tìm thấy.", status, False).startswith("Hiệu lực: Thông tư 78/2021/TT-BTC")
+    assert with_document_notes("Phạt 5 triệu.", [], True) == "Phạt 5 triệu."
     quote = "Hộ kinh doanh có mức doanh thu năm từ 01 tỷ đồng trở xuống thuộc đối tượng không chịu thuế"
     known = ["Năm 2026 hộ kinh doanh có doanh thu bao nhiêu thì không phải nộp thuế?", "2026", "25/2026/VBHN-BTC"]
     conclusion = "Nếu hộ kinh doanh có doanh thu năm 2026 từ 01 tỷ đồng trở xuống thì không phải nộp thuế"

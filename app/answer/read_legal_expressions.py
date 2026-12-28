@@ -26,13 +26,8 @@ TIME_POINT = re.compile(
     r"|\b(?P<period>thang|quy)\s*(?P<number>\d{1,2}|iv|i{1,3})(?:\s*[/-]\s*|\s+(?:nam\s+)?)(?P<period_year>(?:19|20)\d{2})\b"
     r"|(?<![\d/-])(?P<bare_month>\d{1,2})/(?P<bare_year>(?:19|20)\d{2})\b"
     r"|\b(?P<year>(?:19|20)\d{2})\b")
-# Bốn chữ số giống năm mà không phải mốc (đã bỏ dấu): số hiệu "80/2021/tt-btc", "nghi dinh 123/2020", "123/2020" (số
-# trước dấu "/" lớn hơn 12 thì không phải tháng); số tiền "2000 trieu"
-LOOKS_LIKE_YEAR = re.compile(
-    r"\b\d+/\d{4}/[a-z0-9]*[a-z][a-z0-9-]*"
-    r"|\b(?:luat|nghi quyet|nghi dinh|thong tu|quyet dinh|cong van|hop nhat|nq|nd|tt|qd|vbhn)\s+(?:so\s+)?\d+/\d{4}\b"
-    r"|(?<![\d/-])(?:1[3-9]|[2-9]\d|\d{3,})/\d{4}\b"
-    r"|(?<!nam )(?<![\w.,/-])\d{4}\s*(?:dong|nghin|ngan|trieu|ty|tr|k|d|%)(?![a-z])")
+# Số tiền có bốn chữ số giống năm (đã bỏ dấu): "2000 trieu"
+MONEY_LIKE_YEAR = re.compile(r"(?<!nam )(?<![\w.,/-])\d{4}\s*(?:dong|nghin|ngan|trieu|ty|tr|k|d|%)(?![a-z])")
 QUARTERS = {"i": 1, "ii": 2, "iii": 3, "iv": 4}
 LONG_DATE = re.compile(r"ngày (\d{1,2}) tháng (\d{1,2})(?!\d)(?: năm (\d{4}))?")
 SHORT_DATE = re.compile(r"(?<![\d/])(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?(?![\d/])")  # "2-11", "31/10", "02/11/2026"
@@ -41,6 +36,17 @@ DATED = re.compile(
     r"(?:(?<![\d/])(?P<day>\d{1,2})/(?P<month>\d{1,2})/(?P<year>\d{4})"
     r"|ngày (?P<day2>\d{1,2}) tháng (?P<month2>\d{1,2}) năm (?P<year2>\d{4}))"
     r"(?:\s*(?:là|,|\()?\s*(?P<weekday>thứ (?:Hai|Ba|Tư|Năm|Sáu|Bảy)|Chủ nhật))?", re.IGNORECASE)
+
+# --- Văn bản được gọi tên trong câu hỏi (đã bỏ dấu) ---
+# "thong tu 80/2021/tt-btc", "nd 123/2020", "luat so 108/2025/qh15", "113/vbhn-vpqh". Số hiệu không năm phải có gạch nối:
+# "100.000/thang" không phải số hiệu. Dùng qua document_mentions — dạng "7/2025" trần còn phải phân biệt với tháng.
+DOCUMENT_KINDS = {"nd": "nghi dinh", "tt": "thong tu", "nq": "nghi quyet", "qd": "quyet dinh", "cv": "cong van",
+                  "vbhn": "van ban hop nhat", "ttlt": "thong tu lien tich"}
+DOCUMENT_MENTION = re.compile(
+    r"(?:\b(?P<kind>bo luat|luat|phap lenh|nghi quyet|nghi dinh|thong tu lien tich|thong tu|quyet dinh|cong van"
+    r"|van ban hop nhat|" + "|".join(DOCUMENT_KINDS) + r")\s+(?:so\s+)?)?"
+    r"(?<![\d/.,-])(?P<number>\d+/(?:\d{4}/[a-z0-9]*[a-z][a-z0-9-]*|[a-z0-9]*[a-z][a-z0-9]*-[a-z0-9-]*[a-z0-9]|\d{4}))(?![\d/])")
+ARTICLE_MENTION = re.compile(r"\bdieu\s+(\d+[a-z]?)\b")
 
 # --- Tên sắc thuế, khoản thu (đã bỏ dấu) ---
 TAX_NAME = re.compile(
@@ -230,9 +236,30 @@ def remove_diacritics(text: str) -> str:
     return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
 
 
+def document_mentions(text: str) -> list[re.Match]:
+    """Chỗ gọi tên văn bản bằng số hiệu (vị trí trong chữ đã bỏ dấu). "7/2025" trần là tháng, "123/2020" thì không."""
+    return [match for match in DOCUMENT_MENTION.finditer(remove_diacritics(text))
+            if match["kind"] or not re.fullmatch(r"(?:0?[1-9]|1[0-2])/\d{4}", match["number"])]
+
+
+def without_document_mentions(text: str) -> str:
+    """Chữ bỏ các chỗ gọi tên văn bản — để tìm theo nội dung. Không có chỗ nào thì trả nguyên chữ."""
+    mentions = document_mentions(text)
+    if not mentions:
+        return text
+    composed = unicodedata.normalize("NFC", text)
+    if len(composed) != len(remove_diacritics(text)):  # ký tự lạ làm lệch vị trí → cắt trên chữ đã bỏ dấu
+        composed = remove_diacritics(text)
+    pieces, last = [], 0
+    for match in mentions:
+        pieces.append(composed[last:match.start()])
+        last = match.end()
+    return " ".join(" ".join(pieces + [composed[last:]]).split())
+
+
 def time_points(text: str) -> list[re.Match]:
     """Các mốc có ghi năm trong chữ, theo thứ tự viết; bỏ số hiệu văn bản và số tiền giống năm."""
-    return list(TIME_POINT.finditer(LOOKS_LIKE_YEAR.sub(" ", remove_diacritics(text))))
+    return list(TIME_POINT.finditer(MONEY_LIKE_YEAR.sub(" ", remove_diacritics(without_document_mentions(text)))))
 
 
 def last_day_of_month(year: int, month: int) -> date:
@@ -298,6 +325,14 @@ def self_check() -> None:
     for text in ("Thông tư 80/2021/TT-BTC còn hiệu lực không", "nghị định 123/2020 nói gì", "tt 78/2021", "theo 123/2020",
                  "Luật số 108/2025/QH15", "doanh thu 2000 triệu", "phạt 2000 đồng", "hoá đơn 2000k"):
         assert find_as_of_date(text, today) == (None, ""), text
+    named = lambda text: [(m["kind"], m["number"]) for m in document_mentions(text)]  # noqa: E731 — chỉ để đọc bài kiểm
+    assert named("Thông tư số 80/2021/TT-BTC còn hiệu lực không") == [("thong tu", "80/2021/tt-btc")]
+    assert named("NĐ 123/2020, 126/2020 và Luật 108/2025/QH15") == \
+        [("nd", "123/2020"), (None, "126/2020"), ("luat", "108/2025/qh15")]
+    assert named("theo 113/VBHN-VPQH") == [(None, "113/vbhn-vpqh")]
+    assert named("tờ khai 7/2025, ngày 5/3/2025, 500.000/tháng, giảm 1/13") == [], "tháng, ngày, tỷ lệ không phải số hiệu"
+    assert without_document_mentions("Điều 13 Nghị định 125/2020 phạt bao nhiêu") == "Điều 13 phạt bao nhiêu"
+    assert without_document_mentions("Thuế suất  là bao nhiêu?") == "Thuế suất  là bao nhiêu?", "không có thì giữ nguyên"
     assert TIME_EXPRESSION.sub(" ", "phat nam 2026 ngay 5/3/2025").split() == ["phat"]
     assert NUMBER_RANGE.findall("tu 61 ngay den 90 ngay") == [("61", "90")]
     assert REFERENCE.findall("theo khoản 2 Điều 9 Luật này; Điều 9.1") == [("2", "9")]

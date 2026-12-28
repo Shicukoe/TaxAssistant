@@ -37,7 +37,8 @@ def writable(turn: dict) -> bool:
 async def measure_turn(turn: dict, only_check: bool, budget: int | None) -> dict:
     package = turn["package"]
     if budget:
-        package = await pack_context(turn["frame"], package.articles, package.calendar_notes, budget)
+        package = await pack_context(turn["frame"], package.articles, package.calendar_notes, package.document_notes,
+                                     budget)
     started, first_text = time.perf_counter(), None
 
     def on_text(text: str) -> None:

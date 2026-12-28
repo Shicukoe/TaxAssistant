@@ -4,7 +4,7 @@
 
 import re
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 import psycopg
@@ -12,13 +12,18 @@ from psycopg.rows import dict_row
 
 from app import config
 from app.answer.call_model import embed_texts
+from app.answer.find_named_documents import NamedDocuments, find_named_documents
 from app.answer.load_articles import FILTER_SQL, FROM_SQL, SELECT_COLUMNS
-from app.answer.read_legal_expressions import TAX_NAME, TIME_EXPRESSION, remove_diacritics
+from app.answer.read_legal_expressions import TAX_NAME, TIME_EXPRESSION, remove_diacritics, without_document_mentions
 
 RESULT_LIMIT = 5  # khớp chỉ số đo recall@5 (measure_search) — đưa model đúng số Điều đã đo
 # Câu hỏi nhiều ý (frame_question, các ý của lời gọi phân tích): mỗi ý lấy tối đa PER_PART Điều, lần lượt từng ý, tổng tối đa MAX_SPLIT_RESULTS
 PER_PART = 2
 MAX_SPLIT_RESULTS = 8
+NAMED_DOCUMENT_RESULTS = 3  # số Điều lấy trong văn bản được gọi tên, đứng trước kết quả tìm chung
+IN_FORCE_ARTICLE_QUERY = "Hiệu lực thi hành"  # tên Điều cần đọc khi câu chỉ hỏi hiệu lực của văn bản
+# Chỉ tìm trong các văn bản này (id); NULL = cả kho
+ONLY_IN_SQL = "(%(only_in)s::uuid[] is null or d.id = any(%(only_in)s::uuid[]))"
 # Từ chức năng (đã bỏ dấu) — không giúp tìm, chỉ làm truy vấn OR nhiễu.
 STOP_WORDS = set(
     "la bao nhieu thi the nao cua va co duoc cho cac nhung mot toi can hoi ve ra sao gi khong voi nay do khi neu bi "
@@ -33,7 +38,7 @@ KEYWORD_MATCH_SQL = f"""
            + 2.0 * ts_rank_cd(to_tsvector('simple', f_unaccent(coalesce(p.ten, ''))), q.query) as diem
     {FROM_SQL}
     cross join (select to_tsquery('simple', %(tsquery)s) as query) q
-    where ch.fts @@ q.query and {FILTER_SQL}"""
+    where ch.fts @@ q.query and {ONLY_IN_SQL} and {FILTER_SQL}"""
 # Postgres không cho dùng tên cột tự đặt (diem, uu_tien) trong biểu thức ORDER BY → bọc thêm một lớp select.
 KEYWORD_SQL = f"""
     select * from ({KEYWORD_MATCH_SQL}) matched
@@ -45,7 +50,7 @@ VECTOR_SQL = f"""
     select {SELECT_COLUMNS}, 1 - (e.vec <=> %(vector)s::vector) as diem
     {FROM_SQL}
     join embeddings e on e.chunk_id = ch.id and e.model_name = %(model)s and e.model_version = %(version)s
-    where {FILTER_SQL}
+    where {ONLY_IN_SQL} and {FILTER_SQL}
     order by e.vec <=> %(vector)s::vector
     limit %(limit)s"""
 CANDIDATES = 20  # số ứng viên mỗi đường tìm (từ khoá, theo nghĩa) trước khi gộp
@@ -66,21 +71,22 @@ def build_tsqueries(text: str) -> list[str]:
     return [" & ".join(words), " | ".join(words)]
 
 
-async def keyword_candidates(conn, search_text: str, as_of) -> list[dict]:
+async def keyword_candidates(conn, search_text: str, as_of, only_in: list[str] | None = None) -> list[dict]:
     """AND trước; ít hơn CANDIDATES thì thêm kết quả OR (bỏ trùng)."""
     rows: list[dict] = []
     for tsquery in build_tsqueries(search_text):
         seen = {row["chunk_id"] for row in rows}
-        cursor = await conn.execute(KEYWORD_SQL, {"tsquery": tsquery, "as_of": as_of, "limit": CANDIDATES})
+        cursor = await conn.execute(KEYWORD_SQL, {"tsquery": tsquery, "as_of": as_of, "limit": CANDIDATES,
+                                                  "only_in": only_in})
         rows += [row for row in await cursor.fetchall() if row["chunk_id"] not in seen]
         if len(rows) >= CANDIDATES:
             break
     return rows[:CANDIDATES]
 
 
-async def vector_candidates(conn, search_text: str, as_of) -> list[dict]:
+async def vector_candidates(conn, search_text: str, as_of, only_in: list[str] | None = None) -> list[dict]:
     [vector] = await embed_texts([search_text])
-    cursor = await conn.execute(VECTOR_SQL, {"vector": str(vector), "as_of": as_of, "limit": CANDIDATES,
+    cursor = await conn.execute(VECTOR_SQL, {"vector": str(vector), "as_of": as_of, "limit": CANDIDATES, "only_in": only_in,
                                              "model": config.EMBEDDING_MODEL, "version": config.EMBEDDING_MODEL_VERSION})
     return await cursor.fetchall()
 
@@ -100,15 +106,19 @@ def fuse(ranked_lists: dict[str, list[dict]]) -> list[dict]:
                   key=lambda item: (item["het_hieu_luc"] is not None, item["can_kiem_hieu_luc"], -item["score"]))
 
 
-async def search(search_text: str, as_of, mode: str = "ket_hop") -> tuple[list[dict], str | None]:
-    """mode: 'tu_khoa' | 'nghia' | 'ket_hop'. Trả (kết quả, lỗi tìm theo nghĩa nếu có — để hiện ở debug)."""
+async def search(search_text: str, as_of, mode: str = "ket_hop",
+                 only_in: list[str] | None = None) -> tuple[list[dict], str | None]:
+    """mode: 'tu_khoa' | 'nghia' | 'ket_hop'. `only_in`: chỉ tìm trong các văn bản này. Trả (kết quả, lỗi tìm theo nghĩa
+    nếu có — để hiện ở debug)."""
     lists, vector_error = {}, None
+    # số hiệu văn bản không nằm trong chữ của Điều — để lại thì "123", "2020" khớp bừa vào các văn bản sửa đổi
+    search_text = without_document_mentions(search_text) or search_text
     async with await psycopg.AsyncConnection.connect(config.DATABASE_CONNECTION, row_factory=dict_row) as conn:
         if mode in ("tu_khoa", "ket_hop"):
-            lists["tu_khoa"] = await keyword_candidates(conn, search_text, as_of)
+            lists["tu_khoa"] = await keyword_candidates(conn, search_text, as_of, only_in)
         if mode in ("nghia", "ket_hop"):
             try:
-                lists["nghia"] = await vector_candidates(conn, search_text, as_of)
+                lists["nghia"] = await vector_candidates(conn, search_text, as_of, only_in)
             except httpx.HTTPError as e:  # server embedding tắt → vẫn trả lời bằng từ khoá
                 vector_error = f"{type(e).__name__}: server embedding chưa chạy (bash scripts/run_embedding_server.sh)"
     return fuse(lists), vector_error
@@ -131,9 +141,11 @@ def interleave(result_lists: list[list[dict]]) -> list[dict]:
 @dataclass
 class SearchResult:
     articles: list[dict]  # id và thông tin văn bản, Điều — không có chữ luật (tầng sau đọc lại bằng load_articles)
-    ceased_sources: list[dict]  # chỗ tuyên bố chấm dứt khoản thu của các ứng viên (add_referenced_articles kéo vào)
+    # chỗ tuyên bố văn bản được gọi tên hết hiệu lực, và chấm dứt khoản thu của các ứng viên (add_referenced_articles)
+    ceased_sources: list[dict]
     search_warning: str | None  # tìm theo nghĩa lỗi (server embedding tắt) → chỉ còn từ khoá
     search_parts: list[str]  # các ý phải trả lời — đã gộp nếu cùng một quy định (is_one_rule)
+    document_notes: list[str] = field(default_factory=list)  # hiệu lực của văn bản được gọi tên (find_named_documents)
 
 
 def is_one_rule(search_parts: list[str], result_lists: list[list[dict]]) -> bool:
@@ -146,15 +158,39 @@ def is_one_rule(search_parts: list[str], result_lists: list[list[dict]]) -> bool
     return len(wordings) == 1 and len({results[0]["document_id"] for results in result_lists}) == 1
 
 
-async def search_articles(search_parts: list[str], as_of_date: str, whole_question: str = "") -> SearchResult:
+def put_named_first(named: list[dict], articles: list[dict]) -> list[dict]:
+    """Điều của văn bản được gọi tên đứng trước, tìm chung lấp chỗ còn lại; tổng số Điều không tăng."""
+    merged = {article["chunk_id"]: article for article in reversed(named + articles)}  # trùng thì giữ bản đứng trước
+    ordered = [merged[chunk_id] for chunk_id in dict.fromkeys(a["chunk_id"] for a in named + articles)]
+    return ordered[:max(len(articles), RESULT_LIMIT)]
+
+
+async def search_named_documents(named: NamedDocuments, search_parts: list[str], as_of_date: str) -> list[dict]:
+    """Điều được nêu số, rồi các Điều hợp với từng ý trong chính văn bản cần đọc."""
+    if not named.read_in:
+        return []
+    found = [(await search(part, as_of_date, only_in=named.read_in))[0] for part in search_parts]
+    return named.articles + (found[0][:NAMED_DOCUMENT_RESULTS] if len(found) == 1 else interleave(found))
+
+
+async def search_articles(search_parts: list[str], as_of_date: str, whole_question: str = "",
+                          question: str = "") -> SearchResult:
     """Tìm kết hợp — mỗi ý của câu hỏi một lần (frame_question: search_parts). `whole_question`: câu tìm cả câu, thay
-    các ý khi chúng là cùng một quy định."""
+    các ý khi chúng là cùng một quy định. `question`: câu gốc, để đọc số hiệu văn bản được gọi tên."""
+    named = await find_named_documents(question, whole_question, as_of_date)
+    if named and named.only_status:  # chỉ hỏi hiệu lực: tìm chung chỉ thêm Điều không liên quan
+        found, error = ([], None) if named.declared_at or not named.read_in else await search(
+            IN_FORCE_ARTICLE_QUERY, as_of_date, only_in=named.read_in)
+        return SearchResult(found[:1], named.declared_at, error, [whole_question or question], named.notes)
     found = [await search(part, as_of_date) for part in search_parts]
     vector_error = next((error for _, error in found if error), None)
     result_lists = [results for results, _ in found]
     articles = result_lists[0][:RESULT_LIMIT] if len(search_parts) == 1 else interleave(result_lists)
     if whole_question and is_one_rule(search_parts, result_lists):
         articles, search_parts = articles[:RESULT_LIMIT], [whole_question]
+    if named:
+        articles = put_named_first(await search_named_documents(named, search_parts, as_of_date), articles)
+        return SearchResult(articles, named.declared_at + ceased_sources(found), vector_error, search_parts, named.notes)
     return SearchResult(articles, ceased_sources(found), vector_error, search_parts)
 
 
@@ -178,6 +214,9 @@ def self_check() -> None:
     assert is_one_rule(extension, same), "một nghị định gia hạn cho nhiều sắc thuế"
     assert not is_one_rule(extension, [same[0], [{"document_id": "khác"}]]), "mỗi sắc thuế một văn bản → giữ từng ý"
     assert not is_one_rule(["Hồ sơ hoàn thuế GTGT", "Thời hạn hoàn thuế GTGT"], same), "hai việc khác nhau"
+    general = [{"chunk_id": number, "nguon": "chung"} for number in range(1, 6)]
+    merged = put_named_first([{"chunk_id": 9, "nguon": "van_ban"}, {"chunk_id": 2, "nguon": "van_ban"}], general)
+    assert [a["chunk_id"] for a in merged] == [9, 2, 1, 3, 4] and merged[1]["nguon"] == "van_ban", merged
     assert not is_one_rule(extension, [same[0], []]) and not is_one_rule(extension[:1], same[:1])
     print("PASS")
 
