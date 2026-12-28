@@ -10,7 +10,7 @@ Chạy bài tự kiểm: python -m app.answer.pack_context --check
 """
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from app.answer.compute_facts import match_ranges
 from app.answer.frame_question import QuestionFrame
@@ -94,6 +94,15 @@ def unit_for_model(unit: Unit, text: str) -> str:
     return label.sub("", text, count=1) or text
 
 
+def without_ranges(units: list[Unit], ranges: list[tuple[int, int]]) -> list[Unit]:
+    """Bỏ phần chưa tới ngày áp dụng (use_text_in_force): khối nằm trong vùng thì bỏ, vùng bắt đầu giữa khối (khoản chèn
+    thêm "14b" nằm trong khối của khoản 14) thì cắt khối tại đó."""
+    for start, end in ranges:
+        units = [replace(unit, end=start) if unit.start < start < unit.end else unit
+                 for unit in units if not start <= unit.start < end]
+    return units
+
+
 def build_context(articles: list[dict], texts: dict[int, str], spans: dict[int, list], query: str,
                   question: str, budget: int) -> tuple[str, dict[str, list[int]], list[dict]]:
     """Ngữ cảnh đưa model, bảng mã khối → [số đoạn, đầu, cuối] (check_answer chèn nguyên văn theo bảng này), dữ kiện
@@ -105,6 +114,7 @@ def build_context(articles: list[dict], texts: dict[int, str], spans: dict[int, 
         if (reference := article.get("dan_chieu")) and reference["vi_tri"]:  # Điều được dẫn chiếu: chỉ khoản được nhắc
             start, end = reference["vi_tri"]
             units = [u for u in units if start <= u.start < end] or units
+        units = without_ranges(units, article.get("chua_ap_dung") or [])
         all_units[number] = units
         for unit in units:
             unit_texts[unit.code] = clean_text(text[unit.start:unit.end])[:MAX_UNIT_CHARS]
@@ -202,6 +212,9 @@ def self_check() -> None:
     assert 'ma="1.4"' in context, "câu dẫn có mức tiền của khoản 4 giữ lại"
     assert article[table["1.4.a"][1]:table["1.4.a"][2]].startswith("a) Nộp hồ sơ"), "bảng mã → vị trí chữ gốc"
     assert "75 ngày trong câu hỏi thuộc khối 1.4.a" in facts_block(facts, [], [])
+    coming = [{**articles[0], "chua_ap_dung": [(starts["4. "] + len("4. Phạt"), starts["a) "]), (starts["b) "], len(article))]}]
+    context, table, _ = build_context(coming, {7: article}, {7: spans}, question, "Thuế suất?", 10_000)
+    assert "1.4.b" not in table and '<khoan ma="1.4">Phạt</khoan>' in context, "phần chưa tới ngày áp dụng không đưa model"
     small, _, _ = build_context(articles, {7: article}, {7: spans}, question, "Thuế suất?", 250)
     assert 'ma="1"' in small and 'ma="1.4.a"' not in small, "Điều dài: phần đầu + khối khớp câu hỏi"
     print("PASS")

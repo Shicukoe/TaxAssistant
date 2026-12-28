@@ -41,6 +41,7 @@ def render_answer(as_of_date: str, draft: dict, citations: list[dict], unverifie
         if citation["trang_thai"] == "dat":
             warning = " [cần kiểm hiệu lực — văn bản cũ, cổng ghi còn hiệu lực]" if citation.get("can_kiem_hieu_luc") else ""
             warning = f" [{citation['het_hieu_luc']}]" if citation.get("het_hieu_luc") else warning
+            warning += f" [{citation['sap_thay_doi']}]" if citation.get("sap_thay_doi") else ""
             lines.append(f"- {citation['vi_tri']} {citation['loai']} {citation['so_hieu']}{warning}: \"{citation['trich_dan']}\"")
         elif citation["trang_thai"] == "bo_chu_ocr":
             lines.append(f"- {citation['so_hieu']} (bản scan — xem bản gốc: {citation['link']})")
@@ -102,7 +103,8 @@ def citation_view(citation: dict) -> dict:
             "cau_dan": (citation.get("cau_dan") or [None])[-1] if (citation.get("ma") or "").count(".") == 2 else None,
             "link": link,
             "can_kiem_hieu_luc": citation.get("can_kiem_hieu_luc", False),
-            "het_hieu_luc": citation.get("het_hieu_luc")}
+            "het_hieu_luc": citation.get("het_hieu_luc"),
+            "sap_thay_doi": citation.get("sap_thay_doi")}
 
 
 def result_view(*, small_talk: bool, answer_id, rating: dict | None, as_of, context: str | None, has_cause: bool,
@@ -153,6 +155,7 @@ DEBUG_FIELDS = {
     "look_up_definition": ["articles"],
     "search_articles": ["document_notes", "articles", "search_warning", "search_parts"],
     "add_referenced_articles": ["articles"],
+    "use_text_in_force": ["articles"],
     "add_deadline_rule": ["calendar_notes", "articles"],
     "pack_context": ["intent", "range_facts", "unit_table"],
     "write_answer": ["content", "model_calls"],

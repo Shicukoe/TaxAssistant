@@ -35,6 +35,7 @@ Không dùng thuvienphapluat.vn, luatvietnam.vn (điều khoản cấm thu thậ
 | `check_golden_cases.py` | Bộ ca lỗi cố định trên văn bản thật |
 | `link_consolidated_documents.py` | Văn bản hợp nhất → văn bản gốc (`hop_nhat`, `sua_doi`); kiểm JSON có đúng văn bản không |
 | `link_replaced_documents.py` | Câu "… hết hiệu lực / thay thế / bãi bỏ / chấm dứt thu …" → quan hệ `thay_the`, `bai_bo`, `cham_dut` kèm ngày, khoản tuyên bố, nguyên văn |
+| `read_amendment_notes.py` | Chú thích của văn bản hợp nhất ("Khoản này được sửa đổi … có hiệu lực kể từ ngày …") → bảng `amendments`: phần nào của Điều đổi, từ ngày nào, theo văn bản nào |
 | `embed_chunks.py` | Vector BGE-M3 cho đoạn chưa có; mỗi đoạn gắn ngữ cảnh (loại, số hiệu, tên văn bản, tên Điều) trước khi tính |
 | `stage_report.py` | Báo cáo của một công đoạn: đếm kết quả, danh sách lỗi kèm id |
 
@@ -44,6 +45,7 @@ Không dùng thuvienphapluat.vn, luatvietnam.vn (điều khoản cấm thu thậ
 - **Cắt theo Điều** — một Điều là một đoạn tìm kiếm — kèm vị trí ký tự của từng khoản / điểm (`chunk_positions`): trích dẫn, nhãn vị trí ("điểm a khoản 4 Điều 13"), khối có mã của luồng trả lời và địa chỉ trên trang văn bản đều dựa vào đây.
 - Văn bản không có Điều: mỗi mục La Mã là một đoạn (phần chữ "A.", "Phần B" ghi vào số mục: `B.II`); không có thì mục số "1."; không có cả hai thì cắt theo độ dài (≤ 6.000 ký tự, cấp `doan`). Đề mục chỉ được nhận khi đúng thứ tự.
 - **Mọi chữ từ PDF là OCR:** chỉ để tìm, không bao giờ trích (quy tắc bất biến số 2).
+- **Từng khoản có ngày áp dụng riêng.** Văn bản hợp nhất chứa cả quy định chưa tới ngày áp dụng; ngày chỉ nằm trong chú thích `[n]`. `read_amendment_notes` nối dấu `[n]` trong Điều với chú thích: dấu ngay sau nhãn ("14b.[6] …") → cả khoản / điểm đó, kể cả khoản chèn thêm mà bộ tách không coi là khoản riêng ("14b", "b3"); dấu giữa câu (thay cụm từ, sửa đoạn mở đầu) → phần chữ từ nhãn gần nhất tới nhãn kế tiếp. "Áp dụng từ kỳ tính thuế năm 2027" → 01/01/2027. Nhiều lần sửa → ngày muộn nhất. Tầng tìm Điều dùng bảng này (`luong-tra-loi.md`, Chữ đang áp dụng tại mốc).
 - **Hiệu lực trên nguồn không đáng tin ở văn bản cũ** → nhãn "cần kiểm hiệu lực" (`load_articles.NEEDS_VALIDITY_CHECK_SQL`).
 - **Một văn bản, một dòng — kể cả khi cổng đăng nó nhiều lần.** Cổng Bộ Tư pháp có văn bản đăng hai, ba lần dưới ID khác nhau (249 nhóm, phần lớn văn bản trước 2005), mỗi bản ghi chữ và hiệu lực riêng. `save_to_database` coi là cùng một văn bản khi trùng **số hiệu đã chuẩn hoá + ngày ban hành + loại + cơ quan ban hành**, và nạp một dòng:
   - **chữ** từ bản có chữ tốt nhất (HTML của cổng, rồi file đính kèm), ngang nhau thì bản đăng sau;

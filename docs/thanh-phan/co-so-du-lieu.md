@@ -25,6 +25,7 @@ Trong Docker, `docker/initdb/` tạo user và extension khi volume database còn
 | `chunk_positions` | Vị trí ký tự của Điều / khoản / điểm trong đoạn — trích dẫn, nhãn vị trí, khối có mã, địa chỉ trên trang văn bản |
 | `embeddings` | Vector BGE-M3 theo tên + phiên bản model |
 | `document_relations` | `hop_nhat`, `sua_doi`, `thay_the`, `bai_bo`, `cham_dut` kèm ngày, khoản tuyên bố, nguyên văn |
+| `amendments` | Sửa đổi ghi trong chú thích của văn bản hợp nhất: phần chữ nào của Điều, từ ngày nào, theo văn bản nào |
 | view `document_replacements` | Văn bản bị tuyên bố hết hiệu lực / chấm dứt tại một ngày |
 | `document_checks`, `document_reviews`, view `quarantined_documents` | Kết quả kiểm chất lượng từng văn bản, xem tay, danh sách cách ly |
 

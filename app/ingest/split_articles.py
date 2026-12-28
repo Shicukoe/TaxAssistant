@@ -126,6 +126,10 @@ def match_article_heading(text: str) -> tuple[str, str | None] | None:
     return number, rest.strip() or None
 # Văn bản cũ còn viết "2)", "2-" cho khoản và "b/", "b." cho điểm.
 CLAUSE_START = re.compile(r"^(\d+)\s?[.)\-](?!\d)\s*\S")
+# Số chú thích mất ngoặc dính vào nhãn: "1.2 Cá nhân cư trú …" là "1.[2] Cá nhân …" (Điều 7, 112/VBHN-VPQH). Chỉ nhận khi
+# Điều chưa có khoản nào và dòng "2." đứng một mình có ở phía sau — thông tư đánh "1.1", "1.2" cho điểm thì không phải.
+CLAUSE_WITH_FOOTNOTE_NUMBER = re.compile(r"^(1)\.\d{1,2}\s+[A-ZĐ]")
+FIRST_NUMBER = re.compile(r"^1\s?\.")
 LETTER_POINT_START = re.compile(r"^([a-zđ])\s?[)/.]\s*\S")
 NUMBERED_POINT_START = re.compile(r"^(\d+\.\d+)\.?\s+\S")  # "5.3" — điểm đánh số, gặp ở thông tư
 # Dòng kết thúc Điều đang mở: đề mục cấp trên, phụ lục, câu thông qua. Đoạn trích dẫn có thể
@@ -278,6 +282,17 @@ class _NumberedSectionHeadings:
         return None
 
 
+def _next_clause_is_2(lines: list[TextLine], start: int) -> bool:
+    """Từ dòng `start`, trong cùng Điều, nhãn số đầu tiên gặp được là "2." (không phải "1.3", "1.")."""
+    for line in lines[start:]:
+        text = line.text.strip()
+        if match_article_heading(text) or ENDS_ARTICLE.match(text) or FIRST_NUMBER.match(text):
+            return False
+        if (m := CLAUSE_START.match(text)):
+            return m[1] == "2"
+    return False
+
+
 def split_into_articles(lines: list[TextLine], quotes_reliable: bool = True) -> list[Article]:
     """Các dòng chữ → danh sách Điều; văn bản không có Điều → mục La Mã, mục số, cuối cùng là đoạn theo độ dài.
 
@@ -324,7 +339,7 @@ def _split(lines: list[TextLine], rules, quotes_reliable: bool = True) -> list[A
     def markup_if_labelled(line: TextLine, expected_class: str) -> tuple[str | None, str]:
         return (line.markup_id, "markup") if line.markup_class == expected_class else (None, "regex")
 
-    for line in lines:
+    for index, line in enumerate(lines):
         text = line.text.strip()
         # Đang ở giữa đoạn trích trong ngoặc kép (văn bản sửa đổi trích nguyên Điều mới,
         # có thể nhiều Điều, nhiều dòng): mọi dòng bên trong — kể cả "Điều 10.", "1.",
@@ -368,7 +383,11 @@ def _split(lines: list[TextLine], rules, quotes_reliable: bool = True) -> list[A
 
         if inside_quote:
             pass
-        elif rules.finds_clauses and (m := CLAUSE_START.match(text)) and int(m[1]) == clauses_so_far + 1:
+        elif rules.finds_clauses and (
+            ((m := CLAUSE_START.match(text)) and int(m[1]) == clauses_so_far + 1)
+            or (rules.level == "dieu" and clauses_so_far == 0 and (m := CLAUSE_WITH_FOOTNOTE_NUMBER.match(text))
+                and not any(FIRST_NUMBER.match(earlier) for earlier in article.lines) and _next_clause_is_2(lines, index + 1))
+        ):
             markup_id, found_by = markup_if_labelled(line, "prov-clause")
             parts.append(ClauseOrPoint("khoan", m[1], start, 0, None, markup_id, found_by))
             open_clause, open_point = len(parts) - 1, None
@@ -433,6 +452,11 @@ def self_check() -> None:
     articles = split_html_into_articles(html)
     assert [a.number for a in articles] == ["13", "14", "1", "2", "3", "4"], [a.number for a in articles]
     assert articles[4].title == "Hiệu lực thi hành" and articles[5].title == "Hàng hóa", "dấu chấm hỏng dính số"
+    glued = split_into_articles([TextLine(t) for t in (
+        "Điều 7. Thu nhập từ kinh doanh", "1.2 Cá nhân cư trú có doanh thu", "2. Thuế được xác định", "a) Thu nhập", "3. Khác")])
+    assert [p.number for p in glued[0].clauses_and_points] == ["1", "2", "a", "3"], "số chú thích mất ngoặc dính vào nhãn"
+    points = split_into_articles([TextLine(t) for t in ("Điều 7. Hồ sơ", "1.1 Mẫu tờ khai", "1.2 Bảng kê", "2. Nơi nộp")])
+    assert [p.number for p in points[0].clauses_and_points] == [], "điểm đánh số 1.1, 1.2 không phải khoản 1"
     assert match_article_heading("Điều 9a. Bổ sung") == ("9a", "Bổ sung") and match_article_heading("Điều 4") == ("4", None)
     assert match_article_heading("Điều 21 ế Đăng ký thuế") == ("21", "Đăng ký thuế")
     assert match_article_heading("Điều 7, Điều 8 của Nghị định số 102/2021/NĐ-CP") is None

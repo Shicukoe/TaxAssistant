@@ -177,11 +177,14 @@ def check_constraints_reject_bad_data(conn: psycopg.Connection) -> None:
                values ('x', 'y', 'VBQPPL', 'guessed')""",
         ),
         (
-            "amendments kiểu cum_tu phải có phrase_from/phrase_to",
-            f"""{temp_document}
-               insert into amendments (target_document_id, target_kind, amending_ref_text,
-                                       footnote_text)
-               select id, 'cum_tu', 'ref', 'fn' from d""",
+            "sửa đổi đọc từ chú thích phải chỉ vào một phần chữ có thật",
+            f"""{temp_document},
+               p as (insert into provisions (document_id, level, so, ordinal, text, parsed_by)
+                     select id, 'dieu', '1', 1, 'x', 'regex' from d returning id, document_id),
+               c as (insert into chunks (document_id, dieu_provision_id, text)
+                     select document_id, id, 'x' from p returning id)
+               insert into amendments (chunk_id, char_start, char_end, footnote_index, footnote_text)
+               select id, 5, 5, 1, 'fn' from c""",
         ),
         (
             "email của tài khoản lưu chữ thường (so khớp không phân biệt hoa thường)",

@@ -38,6 +38,7 @@ from app.answer.frame_question import (
 from app.answer.pack_context import ContextPackage, pack_context
 from app.answer.present_answer import render_answer
 from app.answer.search_articles import search_articles
+from app.answer.use_text_in_force import use_text_in_force
 from app.answer.write_answer import Draft, write_answer
 
 log = logging.getLogger(__name__)
@@ -138,6 +139,8 @@ async def answer_question(question: str, previous: PreviousTurn | None, *, on_st
         articles = await run_step(
             lambda: add_referenced_articles(found.articles, found.ceased_sources, frame.as_of_date), OTHER_STEP_SECONDS)
         on_step("add_referenced_articles", {"articles": articles})
+        articles = await run_step(lambda: use_text_in_force(articles, frame.as_of_date), OTHER_STEP_SECONDS)
+        on_step("use_text_in_force", {"articles": articles})
         articles, calendar_notes = await run_step(
             lambda: add_deadline_rule(frame.question, articles, frame.as_of_date), OTHER_STEP_SECONDS)
         on_step("add_deadline_rule", {"articles": articles, "calendar_notes": calendar_notes})

@@ -63,6 +63,7 @@ phapluat.gov.vn)                        │    (file đính kèm)   ├──►
 | `chunk_embeddings` | `embed_pending_chunks` | `ty_le_loi` ≤ 1%. Tính vector BGE-M3 cho đoạn mới / vừa nạp lại. **Cần server embedding** (`bash scripts/run_embedding_server.sh`) | cảnh báo |
 | `consolidated_links` | `link_consolidated_documents` | `ty_le_loi` ≤ 5%; `json_dung_van_ban`: liệt kê văn bản có số hiệu ở đầu chữ khác số hiệu của chính nó | cảnh báo |
 | `replaced_links` | `link_replaced_documents` | `ty_le_loi` ≤ 1% | cảnh báo |
+| `amendment_notes` | `read_amendment_notes` | `ty_le_loi` ≤ 5%. Đọc ngày áp dụng riêng của từng khoản trong văn bản hợp nhất. Metadata: `chu_thich_chua_hieu` — số chú thích nằm trong Điều mà quy tắc chưa nhận ra | cảnh báo |
 
 Các ngưỡng trên là tạm, sẽ chỉnh sau vài lần chạy thật.
 

@@ -80,7 +80,7 @@ Chưa có: nút báo sai trên trang văn bản, lọc theo loại thuế.
 - Dòng nhắc dưới ô nhập: không nêu tên khách.
 - Mốc thời gian của câu trả lời, ở đầu câu trả lời.
 - Khối căn cứ: tên văn bản, Điều/khoản/điểm, đoạn trích nguyên văn, link tới đúng Điều.
-- Nhãn: hết hiệu lực · hết hiệu lực một phần · bị thay thế / bãi bỏ / chấm dứt (ghi văn bản và khoản tuyên bố) · cần kiểm hiệu lực · công văn · OCR · không có căn cứ · đang cách ly · con số chưa có căn cứ.
+- Nhãn: hết hiệu lực · hết hiệu lực một phần · bị thay thế / bãi bỏ / chấm dứt (ghi văn bản và khoản tuyên bố) · cần kiểm hiệu lực · sắp thay đổi (khoản nào của Điều, từ ngày nào, theo văn bản nào) · công văn · OCR · không có căn cứ · đang cách ly · con số chưa có căn cứ.
 - Khối nếu–thì cho câu hỏi vi phạm: điều kiện và cách xử lý cùng một khối, đủ mọi trường hợp.
 - Thông báo rõ khi không gọi được model nào (lý do: mạng, hết lượt trong ngày, model trên máy chủ không chạy, quá giờ), thay cho câu trả lời.
 - Khi câu trả lời được viết bằng model dự phòng (Groq, OpenRouter): thêm một nhãn nhỏ cạnh mốc thời gian, nói lý do không dùng được Cloudflare.

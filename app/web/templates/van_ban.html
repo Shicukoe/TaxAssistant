@@ -46,7 +46,7 @@
   {% for p in d.phan %}
   <article id="{{ p.neo }}" class="provision">
     {% for line in p.dong %}
-    <p {% if line.neo %}id="{{ line.neo }}" class="{{ line.cap }}"{% elif loop.first %}class="heading"{% endif %}>{{ line.text }}</p>
+    <p {% if line.neo %}id="{{ line.neo }}" class="{{ line.cap }}"{% elif loop.first %}class="heading"{% endif %}>{% if line.ap_dung_tu %}<span class="label label-check">{{ line.ap_dung_tu }}</span> {% endif %}{{ line.text }}</p>
     {% endfor %}
   </article>
   {% endfor %}

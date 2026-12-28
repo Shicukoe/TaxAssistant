@@ -63,6 +63,10 @@ DEFINITION_SQL = f"""
       and (d.eff_from is null or d.eff_from <= %(as_of)s)
       and {NOT_ENDED_SQL}
       and (d.doc_group <> 'VBHN' or d.ngay_ban_hanh is null or d.ngay_ban_hanh <= %(as_of)s)
+      -- định nghĩa mới chưa tới ngày áp dụng (bảng amendments) → bản hợp nhất trước, hoặc văn bản gốc
+      and not exists (select 1 from amendments am join chunk_positions kp on kp.chunk_id = am.chunk_id
+                      where am.chunk_id = ch.id and kp.provision_id = k.id and am.eff_from > %(as_of)s
+                        and am.char_start < kp.char_end and am.char_end > kp.char_start)
     -- tên cột tự đặt không dùng được trong biểu thức ORDER BY → lặp lại biểu thức
     order by {REPLACED_BY_SQL} is not null, can_kiem_hieu_luc, {AUTHORITY_WEIGHT_SQL} desc, d.ngay_ban_hanh desc nulls last
     limit 1"""

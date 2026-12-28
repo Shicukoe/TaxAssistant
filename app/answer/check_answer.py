@@ -345,6 +345,7 @@ async def check_citations(draft: dict, package: ContextPackage) -> CheckedAnswer
                             "vi_tri": await label_position(conn, article["chunk_id"], offset),
                             "can_kiem_hieu_luc": bool(article.get("can_kiem_hieu_luc")),
                             "het_hieu_luc": expiry_note(article["het_hieu_luc"]) if article.get("het_hieu_luc") else None,
+                            "sap_thay_doi": article.get("sap_thay_doi"),  # use_text_in_force
                             "chunk_id": article["chunk_id"], "vi_tri_ky_tu": offset}
             citations.append(citation)
             if citation["trang_thai"] in SHOWN_STATES:

@@ -157,6 +157,8 @@ Kiểm 12/10/2026. Có hai mức dùng khác nhau:
 - **Chú thích văn bản hợp nhất** có hai dạng chính:
   - *"Điểm này được sửa đổi, bổ sung theo quy định tại điểm a khoản 6 Điều 1 của Nghị định số 310/2025/NĐ-CP, có hiệu lực kể từ ngày 16 tháng 01 năm 2026."*
   - *"Cụm từ "500 triệu đồng" được thay thế bởi cụm từ "01 tỷ đồng" theo quy định tại khoản 1, Điều 1 của Nghị định số 141/2026/NĐ-CP…"*
+  - Ngày áp dụng có khi viết theo kỳ tính thuế ("áp dụng từ kỳ tính thuế năm 2027"), có khi hai lần sửa trong một chú thích (190/2026/VBHN-LQ-VPQH, khoản 3 Điều 6: 01/8/2024 rồi 01/01/2028). Dấu trong Điều là `[n]`; chữ chú thích nằm ở thẻ `<li id="fn-n">` (bản mới) hoặc dòng "[n] …" sau phần chữ ký (bản cũ hơn).
+  - Bản hợp nhất chứa cả sửa đổi chưa tới ngày áp dụng: bốn bản ban hành 21–22/12/2026 (Thuế TNDN, TNCN, sử dụng đất phi nông nghiệp, Nghị quyết 198/2025) có 24 chỗ chỉ áp dụng từ 2027–2028.
 - **Công văn không có Điều** — là văn xuôi. Cần cách cắt và cách trích dẫn riêng (theo số hiệu công văn).
 - **"Quyết định của Bộ trưởng" không phải văn bản quy phạm pháp luật** (Luật 64/2025 Điều 4 không liệt kê). Tính quy phạm tùy người ban hành, không tùy tên loại văn bản.
 - **Trang Cục Thuế tỉnh:** tên thư viện trong URL phải viết HOA (`DANANG`, không phải `danang`). Link trên chính trang đó viết thường nên bị 404.

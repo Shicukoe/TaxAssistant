@@ -26,6 +26,7 @@ from app.ingest import embed_chunks as embeddings
 from app.ingest import find_new_documents as find
 from app.ingest import link_consolidated_documents as consolidated
 from app.ingest import link_replaced_documents as replaced
+from app.ingest import read_amendment_notes as amendment
 from app.ingest import read_attachments as attachments
 from app.ingest import save_to_database as database
 from app.ingest.stage_report import StageReport
@@ -280,6 +281,17 @@ def replaced_links() -> dg.MaterializeResult:
 @dg.asset(
     group_name="database",
     deps=[database_documents],
+    description="Ngày áp dụng riêng của từng khoản trong văn bản hợp nhất, đọc từ chú thích (bảng amendments).",
+    check_specs=[_failure_check_spec("amendment_notes", MAX_FAILURE_SHARE_DOWNLOAD, blocking=False)],
+)
+def amendment_notes() -> dg.MaterializeResult:
+    return _materialize(amendment.read_amendment_notes,
+                        lambda r: [_failure_share_check(r, MAX_FAILURE_SHARE_DOWNLOAD, blocking_severity=False)])
+
+
+@dg.asset(
+    group_name="database",
+    deps=[database_documents],
     description="Vector BGE-M3 cho các đoạn mới hoặc vừa nạp lại (cần server embedding: bash scripts/run_embedding_server.sh).",
     check_specs=[_failure_check_spec("chunk_embeddings", MAX_FAILURE_SHARE_DATABASE, blocking=False)],
 )
@@ -310,7 +322,7 @@ weekly_update = dg.ScheduleDefinition(
 defs = dg.Definitions(
     assets=[source_health, other_source_documents,
             moj_document_list, moj_documents, moj_attachments, congbao_documents, converted_attachments,
-            database_documents, consolidated_links, replaced_links, chunk_embeddings],
+            database_documents, consolidated_links, replaced_links, amendment_notes, chunk_embeddings],
     jobs=[update_all_data],
     schedules=[weekly_update],
 )

@@ -260,6 +260,7 @@ function renderAnswer(body, result) {
       }
       if (c.het_hieu_luc) content.append(el("span", c.het_hieu_luc, "label label-expired"));
       else if (c.can_kiem_hieu_luc) content.append(el("span", "Cần kiểm hiệu lực — văn bản cũ", "label label-check"));
+      if (c.sap_thay_doi) content.append(el("span", c.sap_thay_doi, "label label-check"));
       if (c.trang_thai === "dat") {
         if (c.cau_dan) content.append(el("p", c.cau_dan, "quote-lead"));  // câu dẫn của khoản chứa điểm được trích
         const quote = el("blockquote", c.trich_dan, "quote clamped");

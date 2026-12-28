@@ -118,6 +118,12 @@ async def load_document(document_id: str) -> dict | None:
             select cp.chunk_id, cp.char_start, cp.char_end, cp.level, cp.so from chunk_positions cp
             join chunks ch on ch.id = cp.chunk_id
             where ch.document_id = %(id)s and cp.level in ('khoan', 'diem')""", params)).fetchall()
+        coming = await (await conn.execute("""
+            select a.chunk_id, a.char_start, a.eff_from, a.changed_by from amendments a join chunks ch on ch.id = a.chunk_id
+            where ch.document_id = %(id)s and a.eff_from > %(as_of)s order by a.eff_from""", params)).fetchall()
+    starts_later = {(a["chunk_id"], a["char_start"]):  # văn bản hợp nhất chứa cả sửa đổi chưa tới ngày áp dụng
+                    f"Áp dụng từ {a['eff_from']:%d/%m/%Y}" + (f" theo {a['changed_by']}" if a["changed_by"] else "")
+                    for a in coming}
     document["phan"] = []
     if document["text_origin"] == "native":  # chữ OCR không hiện như chữ thật (quy tắc bất biến số 2)
         for section in sections:
@@ -126,7 +132,8 @@ async def load_document(document_id: str) -> dict | None:
             lines, offset = [], 0
             for text in section["text"].split("\n"):
                 part = anchors.get(offset)
-                lines.append({"text": text, "cap": part[0] if part else None, "neo": part[1] if part else None})
+                lines.append({"text": text, "cap": part[0] if part else None, "neo": part[1] if part else None,
+                              "ap_dung_tu": starts_later.get((section["chunk_id"], offset))})
                 offset += len(text) + 1
             document["phan"].append({"neo": provision_anchor(label), "nhan": label, "ten": section["ten"], "dong": lines})
     document["co_ban_goc"] = original_file(document) is not None

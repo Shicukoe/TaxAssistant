@@ -23,6 +23,8 @@ understand_question ──┬─ chào / nói về app / ngoài thuế ─► c�
                                                         │                             │
                           add_referenced_articles ◄─────┘                             │
                                     │                                                 │
+                          use_text_in_force                                           │
+                                    │                                                 │
                           add_deadline_rule (compute_facts)                           │
                                     │                                                 │
                           pack_context ─► write_answer ─► check_citations             │
@@ -39,6 +41,7 @@ understand_question ──┬─ chào / nói về app / ngoài thuế ─► c�
 | `look_up_definition` | `answer_simple_questions.py` | thuật ngữ, mốc | Điều định nghĩa + bản nháp = câu định nghĩa nguyên văn; không thấy → tìm thường | Không |
 | `search_articles` | `search_articles.py`, `find_named_documents.py` | các câu tìm, mốc, câu gốc (đọc số hiệu văn bản) | `SearchResult`: ≤ 5 Điều (câu nhiều ý ≤ 8), hiệu lực của văn bản được gọi tên, chỗ tuyên bố hết hiệu lực / chấm dứt khoản thu, cảnh báo tìm theo nghĩa, các ý phải trả lời (đã gộp ý cùng một quy định) | Embedding |
 | `add_referenced_articles` | `add_referenced_articles.py` | Điều, chỗ chấm dứt, mốc | thêm ≤ 2 Điều được dẫn chiếu trong cùng văn bản, khoản chấm dứt khoản thu | Không |
+| `use_text_in_force` | `use_text_in_force.py` | Điều, mốc | các Điều với chữ đang áp dụng tại mốc: đổi sang bản cũ, hoặc đánh dấu phần chưa tới ngày áp dụng; dòng "Từ … thay đổi" cho người đọc | Không |
 | `add_deadline_rule` | `compute_facts.py` | câu hỏi, Điều, mốc | thêm Điều quy tắc ngày nghỉ, lịch đã tính | Không |
 | `pack_context` | `pack_context.py` | khung, Điều, lịch | `ContextPackage`: ngữ cảnh `<doan>`, bảng mã khối, dữ kiện khoảng — đúng thứ model viết sẽ đọc | Không |
 | `write_answer` | `write_answer.py` | gói ngữ cảnh | `Draft`: bản nháp JSON, lời gọi model | Có |
@@ -80,6 +83,11 @@ Hàm điều phối `answer_question` nối các tầng và trả `AnsweredQuest
   - Câu chỉ hỏi hiệu lực ("còn hiệu lực không", "bị thay thế chưa") → không tìm chung: chỉ khoản tuyên bố, hoặc Điều hiệu lực thi hành của văn bản.
   - Dòng "Hiệu lực: …" do code viết từ dữ liệu của cổng Bộ Tư pháp và câu tuyên bố trong văn bản mới, đưa vào `<du_kien>` và luôn hiện cuối câu trả lời. Hỏi về mốc đã qua → dòng này nói cả tình trạng tại mốc lẫn ngày hết hiệu lực về sau; cổng không ghi ngày thì nói là chưa rõ.
   - Số hiệu không có trong kho → nói rõ là không có. Ghi loại này mà kho chỉ có loại khác cùng số ("Nghị định 80/2021" — Thông tư 80/2021/TT-BTC) → nói ra, không tự coi là một. Số hiệu văn bản hợp nhất dùng lại mỗi năm ("15/VBHN-BTC") → bản mới nhất tại mốc, kèm ngày ban hành.
+- **Chữ đang áp dụng tại mốc** (`use_text_in_force.py`, quy tắc, không gọi model): văn bản hợp nhất gộp cả sửa đổi chưa tới ngày áp dụng — bản hợp nhất Luật Thuế TNDN ban hành 21/12/2026 đã chứa ngưỡng doanh thu 10 tỷ đồng chỉ áp dụng từ kỳ tính thuế 2027. Điều tìm được có khoản, điểm mang ngày áp dụng sau mốc (bảng `amendments`, đọc từ chú thích của văn bản hợp nhất):
+  - thay cả Điều bằng chính Điều đó trong bản hợp nhất trước, hoặc văn bản gốc, khi bản cũ có đủ mọi phần đang áp dụng của bản mới (so chữ từng dòng, bỏ số chú thích);
+  - không có bản cũ như vậy → giữ Điều của bản mới, bỏ các phần chưa tới ngày khỏi ngữ cảnh; Điều mới hoàn toàn thì bỏ cả Điều;
+  - căn cứ hiện ra kèm dòng "Từ 01/01/2027, điểm b khoản 2, khoản 3 Điều 11 thay đổi theo Luật số 33/2026/QH16 (Văn bản hợp nhất 191/2026/VBHN-LQ-VPQH)" — do code viết, để người đọc biết trước thay đổi.
+  - Hỏi về năm 2027 thì mốc là năm 2027, nên dùng thẳng chữ mới.
 - Kéo Điều được dẫn chiếu ("khoản 2 Điều 9 Luật này") trong cùng văn bản; bỏ dẫn chiếu sang văn bản khác và dẫn chiếu trong văn bản sửa đổi.
 
 ## Đưa căn cứ cho model
