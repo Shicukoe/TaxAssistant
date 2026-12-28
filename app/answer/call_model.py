@@ -43,6 +43,9 @@ REASONS = {
 }
 PROVIDER_NAMES = {"cloudflare": "Cloudflare", "openrouter": "OpenRouter", "local": "model trên máy chủ"}
 # Ngắt một nơi gọi một thời gian sau lỗi không tự hết ngay — câu sau không mất thời gian chờ một nơi chắc chắn lỗi
+# Hết lượt: thử lại sau từng này phút chứ không tin mốc 00:00 UTC — 28/12/2026 Cloudflare còn báo hết lượt sau mốc 11
+# phút; ngắt tới mốc kế tiếp thì mất cả ngày. Lần gọi bị từ chối không tốn lượt, mất chưa tới một giây.
+QUOTA_PAUSE = timedelta(minutes=15)
 AUTH_PAUSE = timedelta(minutes=10)
 NETWORK_PAUSE = timedelta(minutes=2)
 NETWORK_FAILURES_BEFORE_PAUSE = 3
@@ -176,7 +179,7 @@ async def note_result(name: str, error: ProviderError | None, now: datetime) -> 
         state.network_failures = 0
         return
     if error.reason == "het_luot":
-        pause(name, "het_luot", error.until or next_utc_midnight(now))
+        pause(name, "het_luot", error.until or min(now + QUOTA_PAUSE, next_utc_midnight(now)))
     elif error.reason == "toc_do" and error.until:  # OpenRouter báo mốc dùng lại (20 lượt/phút của gói free)
         pause(name, "toc_do", error.until)
     elif error.reason in ("xac_thuc", "cau_hinh"):  # sửa .env mới hết — không gọi lại liên tục
@@ -694,8 +697,12 @@ def self_check() -> None:
     # Ngắt / dùng lại một nơi gọi ngoài (không gọi mạng: chỉ đổi trạng thái)
     now = datetime(2026, 12, 27, 10, tzinfo=UTC)
     asyncio.run(note_result("cloudflare", ProviderError("het_luot"), now))
-    assert pause_reason("cloudflare", now + timedelta(hours=13)) == "het_luot"
-    assert pause_reason("cloudflare", now + timedelta(hours=14)) is None, "đặt lại 00:00 UTC → dùng lại"
+    assert pause_reason("cloudflare", now + timedelta(minutes=14)) == "het_luot"
+    assert pause_reason("cloudflare", now + timedelta(minutes=15)) is None, "hết lượt → 15 phút sau thử lại"
+    asyncio.run(note_result("cloudflare", ProviderError("het_luot"), now.replace(hour=23, minute=55)))
+    assert pause_reason("cloudflare", now.replace(day=28, hour=0)) is None, "đặt lại 00:00 UTC → dùng lại ngay"
+    asyncio.run(note_result("cloudflare", ProviderError("het_luot"), now.replace(day=28, hour=0, minute=5)))
+    assert pause_reason("cloudflare", now.replace(day=28, hour=0, minute=20)) is None, "nơi gọi đặt lại trễ: không mất cả ngày"
     asyncio.run(note_result("openrouter", per_minute, now))
     assert pause_reason("openrouter", now) == "toc_do" and pause_reason("cloudflare", now) is None, "ngắt riêng từng nơi"
     health["openrouter"].paused_until = None
