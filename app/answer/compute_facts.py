@@ -314,7 +314,8 @@ def with_calendar_notes(conclusion: str, question: str, notes: list[dict], as_of
     """Kết luận nhắc một ngày nghỉ, hoặc câu hỏi nêu ngày nghỉ / ngày lùi tới → thêm dòng lịch do code tính ở cuối,
     kể cả khi model đã tự viết ngày lùi: dòng này là bản tính tất định để người đọc đối chiếu. Hạn theo kỳ: thêm dòng khi
     kết luận nhắc ngày đó mà nó bị lùi, hoặc chỉ chép cụm chữ của luật ("ngày cuối cùng của tháng đầu quý tiếp theo") mà
-    không ghi ngày; ngày làm việc đã ghi đủ thì không nhắc lại."""
+    không ghi ngày; ngày làm việc đã ghi đủ thì không nhắc lại. Câu hỏi nêu ngày nộp ("quý 4 nộp ngày 2/2/2027 có quá hạn
+    không") mà kết luận không ghi hạn → thêm dòng để người đọc tự so, khi kỳ đó chỉ có một hạn."""
     full_date = full_date_reader(question, as_of, noted_periods(notes))
     in_conclusion = set(find_dates(conclusion, full_date, (LONG_DATE, SHORT_DATE)))
     in_question = set(asked_dates(question, full_date))
@@ -323,6 +324,8 @@ def with_calendar_notes(conclusion: str, question: str, notes: list[dict], as_of
         day, shifted = date.fromisoformat(note["ngay"]), date.fromisoformat(note["ngay_lui"])
         if "ky" not in note:
             return day in in_conclusion | in_question or shifted in in_question
+        if in_question and day not in in_conclusion and sum(other.get("ky") == note["ky"] for other in notes) == 1:
+            return True
         in_words = any(found.day == day for found in period_deadlines(conclusion, TaxPeriod(*note["ky"])))
         if day == shifted:
             return in_words and day not in in_conclusion
@@ -486,6 +489,9 @@ def self_check() -> None:
     question = "Nộp tờ khai quý 4/2026 ngày 1/2 có quá hạn không?"
     assert calendar_notes(question, [], today, calendar, [quarter]) == [], "01/02/2027 là thứ Hai, không phải 01/02/2026"
     assert with_calendar_notes("Không quá hạn.", question, quarterly, today).count("Lịch") == 1
+    late = "Tờ khai quý 4/2026 nộp ngày 2/2/2027 có quá hạn không?"
+    assert with_calendar_notes("Không quá hạn.", late, quarterly, today).endswith("thứ Hai 01/02/2027."), "kết luận không ghi hạn"
+    assert with_calendar_notes("Có.", "Tờ khai tháng 12/2026 nộp 21/1/2027 có trễ không?", monthly, today).count("Lịch") == 1
     for text, names in (("Tờ khai quý 4 nộp đến ngày nào?", ["quý 4/2026"]), ("Hạn tạm nộp thuế TNDN quý 4/2026?", ["quý 4/2026"]),
                         ("Hạn quyết toán thuế năm 2026", ["năm 2026"]), ("Khi nào phải nộp thuế GTGT?", None),
                         ("Quý 4 khai gì?", None), ("nộp quý 4/2026 ngày 1/2/2027 có bị trễ hạn không", ["quý 4/2026"]),
