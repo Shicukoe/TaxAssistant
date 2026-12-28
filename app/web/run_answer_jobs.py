@@ -32,7 +32,7 @@ STEP_NAMES = {  # tên bước hiện cho người dùng trong lúc chờ
     "search_articles": "Tìm Điều luật liên quan",
     "add_referenced_articles": "Kéo thêm Điều được dẫn chiếu",
     "use_text_in_force": "Kiểm quy định chưa tới ngày áp dụng",
-    "add_deadline_rule": "Kiểm thời hạn rơi vào ngày nghỉ",
+    "add_deadline_rule": "Tính hạn nộp, lùi qua ngày nghỉ",
     "pack_context": "Chọn khối luật đưa model",
     "write_answer": "Viết câu trả lời",
     "check_citations": "Kiểm từng trích dẫn với văn bản gốc",

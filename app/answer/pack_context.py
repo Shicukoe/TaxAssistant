@@ -48,7 +48,7 @@ class ContextPackage:
     context: str  # các khối <doan> đưa model
     unit_table: dict[str, list[int]]  # mã khối → [số đoạn, đầu, cuối] trong chữ gốc của Điều
     range_facts: list[dict]  # dữ kiện khoảng (compute_facts.match_ranges)
-    calendar_notes: list[dict]  # thời hạn rơi vào ngày nghỉ (compute_facts.add_deadline_rule)
+    calendar_notes: list[dict]  # hạn của kỳ, thời hạn rơi vào ngày nghỉ (compute_facts.add_deadline_rule)
     document_notes: list[str] = field(default_factory=list)  # hiệu lực của văn bản được gọi tên (find_named_documents)
 
 
@@ -104,9 +104,11 @@ def without_ranges(units: list[Unit], ranges: list[tuple[int, int]]) -> list[Uni
 
 
 def build_context(articles: list[dict], texts: dict[int, str], spans: dict[int, list], query: str,
-                  question: str, budget: int) -> tuple[str, dict[str, list[int]], list[dict]]:
+                  question: str, budget: int,
+                  deadline_phrases: tuple[str, ...] = ()) -> tuple[str, dict[str, list[int]], list[dict]]:
     """Ngữ cảnh đưa model, bảng mã khối → [số đoạn, đầu, cuối] (check_answer chèn nguyên văn theo bảng này), dữ kiện
-    khoảng (compute_facts.match_ranges)."""
+    khoảng (compute_facts.match_ranges). Khối có cụm chữ đã dùng để tính hạn của kỳ luôn được giữ: thiếu nó thì model có
+    ngày mà không có căn cứ để dẫn."""
     all_units, unit_texts = {}, {}
     for number, article in enumerate(articles, start=1):
         text = texts[article["chunk_id"]]
@@ -121,7 +123,8 @@ def build_context(articles: list[dict], texts: dict[int, str], spans: dict[int, 
     titles = {str(number): f"{provision_label(a['dieu_level'], a['dieu_so'])}. {a.get('dieu_ten') or ''}".strip(". ")
               for number, a in enumerate(articles, start=1)}
     facts, dropped = match_ranges(question, unit_texts, titles)
-    matched = {fact["ma"] for fact in facts}
+    matched = {fact["ma"] for fact in facts} | {
+        code for code, text in unit_texts.items() if any(phrase in " ".join(text.split()) for phrase in deadline_phrases)}
     kept_units = {number: [u for u in all_units[number] if u.code not in dropped] for number in all_units}
     wants = [min(MAX_REFERENCED_CHARS if article.get("dan_chieu") else MAX_CHARS_PER_ARTICLE,
                  sum(len(unit_texts[u.code]) for u in kept_units[number]))
@@ -157,6 +160,12 @@ def build_context(articles: list[dict], texts: dict[int, str], spans: dict[int, 
 
 def facts_block(range_facts: list[dict], calendar_notes: list[dict], document_notes: list[str]) -> str:
     lines = document_notes + [fact["chu"] for fact in range_facts]
+    of_periods = [note for note in calendar_notes if "ky" in note]
+    calendar_notes = [note for note in calendar_notes if "ky" not in note]
+    if of_periods:  # compute_facts.period_notes: hạn của kỳ khai thuế được hỏi
+        lines.append("Hạn của kỳ trong câu hỏi, tính từ chữ của luật và đã lùi qua ngày nghỉ. Lấy dòng có cụm chữ giống khối "
+                     "áp dụng cho hồ sơ được hỏi, ghi rõ ngày:")
+        lines += [note["ghi_chu"] for note in of_periods]
     if calendar_notes:  # compute_facts.add_deadline_rule: thời hạn rơi vào ngày nghỉ
         lines.append("Thời hạn trong luật rơi vào ngày nghỉ thì ngày cuối cùng là ngày làm việc liền kề sau, theo khối "
                      "quy định về ngày nghỉ ở trên. Câu hỏi nêu một ngày thì so ngày đó với thời hạn sau khi lùi:")
@@ -181,7 +190,8 @@ async def pack_context(frame: QuestionFrame, articles: list[dict], calendar_note
     texts, spans = await load_chunk_texts(chunk_ids), await load_provision_spans(chunk_ids)
     budget = budget or (MULTI_PART_CONTEXT_CHAR_BUDGET if len(frame.search_parts) > 1 else CONTEXT_CHAR_BUDGET)
     package.context, package.unit_table, package.range_facts = build_context(
-        articles, texts, spans, " ".join([frame.question, *frame.search_parts]), frame.question, budget)
+        articles, texts, spans, " ".join([frame.question, *frame.search_parts]), frame.question, budget,
+        tuple(phrase for note in calendar_notes for phrase in note.get("cum", [])))
     return package
 
 
@@ -212,6 +222,9 @@ def self_check() -> None:
     assert 'ma="1.4"' in context, "câu dẫn có mức tiền của khoản 4 giữ lại"
     assert article[table["1.4.a"][1]:table["1.4.a"][2]].startswith("a) Nộp hồ sơ"), "bảng mã → vị trí chữ gốc"
     assert "75 ngày trong câu hỏi thuộc khối 1.4.a" in facts_block(facts, [], [])
+    deadline, holiday = ({"ky": "quý 4/2026", "ghi_chu": "Kỳ quý 4/2026 …"}, {"ghi_chu": "31/10/2026 là thứ Bảy …"})
+    assert "Hạn của kỳ" in facts_block([], [deadline], []) and "rơi vào ngày nghỉ" not in facts_block([], [deadline], [])
+    assert "Hạn của kỳ" not in facts_block([], [holiday], []) and "31/10/2026" in facts_block([], [holiday], [])
     coming = [{**articles[0], "chua_ap_dung": [(starts["4. "] + len("4. Phạt"), starts["a) "]), (starts["b) "], len(article))]}]
     context, table, _ = build_context(coming, {7: article}, {7: spans}, question, "Thuế suất?", 10_000)
     assert "1.4.b" not in table and '<khoan ma="1.4">Phạt</khoan>' in context, "phần chưa tới ngày áp dụng không đưa model"
