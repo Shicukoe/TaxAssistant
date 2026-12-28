@@ -19,7 +19,7 @@ from datetime import date
 
 from app.answer.answer_policies import BY_INTENT, detect_intent
 from app.answer.call_model import ModelUnavailableError, ask_model_for_json
-from app.answer.read_legal_expressions import FOREIGN_SCRIPT, find_as_of_date, remove_diacritics
+from app.answer.read_legal_expressions import FOREIGN_SCRIPT, find_as_of_date, remove_diacritics, tax_periods
 
 # Loại tin nhắn. Hai loại nhận bằng quy tắc, rẽ nhánh riêng trong answer_question: chào hỏi, khái niệm. Ba loại không phải
 # câu hỏi thuế (lời gọi phân tích) → câu trả lời mẫu (answer_simple_questions.FALLBACK_ANSWERS).
@@ -233,6 +233,14 @@ def read_analysis(labels: dict, question: str, previous_question: str = "") -> A
                     model_parts[:MAX_PARTS], one_line(labels.get("tien_de")), one_line(labels.get("thieu")))
 
 
+def inherited_as_of(question: str, previous_as_of: date, today: date) -> date:
+    """Mốc của tin nhắn hỏi nối tiếp không ghi năm: mốc của lượt trước. Tin nhắn nêu kỳ khác ("còn quý 4 thì sao" sau câu về
+    quý 1/2026) → mốc của kỳ đó, cùng năm với lượt trước; lượt trước hỏi tại hôm nay → kỳ gần hôm nay nhất."""
+    same_year = f" (năm {previous_as_of.year})" if previous_as_of != today else ""
+    periods = tax_periods(question + same_year, previous_as_of, today)
+    return find_as_of_date(periods[-1].name, today)[0] if periods else previous_as_of
+
+
 async def understand_question(question: str, previous: PreviousTurn | None) -> QuestionFrame:
     """Khung của tin nhắn; `previous`: lượt trước của cuộc hội thoại (None: câu đầu)."""
     today = date.today()
@@ -254,7 +262,7 @@ async def understand_question(question: str, previous: PreviousTurn | None) -> Q
             # lời gọi phân tích lỗi không được chặn câu hỏi thật (docs/danh-gia.md, guardrail h): một ý = câu gốc
             label_source = "loi_phan_tich"
     if as_of is None and analysis.follow_up and previous and previous.as_of_date:
-        as_of, as_of_source = date.fromisoformat(previous.as_of_date), "luot_truoc"
+        as_of, as_of_source = inherited_as_of(question, date.fromisoformat(previous.as_of_date), today), "luot_truoc"
     if as_of is None:
         as_of, as_of_source = today, "mac_dinh_hom_nay"
     # câu không phải câu hỏi thuế không làm "câu trước" của lượt sau
@@ -288,6 +296,11 @@ def self_check() -> None:
     assert (analysis.kind, analysis.search_text, analysis.search_parts) == (TAX_QUESTION, "Thuế TNCN?", ["Thuế TNCN?"])
     assert read_analysis(labels(cau_tim="Thuế TNCN,ร"), "tncn bn").search_text == "Thuế TNCN,", "bỏ ký tự lạ"
     assert read_analysis(labels(cau_tim=""), "tncn bn").search_text == "tncn bn", "không viết lại → câu gốc"
+    december, first_quarter = date(2026, 12, 28), date(2026, 3, 31)
+    assert inherited_as_of("Còn quý 4 thì sao?", first_quarter, december) == december, "quý 4/2026 đang chứa hôm nay"
+    assert inherited_as_of("Còn quý 2 thì sao?", first_quarter, december) == date(2026, 6, 30)
+    assert inherited_as_of("Còn quý 1 thì sao?", december, december) == date(2027, 3, 31)
+    assert inherited_as_of("Mức phạt là bao nhiêu?", first_quarter, december) == first_quarter
     invented = read_analysis(labels(cau_tim="Hộ kinh doanh thu 100 triệu nộp gì?"), "hkd nộp thuế ntn")
     assert invented.search_text == "hkd nộp thuế ntn", "con số model tự thêm → bỏ bản viết lại"
     follow = read_analysis(labels(cau_tim="Chậm 100 ngày khai thuế phạt bao nhiêu?", hoi_tiep=True), "còn 100 ngày",

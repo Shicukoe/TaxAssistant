@@ -281,7 +281,7 @@ def replaced_links() -> dg.MaterializeResult:
 @dg.asset(
     group_name="database",
     deps=[database_documents],
-    description="Ngày áp dụng riêng của từng khoản trong văn bản hợp nhất, đọc từ chú thích (bảng amendments).",
+    description="Đọc lại ngày áp dụng riêng của từng khoản trong mọi văn bản hợp nhất (bảng amendments); văn bản mới đã được đọc lúc nạp.",
     check_specs=[_failure_check_spec("amendment_notes", MAX_FAILURE_SHARE_DOWNLOAD, blocking=False)],
 )
 def amendment_notes() -> dg.MaterializeResult:

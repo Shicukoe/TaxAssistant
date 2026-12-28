@@ -192,6 +192,10 @@ async def pack_context(frame: QuestionFrame, articles: list[dict], calendar_note
     package.context, package.unit_table, package.range_facts = build_context(
         articles, texts, spans, " ".join([frame.question, *frame.search_parts]), frame.question, budget,
         tuple(phrase for note in calendar_notes for phrase in note.get("cum", [])))
+    # hạn của kỳ mà khối luật chứa cụm chữ không vào được ngữ cảnh (khối quá dài) → bỏ: model không có gì để dẫn
+    context = " ".join(package.context.split())
+    package.calendar_notes = [note for note in calendar_notes
+                              if "cum" not in note or any(phrase in context for phrase in note["cum"])]
     return package
 
 
@@ -222,7 +226,7 @@ def self_check() -> None:
     assert 'ma="1.4"' in context, "câu dẫn có mức tiền của khoản 4 giữ lại"
     assert article[table["1.4.a"][1]:table["1.4.a"][2]].startswith("a) Nộp hồ sơ"), "bảng mã → vị trí chữ gốc"
     assert "75 ngày trong câu hỏi thuộc khối 1.4.a" in facts_block(facts, [], [])
-    deadline, holiday = ({"ky": "quý 4/2026", "ghi_chu": "Kỳ quý 4/2026 …"}, {"ghi_chu": "31/10/2026 là thứ Bảy …"})
+    deadline, holiday = ({"ky": ["quý", 4, 2026], "ghi_chu": "Kỳ quý 4/2026 …"}, {"ghi_chu": "31/10/2026 là thứ Bảy …"})
     assert "Hạn của kỳ" in facts_block([], [deadline], []) and "rơi vào ngày nghỉ" not in facts_block([], [deadline], [])
     assert "Hạn của kỳ" not in facts_block([], [holiday], []) and "31/10/2026" in facts_block([], [holiday], [])
     coming = [{**articles[0], "chua_ap_dung": [(starts["4. "] + len("4. Phạt"), starts["a) "]), (starts["b) "], len(article))]}]

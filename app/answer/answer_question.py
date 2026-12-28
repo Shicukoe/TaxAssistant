@@ -1,7 +1,7 @@
 """Luồng trả lời: các tầng nối tiếp (docs/thanh-phan/luong-tra-loi.md).
 
-hiểu câu hỏi (một lời gọi phân tích: loại, câu tìm, các ý) → tìm Điều (từng ý) → kéo Điều được dẫn chiếu (và khoản chấm dứt khoản thu) → thời hạn rơi
-vào ngày nghỉ → đóng gói ngữ cảnh → viết → kiểm trích dẫn → lưu.
+hiểu câu hỏi (một lời gọi phân tích: loại, câu tìm, các ý) → tìm Điều (từng ý) → lấy chữ đang áp dụng tại mốc → kéo Điều
+được dẫn chiếu (và khoản chấm dứt khoản thu) → hạn nộp của kỳ, lùi qua ngày nghỉ → đóng gói ngữ cảnh → viết → kiểm trích dẫn → lưu.
 Rẽ nhánh sau bước hiểu câu hỏi: chào hỏi, nói về trợ lý, ngoài phạm vi → câu mẫu → lưu; khái niệm → tra định nghĩa
 → kiểm trích dẫn (không thấy định nghĩa → tìm thường). Luồng cố định, không phải agent.
 
@@ -136,13 +136,17 @@ async def answer_question(question: str, previous: PreviousTurn | None, *, on_st
             SEARCH_STEP_SECONDS)
         on_step("search_articles", found)
         frame = replace(frame, search_parts=found.search_parts)
-        articles = await run_step(
-            lambda: add_referenced_articles(found.articles, found.ceased_sources, frame.as_of_date), OTHER_STEP_SECONDS)
-        on_step("add_referenced_articles", {"articles": articles})
-        articles = await run_step(lambda: use_text_in_force(articles, frame.as_of_date), OTHER_STEP_SECONDS)
+        # trước bước dẫn chiếu: dẫn chiếu phải đọc từ chữ đang áp dụng, không từ chữ của năm sau
+        articles = await run_step(lambda: use_text_in_force(found.articles, frame.as_of_date), OTHER_STEP_SECONDS)
         on_step("use_text_in_force", {"articles": articles})
+        articles = await run_step(
+            lambda: add_referenced_articles(articles, found.ceased_sources, frame.as_of_date), OTHER_STEP_SECONDS)
+        articles = await run_step(lambda: use_text_in_force(articles, frame.as_of_date), OTHER_STEP_SECONDS)
+        on_step("add_referenced_articles", {"articles": articles})
+        inherited_year = int(frame.as_of_date[:4]) if frame.as_of_source == "luot_truoc" else None
         articles, calendar_notes = await run_step(
-            lambda: add_deadline_rule(frame.question, articles, frame.as_of_date), OTHER_STEP_SECONDS)
+            lambda: add_deadline_rule(frame.question, frame.search_text, articles, frame.as_of_date, inherited_year),
+            OTHER_STEP_SECONDS)
         on_step("add_deadline_rule", {"articles": articles, "calendar_notes": calendar_notes})
         package = await run_step(lambda: pack_context(frame, articles, calendar_notes, found.document_notes),
                                  OTHER_STEP_SECONDS)

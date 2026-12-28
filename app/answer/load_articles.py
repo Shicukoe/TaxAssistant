@@ -145,6 +145,14 @@ async def load_chunk_texts(chunk_ids: list[int]) -> dict[int, str]:
         return dict(await cursor.fetchall())
 
 
+def without_future_parts(text: str, article: dict) -> str:
+    """Chữ của Điều, phần chưa tới ngày áp dụng (use_text_in_force, `chua_ap_dung`) thay bằng khoảng trắng — vị trí ký tự
+    giữ nguyên."""
+    for start, end in article.get("chua_ap_dung") or []:
+        text = f"{text[:start]}{' ' * (end - start - 1)}\n{text[end:]}"
+    return text
+
+
 @dataclass(frozen=True)
 class Unit:
     """Một khối nhỏ nhất của Điều có mã để model trích (docs/thanh-phan/luong-tra-loi.md): phần đầu Điều 'N',

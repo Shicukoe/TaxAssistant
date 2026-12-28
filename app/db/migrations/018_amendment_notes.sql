@@ -20,6 +20,8 @@ CREATE TABLE amendments (
 
 CREATE INDEX amendments_chunk_idx ON amendments (chunk_id);
 
--- Bộ tách mới nhận ra khoản 1 viết "1.2 Cá nhân cư trú …" (số chú thích dính vào nhãn): Điều 7 của 112/VBHN-VPQH trước đây
--- không có khoản nào. Bỏ dấu phiên bản để lần nạp sau chỉ nạp lại văn bản này, không phải cả kho (PARSER_VERSION giữ nguyên).
-UPDATE documents SET parser_version = NULL WHERE so_hieu = '112/VBHN-VPQH';
+-- Bộ tách mới nhận ra hai kiểu nhãn có số chú thích: khoản 1 viết "1.2 Cá nhân cư trú …" (Điều 7 của 112/VBHN-VPQH trước đây
+-- không có khoản nào) và "3[27]. Không xử phạt …" (trước đây gộp vào khoản 2, trích dẫn sai số khoản). Bỏ dấu phiên bản để lần
+-- nạp sau chỉ nạp lại các văn bản này, không phải cả kho (PARSER_VERSION giữ nguyên).
+UPDATE documents SET parser_version = NULL
+WHERE so_hieu IN ('112/VBHN-VPQH', '07/VBHN-BTC', '15/VBHN-BTC', '33/VBHN-BTC', '27/2026/VBHN-NĐ-BTC', '33/2026/VBHN-TT-BTC');

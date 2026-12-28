@@ -27,20 +27,26 @@ from psycopg.rows import dict_row
 
 from app import config
 from app.answer.load_articles import (
-    FILTER_SQL, FROM_SQL, REPLACED_BY_SQL, SELECT_COLUMNS, load_chunk_texts, provision_label,
+    FILTER_SQL, FROM_SQL, REPLACED_BY_SQL, SELECT_COLUMNS, load_chunk_texts, provision_label, without_future_parts,
 )
 from app.answer.read_legal_expressions import (
-    DATED, LONG_DATE, NEXT, SHORT_DATE, find_quantities, find_ranges, period_deadlines, readable_number, remove_diacritics,
-    tax_periods, time_points, without_document_mentions,
+    DATED, LONG_DATE, NEXT, SHORT_DATE, TaxPeriod, find_quantities, find_ranges, last_day_of_month, period_deadlines,
+    readable_number, remove_diacritics, tax_periods, time_points, without_document_mentions,
 )
+from app.answer.use_text_in_force import use_text_in_force
 
 # Câu hỏi về thời hạn (đã bỏ dấu): "thời hạn", "hạn cuối", "hạn nộp", "hạn quyết toán", "là hạn", "chậm nhất", "quá hạn"
 # "gia hạn nộp" không phải câu hỏi về ngày cuối cùng của thời hạn
 DEADLINE_WORDS = re.compile(
-    r"\b(?:thoi han|(?<!gia )han (?:cuoi|chot|(?:tam )?nop|(?:ke )?khai|quyet toan|to khai|thong bao)|la han|cham nhat|den han|qua han|ngay cuoi)\b")
-# Hỏi hạn mà không dùng các chữ trên, khi có nêu kỳ: "tờ khai quý 4 nộp đến ngày nào", "khi nào phải quyết toán năm 2026"
-ASKS_WHEN = re.compile(r"\b(?:khi nao|bao gio|luc nao|ngay nao|ngay may)\b")
-FILING_WORDS = re.compile(r"\b(?:nop|khai|quyet toan)\b")
+    r"\b(?:thoi han|(?<!gia )han (?:cuoi|chot|(?:tam )?nop|(?:ke )?khai|quyet toan|to khai|thong bao)|la han|cham nhat|den han"
+    r"|(?:qua|tre) han|ngay cuoi)\b")
+# Có nêu kỳ khai thuế thì nhận rộng hơn: "hạn quý 4 là ngày mấy", "deadline tờ khai tháng 12", hoặc hỏi ngày kèm chữ khai,
+# nộp: "tờ khai quý 4 nộp đến ngày nào", "nộp quý 4 ngày 1/2 có kịp không"
+PERIOD_DEADLINE_WORDS = re.compile(r"\b(?:deadline|(?<!gioi )(?<!huu )(?<!vo )han(?! (?:muc|che|ngach)))\b")
+ASKS_WHEN = re.compile(r"\b(?:khi nao|bao gio|luc nao|ngay nao|ngay may|ngay bao nhieu|kip|tre|muon)\b")
+FILING_WORDS = re.compile(r"\b(?:nop|dong|gui|khai|quyet toan)\b")
+# "Được gia hạn nộp thuế quý 1 đến ngày nào": hạn mới nằm trong nghị định gia hạn, không phải hạn thường của kỳ
+EXTENSION = re.compile(r"\bgia han(?: (?:them|nop|thoi han|tien|thue|to khai|ho so))*\b")
 # Ngày lễ dương lịch cố định → năm đầu tiên được nghỉ (0: từ trước). Bộ luật Lao động 2019, Điều 112: Tết Dương lịch,
 # 30/4, 1/5, Quốc khánh 2/9; Nghị quyết 28/2026/QH16, Điều 2: Ngày Văn hóa Việt Nam 24/11, hiệu lực 01/7/2026
 FIXED_HOLIDAYS = {(1, 1): 0, (30, 4): 0, (1, 5): 0, (2, 9): 0, (24, 11): 2026}
@@ -49,7 +55,12 @@ TET_WINDOW = ((1, 19), (2, 27))
 # "ngày 31 tháng 01 năm sau", "… của năm tiếp theo", "… của năm dương lịch tiếp theo" trong văn bản luật
 FOLLOWING_YEAR = re.compile(rf"\s+(?:của\s+)?năm\s+(?:dương lịch\s+)?(?:{NEXT}|liền kề|liền sau)\b")
 WEEKDAYS = ["thứ Hai", "thứ Ba", "thứ Tư", "thứ Năm", "thứ Sáu", "thứ Bảy", "Chủ nhật"]
-MAX_NOTES = 5
+MAX_NOTES = 5  # dòng lịch ngày nghỉ
+MAX_PERIOD_NOTES = 14  # dòng hạn của kỳ: đủ cho 12 tháng, hoặc hai năm quyết toán
+# Dòng luật nói về khai, nộp thuế: "ngày 10 của tháng sau" còn là hạn báo cáo kho ngoại quan, thời điểm lập hoá đơn
+FILING_RULE_LINE = re.compile(r"khai thuế|nộp thuế|tạm nộp|quyết toán|tờ khai|nghĩa vụ thuế|thông báo doanh thu", re.IGNORECASE)
+# Kỳ trong câu hỏi: ngày không ghi năm ("nộp quý 4/2026 ngày 1/2") là ngày quanh hạn của kỳ, chừng này ngày sau cuối kỳ
+DAYS_FROM_PERIOD_TO_DEADLINE = 45
 HOLIDAY_RULE_SQL = f"""
     select {SELECT_COLUMNS}
     {FROM_SQL}
@@ -108,13 +119,17 @@ def next_occurrence(day: int, month: int, start: date) -> date:
     raise ValueError(f"{day}/{month} không phải ngày")
 
 
-def full_date_reader(question: str, as_of: date) -> Callable[..., date]:
+def full_date_reader(question: str, as_of: date, periods: list[TaxPeriod] | None = None) -> Callable[..., date]:
     """Hàm (ngày, tháng) → ngày đủ năm, cho ngày không ghi năm. Câu hỏi nêu năm → năm của mốc. Không nêu → lần gần mốc
     nhất: hỏi cuối tháng 12 về hạn 31/1 là hỏi hạn sắp tới, không phải hạn đã qua 11 tháng. in_following_year (luật ghi
-    "ngày 31 tháng 01 năm sau") → năm liền sau kỳ năm trong câu hỏi; không nêu kỳ năm → lần kế tiếp tính từ mốc: hạn của
-    kỳ năm 2025 là 31/01/2026."""
-    years = [as_of.year] if time_points(question) else [as_of.year, as_of.year + 1, as_of.year - 1]
-    yearly = [period.year for period in tax_periods(question, as_of) if period.kind == "năm"]
+    "ngày 31 tháng 01 năm sau") → năm liền sau kỳ năm được hỏi; không có kỳ năm → lần kế tiếp tính từ mốc: hạn của kỳ
+    năm 2025 là 31/01/2026. `periods`: kỳ khai thuế được hỏi → lần gần hạn của kỳ nhất ("nộp quý 4/2026 ngày 1/2" là
+    01/02/2027)."""
+    near, years = as_of, [as_of.year] if time_points(question) else [as_of.year, as_of.year + 1, as_of.year - 1]
+    if periods:
+        near = last_day_of_month(periods[-1].year, periods[-1].last_month) + timedelta(days=DAYS_FROM_PERIOD_TO_DEADLINE)
+        years = [near.year, near.year + 1, near.year - 1]
+    yearly = [period.year for period in periods or [] if period.kind == "năm"]
 
     def full_date(day: int, month: int, in_following_year: bool = False) -> date:
         if in_following_year:
@@ -127,7 +142,7 @@ def full_date_reader(question: str, as_of: date) -> Callable[..., date]:
                 continue
         if not candidates:
             raise ValueError(f"{day}/{month} không phải ngày")
-        return min(candidates, key=lambda candidate: abs(candidate - as_of))
+        return min(candidates, key=lambda candidate: abs(candidate - near))
 
     return full_date
 
@@ -173,37 +188,56 @@ def calendar_note(day: date, calendar: WorkCalendar) -> dict | None:
                        f"thời hạn tính là {WEEKDAYS[shifted.weekday()]} {shifted:%d/%m/%Y}{missing}"}
 
 
-def period_notes(question: str, passages: list[tuple[str, str]], as_of: date, calendar: WorkCalendar) -> list[dict]:
-    """Hạn của từng kỳ khai thuế nêu trong câu hỏi, tính từ cụm chữ trong các đoạn luật (tên Điều, chữ); một ngày một dòng,
-    mỗi cụm chữ ghi Điều gặp đầu tiên. Khác ghi chú lịch: có khoá "ky" và "cum" (để pack_context giữ khối có cụm đó), và
-    có dòng cả khi hạn là ngày làm việc — chính ngày đó là điều người dùng hỏi."""
+def period_notes(periods: list[TaxPeriod], passages: list[tuple[str, str]], calendar: WorkCalendar) -> list[dict]:
+    """Hạn của từng kỳ, tính từ cụm chữ trong các đoạn luật (tên Điều, chữ); một ngày một dòng, mỗi cụm chữ ghi Điều gặp
+    đầu tiên. Khác ghi chú lịch: có khoá "ky" (loại, số, năm) và "cum" (để pack_context giữ khối có cụm đó), và có dòng cả
+    khi hạn là ngày làm việc — chính ngày đó là điều người dùng hỏi."""
     notes = []
-    for period in tax_periods(question, as_of):
+    for period in periods:
         name = f"Kỳ {period.name}" + (" (tính theo năm dương lịch)" if period.kind == "năm" else "")
         deadlines: dict[date, dict[str, str]] = {}  # ngày → {cụm chữ: Điều gặp đầu tiên}
         for source, text in passages:
-            for phrase, day in period_deadlines(text, period):
-                deadlines.setdefault(day, {}).setdefault(phrase, source)
+            for found in period_deadlines(text, period):
+                if FILING_RULE_LINE.search(found.line):
+                    deadlines.setdefault(found.day, {}).setdefault(found.phrase, source)
         for day, phrases in deadlines.items():
             note = calendar_note(day, calendar) or {
                 "ngay": day.isoformat(), "ngay_lui": day.isoformat(),
                 "ghi_chu": f"{day:%d/%m/%Y} là {WEEKDAYS[day.weekday()]}, ngày làm việc"}
             basis = "; ".join(f'{source} ghi "{phrase}"' for phrase, source in phrases.items())
-            notes.append({**note, "ky": period.name, "cum": list(phrases), "ghi_chu": f'{name}, {basis}: {note["ghi_chu"]}'})
-    return notes[:MAX_NOTES]
+            notes.append({**note, "ky": [period.kind, period.number, period.year], "cum": list(phrases),
+                          "ghi_chu": f"{name}, {basis}: {note['ghi_chu']}"})
+    return notes[:MAX_PERIOD_NOTES]
 
 
-def is_deadline_question(question: str, as_of: date) -> bool:
-    plain = remove_diacritics(question)
-    return bool(DEADLINE_WORDS.search(plain) or ASKS_WHEN.search(plain) and FILING_WORDS.search(plain)
-                and tax_periods(question, as_of))
+def noted_periods(notes: list[dict]) -> list[TaxPeriod]:
+    """Các kỳ đã tính hạn trong ghi chú — bước kiểm đọc lại từ đây, không đọc lại câu hỏi."""
+    return list(dict.fromkeys(TaxPeriod(*note["ky"]) for note in notes if "ky" in note))
 
 
-def calendar_notes(question: str, passages: list[str], as_of: date, calendar: WorkCalendar) -> list[dict]:
+def deadline_question(question: str, understood: str, as_of: date,
+                      inherited_year: int | None = None) -> tuple[bool, list[TaxPeriod]]:
+    """(có hỏi về thời hạn không, các kỳ khai thuế được hỏi). `understood`: câu tìm đã viết đủ ý — hỏi nối tiếp "còn quý 4
+    thì sao" chỉ thấy là hỏi hạn ở đó. `inherited_year`: năm của mốc lấy từ lượt trước, dùng cho kỳ không ghi năm."""
+    asks = False
+    for text in dict.fromkeys([question, understood]):
+        plain = EXTENSION.sub(" ", remove_diacritics(text))
+        hinted = f"{text} (năm {inherited_year})" if inherited_year and not time_points(text) else text
+        periods = tax_periods(hinted, as_of)
+        about_deadline = DEADLINE_WORDS.search(plain)
+        asks = asks or bool(about_deadline)
+        if periods and (about_deadline or PERIOD_DEADLINE_WORDS.search(plain)
+                        or (ASKS_WHEN.search(plain) and FILING_WORDS.search(plain))):
+            return True, periods
+    return asks, []
+
+
+def calendar_notes(question: str, passages: list[str], as_of: date, calendar: WorkCalendar,
+                   periods: list[TaxPeriod] | None = None) -> list[dict]:
     """Ngày nghỉ trong câu hỏi (cả dạng "2-11") và trong các đoạn luật (chỉ dạng "ngày D tháng M" không ghi năm).
     Câu hỏi nêu ngày → chỉ giữ ghi chú có ngày đó (là ngày nghỉ, hoặc là ngày lùi tới): ghi chú thừa làm model lấy
     nhầm thứ của ngày khác."""
-    full_date = full_date_reader(question, as_of)
+    full_date = full_date_reader(question, as_of, periods)
     asked = asked_dates(question, full_date)
     days = list(asked)
     for text in passages:
@@ -218,7 +252,7 @@ def dates_without_basis(conclusion: str, question: str, sources: list[str], note
                         as_of: date) -> list[str]:
     """Ngày ghi đủ năm trong kết luận mà không có trong câu hỏi, nguồn (đoạn trích, mốc) hay lịch đã tính, và câu "ngày X
     là thứ Y" sai thứ. Kiểm cả ngày — kiểm từng số rời thì "01/11/2026" lọt vì "01", "11" có ở chỗ khác."""
-    full_date = full_date_reader(question, as_of)
+    full_date = full_date_reader(question, as_of, noted_periods(notes))
     allowed = {day for text in [question, *sources] for day in find_dates(text, full_date, (LONG_DATE, SHORT_DATE))}
     allowed |= {date.fromisoformat(note[key]) for note in notes for key in ("ngay", "ngay_lui")}
     problems = []
@@ -239,34 +273,41 @@ def dated_value(match: re.Match) -> date | None:
         return None
 
 
-async def add_deadline_rule(question: str, articles: list[dict], as_of_date: str) -> tuple[list[dict], list[dict]]:
+async def add_deadline_rule(question: str, understood: str, articles: list[dict], as_of_date: str,
+                            inherited_year: int | None = None) -> tuple[list[dict], list[dict]]:
     """(Điều, dữ kiện về hạn): câu hỏi về thời hạn → thêm Điều quy tắc ngày nghỉ, tính lịch; có nêu kỳ khai thuế → thêm cả
     Điều thời hạn nộp hồ sơ khai thuế, tính hạn của kỳ. Không nói về thời hạn → giữ nguyên, dữ kiện rỗng."""
     as_of = date.fromisoformat(str(as_of_date)[:10])
-    if not is_deadline_question(question, as_of):
+    asks, periods = deadline_question(question, understood, as_of, inherited_year)
+    if not asks:
         return articles, []
-    has_period = bool(tax_periods(question, as_of))
     async with await psycopg.AsyncConnection.connect(config.DATABASE_CONNECTION, row_factory=dict_row) as conn:
-        filing_rule = (await (await conn.execute(FILING_RULE_SQL, {"as_of": as_of_date})).fetchone()) if has_period else None
+        filing_rule = (await (await conn.execute(FILING_RULE_SQL, {"as_of": as_of_date})).fetchone()) if periods else None
         holiday_rule = await (await conn.execute(HOLIDAY_RULE_SQL, {"as_of": as_of_date})).fetchone()
         special_days = await (await conn.execute("select day, name, is_day_off from public_holidays")).fetchall()
-    for rule, source in ((filing_rule, "thoi_han_khai_thue"), (holiday_rule, "quy_tac_ngay_nghi")):
-        if rule is not None and rule["chunk_id"] not in {a["chunk_id"] for a in articles}:
-            articles = articles + [{**rule, "score": 0.0, "nguon": [source]}]
-    texts = await load_chunk_texts([a["chunk_id"] for a in articles])
+    have = {a["chunk_id"] for a in articles}
+    rules = [{**rule, "score": 0.0, "nguon": [source]}
+             for rule, source in ((filing_rule, "thoi_han_khai_thue"), (holiday_rule, "quy_tac_ngay_nghi"))
+             if rule is not None and rule["chunk_id"] not in have]
+    articles = articles + await use_text_in_force(rules, as_of_date)
+    texts = {a["chunk_id"]: a for a in articles}
+    texts = {chunk_id: without_future_parts(text, texts[chunk_id])
+             for chunk_id, text in (await load_chunk_texts(list(texts))).items()}
     calendar = WorkCalendar({row["day"]: row["name"] for row in special_days if row["is_day_off"]},
                             frozenset(row["day"] for row in special_days if not row["is_day_off"]))
-    # hạn của kỳ: Điều thời hạn chung đứng trước; không lấy từ văn bản đã bị thay hoặc quá cũ
-    current = sorted((a for a in articles if not a.get("het_hieu_luc") and not a.get("can_kiem_hieu_luc")),
-                     key=lambda a: filing_rule is None or a["chunk_id"] != filing_rule["chunk_id"])
-    of_periods = period_notes(question, [
+    # hạn của kỳ: Điều thời hạn chung đứng trước; chỉ từ văn bản trích dẫn được (không OCR, không cách ly) và còn dùng
+    usable = [a for a in articles if a["chunk_id"] in texts and a["text_origin"] == "native"
+              and not (a.get("ly_do_cach_ly") or a.get("het_hieu_luc") or a.get("can_kiem_hieu_luc"))]
+    usable.sort(key=lambda a: filing_rule is None or a["dieu_ten"] != filing_rule["dieu_ten"])
+    of_periods = period_notes(periods, [
         (f"{provision_label(a['dieu_level'], a['dieu_so'])} {a['loai']} {a['so_hieu']}", texts[a["chunk_id"]])
-        for a in current if a["chunk_id"] in texts], as_of, calendar)
+        for a in usable], calendar)
     known_days = {note["ngay"] for note in of_periods}
     # đã có hạn của kỳ thì chỉ thêm lịch cho ngày người dùng nêu: ngày nghỉ trong các đoạn khác là hạn của việc khác
-    others = [note for note in calendar_notes(question, [] if of_periods else list(texts.values()), as_of, calendar)
+    others = [note for note in calendar_notes(question, [] if of_periods else list(texts.values()), as_of, calendar,
+                                              noted_periods(of_periods))
               if note["ngay"] not in known_days]
-    return articles, (of_periods + others)[:MAX_NOTES]
+    return articles, of_periods + others
 
 
 def with_calendar_notes(conclusion: str, question: str, notes: list[dict], as_of: date) -> str:
@@ -274,18 +315,18 @@ def with_calendar_notes(conclusion: str, question: str, notes: list[dict], as_of
     kể cả khi model đã tự viết ngày lùi: dòng này là bản tính tất định để người đọc đối chiếu. Hạn theo kỳ: thêm dòng khi
     kết luận nhắc ngày đó mà nó bị lùi, hoặc chỉ chép cụm chữ của luật ("ngày cuối cùng của tháng đầu quý tiếp theo") mà
     không ghi ngày; ngày làm việc đã ghi đủ thì không nhắc lại."""
-    full_date = full_date_reader(question, as_of)
+    full_date = full_date_reader(question, as_of, noted_periods(notes))
     in_conclusion = set(find_dates(conclusion, full_date, (LONG_DATE, SHORT_DATE)))
     in_question = set(asked_dates(question, full_date))
-    in_words = {(period.name, day) for period in tax_periods(question, as_of) for _, day in period_deadlines(conclusion, period)}
 
     def is_mentioned(note: dict) -> bool:
         day, shifted = date.fromisoformat(note["ngay"]), date.fromisoformat(note["ngay_lui"])
         if "ky" not in note:
             return day in in_conclusion | in_question or shifted in in_question
+        in_words = any(found.day == day for found in period_deadlines(conclusion, TaxPeriod(*note["ky"])))
         if day == shifted:
-            return (note["ky"], day) in in_words and day not in in_conclusion
-        return bool({day, shifted} & (in_conclusion | in_question)) or (note["ky"], day) in in_words
+            return in_words and day not in in_conclusion
+        return in_words or bool({day, shifted} & (in_conclusion | in_question))
 
     lines = [note["ghi_chu"] for note in notes if is_mentioned(note)]
     return conclusion + "".join(f"\n\nLịch: {line}." for line in lines)
@@ -384,7 +425,8 @@ def self_check() -> None:
                                 ("Hạn nộp hồ sơ năm 2026", date(2026, 10, 23), date(2027, 1, 31)),
                                 ("Hạn nộp hồ sơ", date(2026, 3, 10), date(2027, 1, 31))):
         for text in ("chậm nhất là ngày 31 tháng 01 năm sau", "chậm nhất là ngày 31 tháng 01 của năm tiếp theo"):
-            assert find_dates(text, full_date_reader(question, mark), (LONG_DATE,), yearless_only=True) == [day], question
+            reader = full_date_reader(question, mark, tax_periods(question, mark))
+            assert find_dates(text, reader, (LONG_DATE,), yearless_only=True) == [day], question
     assert next_occurrence(29, 2, date(2026, 3, 1)) == date(2028, 2, 29)
     assert asked_dates("Nghị định 125/2020/NĐ-CP ngày 19/10/2020, hạn 2-11", in_2026) == [date(2026, 11, 2)]
     assert find_dates("hạn 29/2", december, (SHORT_DATE,)) == [], "không năm nào quanh mốc có 29/2"
@@ -419,15 +461,19 @@ def self_check() -> None:
            "thúc kỳ quyết toán thuế; c) ngày cuối cùng của tháng thứ 04 kể từ ngày kết thúc năm dương lịch")
     today = date(2026, 12, 28)
     law = [("Điều 10 Nghị định 252/2026/NĐ-CP", law)]
-    quarterly = period_notes("Hạn nộp tờ khai thuế GTGT quý 4/2026?", law + [("Điều 8", law[0][1])], today, calendar)
+    month, quarter, year = TaxPeriod("tháng", 12, 2026), TaxPeriod("quý", 4, 2026), TaxPeriod("năm", 1, 2026)
+    quarterly = period_notes([quarter], law + [("Điều 8", law[0][1])], calendar)
     assert [n["ghi_chu"] for n in quarterly] == [
         'Kỳ quý 4/2026, Điều 10 Nghị định 252/2026/NĐ-CP ghi "ngày cuối cùng của tháng đầu của quý tiếp theo": 31/01/2027 '
         'là Chủ nhật → ngày cuối cùng của thời hạn tính là thứ Hai 01/02/2027'], quarterly
-    monthly = period_notes("Hạn nộp tờ khai tháng 12/2026?", law, today, calendar)
-    assert monthly[0]["ghi_chu"].endswith("20/01/2027 là thứ Tư, ngày làm việc"), monthly
-    yearly = period_notes("Hạn quyết toán thuế năm 2026?", law, today, calendar)
+    monthly = period_notes([month], law + [("Điều 1", "báo cáo kho ngoại quan chậm nhất ngày 05 của tháng tiếp theo")], calendar)
+    assert len(monthly) == 1 and monthly[0]["ghi_chu"].endswith("20/01/2027 là thứ Tư, ngày làm việc"), monthly
+    yearly = period_notes([year], law, calendar)
     assert [n["ngay_lui"] for n in yearly] == ["2027-03-31", "2027-05-04"], yearly
-    assert period_notes("Hạn nộp tờ khai thuế GTGT?", law, today, calendar) == [], "không nêu kỳ → không tính"
+    assert len(period_notes([TaxPeriod("tháng", n, 2026) for n in range(1, 13)], law, calendar)) == 12, "đủ 12 tháng"
+    same_day = period_notes([year], law + [
+        ("Điều 8 Nghị định 68/2026/NĐ-CP", "khai quyết toán thuế chậm nhất là ngày 31 tháng 3 của năm dương lịch tiếp theo")], calendar)
+    assert len(same_day) == 2 and len(same_day[0]["cum"]) == 2 and "Điều 8 Nghị định 68" in same_day[0]["ghi_chu"], same_day
     question = "Hạn nộp tờ khai tháng 12/2026?"
     in_words = with_calendar_notes("Chậm nhất là ngày thứ 20 của tháng tiếp theo.", question, monthly, today)
     assert in_words.endswith("20/01/2027 là thứ Tư, ngày làm việc."), in_words
@@ -436,15 +482,24 @@ def self_check() -> None:
     assert with_calendar_notes("Hạn là 01/02/2027.", question, quarterly, today).endswith("thứ Hai 01/02/2027.")
     assert with_calendar_notes("Hạn là ngày thứ 20 của tháng tiếp theo.", question, quarterly, today).count("Lịch") == 0
     assert dates_without_basis("Hạn là 01/02/2027 (thứ Hai), không phải 30/01/2027.", question, [], quarterly, today) == ["30/01/2027"]
-    same_day = period_notes("Hạn quyết toán thuế năm 2026?", law + [
-        ("Điều 8 Nghị định 68/2026/NĐ-CP", "chậm nhất là ngày 31 tháng 3 của năm dương lịch tiếp theo")], today, calendar)
-    assert len(same_day) == 2 and len(same_day[0]["cum"]) == 2 and "Điều 8 Nghị định 68" in same_day[0]["ghi_chu"], same_day
-    for text in ("Tờ khai quý 4 nộp đến ngày nào?", "Hạn tạm nộp thuế TNDN quý 4/2026?", "Hạn quyết toán thuế năm 2026"):
-        assert is_deadline_question(text, today), text
-    assert not is_deadline_question("Khi nào phải nộp thuế GTGT?", today) and not is_deadline_question("Quý 4 khai gì?", today)
+    # ngày không ghi năm trong câu hỏi về một kỳ là ngày quanh hạn của kỳ đó
+    question = "Nộp tờ khai quý 4/2026 ngày 1/2 có quá hạn không?"
+    assert calendar_notes(question, [], today, calendar, [quarter]) == [], "01/02/2027 là thứ Hai, không phải 01/02/2026"
+    assert with_calendar_notes("Không quá hạn.", question, quarterly, today).count("Lịch") == 1
+    for text, names in (("Tờ khai quý 4 nộp đến ngày nào?", ["quý 4/2026"]), ("Hạn tạm nộp thuế TNDN quý 4/2026?", ["quý 4/2026"]),
+                        ("Hạn quyết toán thuế năm 2026", ["năm 2026"]), ("Khi nào phải nộp thuế GTGT?", None),
+                        ("Quý 4 khai gì?", None), ("nộp quý 4/2026 ngày 1/2/2027 có bị trễ hạn không", ["quý 4/2026"]),
+                        ("nộp tờ khai quý 4 ngày 1/2 có kịp không", ["quý 4/2026"]), ("deadline tờ khai tháng 12", ["tháng 12/2026"]),
+                        ("Hạn quý 4 là 31/1/2027 hay 1/2/2027?", ["quý 4/2026"]), ("Hạn mức quý 4/2026 là bao nhiêu", None),
+                        ("Được gia hạn nộp thuế GTGT quý 1/2025 đến ngày nào?", None),
+                        ("Hạn nộp thuế GTGT quý 1/2025, có được gia hạn không?", ["quý 1/2025"]), ("Hạn nộp hồ sơ là khi nào", [])):
+        asks, periods = deadline_question(text, text, today)
+        assert (asks, [p.name for p in periods]) == (names is not None, names or []), (text, asks, periods)
+    followed = deadline_question("Còn quý 4 thì sao?", "Hạn nộp tờ khai thuế giá trị gia tăng quý 4 là khi nào?", date(2026, 3, 31), 2026)
+    assert followed == (True, [quarter]), followed
     household = "thông báo doanh thu chậm nhất là ngày 31 tháng 01 của năm dương lịch tiếp theo"
-    for question, mark in (("Hạn thông báo doanh thu năm 2026", today), ("Hạn thông báo doanh thu năm 2026", date(2026, 1, 10))):
-        assert find_dates(household, full_date_reader(question, mark), (LONG_DATE,), True) == [date(2027, 1, 31)], (question, mark)
+    for mark in (today, date(2026, 1, 10)):
+        assert find_dates(household, full_date_reader("", mark, [year]), (LONG_DATE,), True) == [date(2027, 1, 31)], mark
     print("PASS")
 
 

@@ -10,7 +10,8 @@ sở[7]"). Chú thích n nằm sau phần chữ ký, hai dạng: thẻ <li id="f
   "Khoản này được bổ sung theo quy định tại khoản 1 Điều 1 của Luật số 33/2026/QH16, có hiệu lực kể từ ngày 01 tháng 01
    năm 2027.", "Điểm này được sửa đổi … của Luật số 33/2026/QH16, áp dụng từ kỳ tính thuế năm 2027."
 Chú thích chép lại điều khoản thi hành của văn bản sửa đổi ("Điều 26 của Luật … quy định như sau: …") không nói về phần
-chữ nào của văn bản này → bỏ. Đọc lại toàn bộ mỗi lần chạy, không sửa đoạn đã nạp nên không phải tính lại vector.
+chữ nào của văn bản này → bỏ. save_to_database gọi save_amendments cho từng văn bản hợp nhất ngay khi nạp; chạy riêng thì
+đọc lại toàn bộ (sau khi sửa cách đọc), không sửa đoạn đã nạp nên không phải tính lại vector.
 """
 
 import json
@@ -33,16 +34,20 @@ log = logging.getLogger(__name__)
 HTML_FOOTNOTE = re.compile(r'<li[^>]*\bid="fn-(\d+)"[^>]*>(.*?)</li>', re.DOTALL)
 LINE_FOOTNOTE = re.compile(r"^\[(\d+)\]\s*(\S.*)$")
 MARK = re.compile(r"\[(\d+)\]")
-# Nhãn đầu dòng, kể cả khoản / điểm chèn thêm ("14b.", "b3)") mà bộ tách không coi là khoản, điểm riêng
-CLAUSE_LINE = re.compile(r"(\d+)([a-zđ]?)\s?\.(?!\d)")
-POINT_LINE = re.compile(r"([a-zđ]\d*)\s?\)")
+# Nhãn đầu dòng, kể cả khoản / điểm chèn thêm ("14b.", "b3)") mà bộ tách không coi là khoản, điểm riêng, và dấu chú thích
+# đứng trước dấu chấm ("2[15]. (được bãi bỏ)")
+CLAUSE_LINE = re.compile(r"(\d+)([a-zđ]?)\s?(?:\[\d+\]\s?)*\.(?!\d)")
+POINT_LINE = re.compile(r"([a-zđ]\d*)\s?(?:\[\d+\]\s?)*\)")
 # "Khoản này được sửa đổi …" → cả khoản; "Cụm từ …", "Đoạn mở đầu này …", "Bổ sung từ …" → chỉ phần chữ quanh dấu [n]
 ABOUT_WHOLE_PART = re.compile(r"(?:Khoản|Điểm|Điều|Tiết) này\b")
 CHANGE = re.compile(r"\bđược\s+(?:sửa đổi|bổ sung|thay thế|thay|bãi bỏ|bỏ)\b|^(?:Bỏ|Bãi bỏ|Bổ sung|Thay)\b", re.IGNORECASE)
 QUOTES_ANOTHER_RULE = re.compile(r"quy định (?:\w+ ){0,4}như sau|căn cứ ban hành như sau")
 EFFECTIVE_DATE = re.compile(
     r"(?:hiệu lực(?: thi hành)?,?\s*(?:kể )?|áp dụng (?:kể )?)(?:t[ừù] )?ngày\s+(\d{1,2})(?:\s+tháng\s+|/)(\d{1,2})(?:\s+năm\s+|/)(\d{4})"
-    r"|áp dụng (?:kể )?(?:từ|cho) (?:kỳ tính thuế|năm tính thuế)(?: thu nhập [\w ]{0,25}?)?(?: từ)? năm (\d{4})", re.IGNORECASE)
+    r"|(?:kể )?từ (\d{1,2})/(\d{1,2})/(\d{4})"
+    r"|(?:áp dụng|hiệu lực(?: thi hành)?) (?:kể )?(?:từ|cho) (?:kỳ tính thuế|năm tính thuế|năm ngân sách|kỳ|năm)\b"
+    r"(?: thu nhập [\w ]{0,25}?)?(?: từ)?(?: năm)? (\d{4})"
+    r"|(?:kể )?từ năm ngân sách (\d{4})", re.IGNORECASE)
 AMENDING_DOCUMENT = re.compile(
     r"(Bộ luật|Luật|Pháp lệnh|Nghị quyết|Nghị định|Thông tư liên tịch|Thông tư|Quyết định)\b[^,;“”]{0,120}?\s(?:số\s+)?(\d+/[\w/\-]+)")
 
@@ -82,7 +87,8 @@ def read_effective_dates(note: str) -> tuple[date | None, date | None, str | Non
     01/01/N."""
     found = []
     for match in EFFECTIVE_DATE.finditer(note):
-        day, month, year, tax_year = match.groups()
+        day, month, year = match[1] or match[4], match[2] or match[5], match[3] or match[6]
+        tax_year = match[7] or match[8]
         try:
             effective = date(int(tax_year), 1, 1) if tax_year else date(int(year), int(month), int(day))
         except ValueError:
@@ -156,6 +162,27 @@ def find_amendments(text: str, footnotes: dict[int, str]) -> tuple[list[Amendmen
     return found, not_understood
 
 
+def save_amendments(conn: psycopg.Connection, document_id, so_hieu: str, doc: dict) -> dict[str, int]:
+    """Đọc chú thích của một văn bản hợp nhất, thay các dòng cũ của nó trong bảng amendments. Trả số đếm. save_to_database
+    gọi hàm này trong cùng transaction nạp văn bản: không có lúc nào văn bản đã vào kho mà chưa có ngày áp dụng."""
+    footnotes = read_footnotes(doc)
+    rows, unclear = [], 0
+    for chunk_id, text in conn.execute("select id, text from chunks where document_id = %s", (document_id,)).fetchall():
+        amendments, not_understood = find_amendments(text, footnotes)
+        rows += [(chunk_id, a.start, a.end, a.label, a.eff_from, a.previous_eff_from, a.changed_by,
+                  a.footnote_index, a.footnote_text) for a in amendments]
+        unclear += len(not_understood)
+        if not_understood:
+            log.info("%s: chưa hiểu chú thích %s", so_hieu, not_understood)
+    with conn.transaction():
+        conn.execute("delete from amendments where chunk_id in (select id from chunks where document_id = %s)", (document_id,))
+        conn.cursor().executemany(
+            "insert into amendments (chunk_id, char_start, char_end, label, eff_from, "
+            "previous_eff_from, changed_by, footnote_index, footnote_text) "
+            "values (%s, %s, %s, %s, %s, %s, %s, %s, %s)", rows)
+    return {"sua_doi": len(rows), "sua_doi_khong_ghi_ngay": sum(row[4] is None for row in rows), "chu_thich_chua_hieu": unclear}
+
+
 def read_amendment_notes() -> StageReport:
     report = StageReport("chu_thich_hop_nhat")
     with psycopg.connect(config.DATABASE_CONNECTION, autocommit=True) as conn:
@@ -163,25 +190,10 @@ def read_amendment_notes() -> StageReport:
             "select id, so_hieu, raw_path from documents where doc_group = 'VBHN' and text_origin = 'native'").fetchall()
         for document_id, so_hieu, raw_path in documents:
             try:
-                footnotes = read_footnotes(json.loads((config.PROJECT_ROOT / raw_path).read_bytes())["data"])
-                rows = []
-                for chunk_id, text in conn.execute("select id, text from chunks where document_id = %s", (document_id,)):
-                    amendments, not_understood = find_amendments(text, footnotes)
-                    rows += [(chunk_id, a.start, a.end, a.label, a.eff_from, a.previous_eff_from, a.changed_by,
-                              a.footnote_index, a.footnote_text) for a in amendments]
-                    report.count("chu_thich_chua_hieu", len(not_understood))
-                    if not_understood:
-                        log.info("%s: chưa hiểu chú thích %s", so_hieu, not_understood)
-                with conn.transaction():
-                    conn.execute("delete from amendments where chunk_id in (select id from chunks where document_id = %s)",
-                                 (document_id,))
-                    conn.cursor().executemany(
-                        "insert into amendments (chunk_id, char_start, char_end, label, eff_from, "
-                        "previous_eff_from, changed_by, footnote_index, footnote_text) "
-                        "values (%s, %s, %s, %s, %s, %s, %s, %s, %s)", rows)
+                doc = json.loads((config.PROJECT_ROOT / raw_path).read_bytes())["data"]
+                for name, number in save_amendments(conn, document_id, so_hieu, doc).items():
+                    report.count(name, number)
                 report.count("van_ban_hop_nhat")
-                report.count("sua_doi", len(rows))
-                report.count("sua_doi_khong_ghi_ngay", sum(row[4] is None for row in rows))
             except Exception as e:  # một văn bản lỗi không chặn văn bản khác (quy tắc bất biến số 11)
                 report.fail(so_hieu, e, log)
     log.info(report.summary())
@@ -221,6 +233,11 @@ def self_check() -> None:
              f"định tại điểm b khoản 1 Điều 2 {law}, có hiệu lực kể từ ngày 01 tháng 01 năm 2028.")
     assert read_effective_dates(twice) == (date(2028, 1, 1), date(2024, 8, 1), "Luật số 33/2026/QH16")
     assert read_effective_dates("Cụm từ “thuế môn bài” được thay thế") == (None, None, None)
+    for wording in ("áp dụng từ kỳ tính thuế 2027", "áp dụng từ năm 2027", "áp dụng kể từ năm ngân sách 2027", "kể từ 01/01/2027",
+                    "áp dụng từ kỳ tính thuế thu nhập doanh nghiệp năm 2027", "có hiệu lực kể từ ngày 01/01/2027"):
+        assert read_effective_dates(f"Khoản này được sửa đổi theo Điều 1 {law}, {wording}.")[0] == date(2027, 1, 1), wording
+    before_dot = split_by_labels("Điều 7. Tên\n1. Một:\na) chữ;\n2[15]. (được bãi bỏ)\na[16]) chữ")
+    assert [part.label for part in before_dot] == ["tên Điều", "khoản 1", "điểm a khoản 1", "khoản 2", "điểm a khoản 2"], before_dot
     amending_base = ("Khoản này được sửa đổi theo quy định tại khoản 2 Điều 1 Nghị định 70/2025/NĐ-CP ngày 20/3/2025 của Chính phủ "
                      "sửa đổi một số điều của Nghị định số 123/2020/NĐ-CP, có hiệu lực thi hành từ ngày 01/6/2025.")
     assert read_effective_dates(amending_base) == (date(2025, 6, 1), None, "Nghị định số 70/2025/NĐ-CP")

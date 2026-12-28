@@ -124,13 +124,15 @@ def match_article_heading(text: str) -> tuple[str, str | None] | None:
     if not separator and rest[:1].islower():  # "Điều 179 của Luật…" — câu dẫn chiếu
         return None
     return number, rest.strip() or None
-# Văn bản cũ còn viết "2)", "2-" cho khoản và "b/", "b." cho điểm.
-CLAUSE_START = re.compile(r"^(\d+)\s?[.)\-](?!\d)\s*\S")
+# Văn bản cũ còn viết "2)", "2-" cho khoản và "b/", "b." cho điểm. Văn bản hợp nhất có khi đặt dấu chú thích trước dấu
+# chấm: "2[15]. (được bãi bỏ)", "d[5]) Trường hợp …".
+FOOTNOTE_MARKS = r"(?:\[\d+\]\s?)*"
+CLAUSE_START = re.compile(rf"^(\d+)\s?{FOOTNOTE_MARKS}[.)\-](?!\d)\s*\S")
 # Số chú thích mất ngoặc dính vào nhãn: "1.2 Cá nhân cư trú …" là "1.[2] Cá nhân …" (Điều 7, 112/VBHN-VPQH). Chỉ nhận khi
 # Điều chưa có khoản nào và dòng "2." đứng một mình có ở phía sau — thông tư đánh "1.1", "1.2" cho điểm thì không phải.
 CLAUSE_WITH_FOOTNOTE_NUMBER = re.compile(r"^(1)\.\d{1,2}\s+[A-ZĐ]")
 FIRST_NUMBER = re.compile(r"^1\s?\.")
-LETTER_POINT_START = re.compile(r"^([a-zđ])\s?[)/.]\s*\S")
+LETTER_POINT_START = re.compile(rf"^([a-zđ])\s?{FOOTNOTE_MARKS}[)/.]\s*\S")
 NUMBERED_POINT_START = re.compile(r"^(\d+\.\d+)\.?\s+\S")  # "5.3" — điểm đánh số, gặp ở thông tư
 # Dòng kết thúc Điều đang mở: đề mục cấp trên, phụ lục, câu thông qua. Đoạn trích dẫn có thể
 # chứa đề mục ("Chương II" của luật được sửa) nên chỉ xét khi không ở trong ngoặc kép.

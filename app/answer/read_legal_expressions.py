@@ -21,15 +21,17 @@ TIME_EXPRESSION = re.compile(
 )
 # Mốc có ghi năm (đã bỏ dấu, đã bỏ số giống năm): "5/3/2025", "15.3.2025", "5 thang 3 nam 2025", "thang 7/2025",
 # "quy i nam 2025", "quy 3, 4/2025" (lấy kỳ cuối), "t3/2025", "6 thang dau nam 2025", "7/2025", "nam 2025", "2025",
-# "nien do 2024/2025" (lấy năm sau). Thứ tự nhánh: dạng cụ thể hơn đứng trước. Số đứng trước "/" mà không phải tháng
+# "q3/25", "nien do 2024/2025" (lấy năm sau). Thứ tự nhánh: dạng cụ thể hơn đứng trước. Số đứng trước "/" mà không phải tháng
 # ("123/2020", "01/2024/hdkt") thì phần sau không phải năm.
 YEAR = r"(?:19|20)\d{2}"
 PERIOD_NUMBER = r"(?:\d{1,2}|iv|i{1,3})"
+SHORT_YEAR = r"\s*/\s*(?P<short_year>[12]\d|3\d)(?![\d/])"  # "q3/25", "thang 12/25" — chỉ sau tháng, quý
 TIME_POINT = re.compile(
     rf"(?<![\d/.])(?P<day>\d{{1,2}})(?:[/.-]|\s+thang\s+)(?P<month>\d{{1,2}})(?:[/.-]|\s+(?:nam\s+)?)(?P<day_year>{YEAR})(?![\d/])"
     rf"|\b(?:(?:6|sau) thang|nua) dau nam\s+(?P<half_year>{YEAR})\b"
     rf"|\b(?:(?P<period>thang|quy|qui)\s*|(?P<short_period>t(?=\d)|q(?=[\di])))"
-    rf"(?:{PERIOD_NUMBER}\s*(?:,|-|va|den|toi)\s*)*(?P<number>{PERIOD_NUMBER})(?:\s*[/.-]\s*|\s+(?:nam\s+)?)(?P<period_year>{YEAR})\b"
+    rf"(?:{PERIOD_NUMBER}\s*(?:,|-|va|den|toi)\s*)*(?P<number>{PERIOD_NUMBER})"
+    rf"(?:(?:\s*[/.-]\s*|\s+(?:nam\s+)?)(?P<period_year>{YEAR})\b|{SHORT_YEAR})"
     rf"|(?<![\d/.])(?P<bare_month>\d{{1,2}})[/-](?P<bare_year>{YEAR})(?![\d/])"
     rf"|(?<![\w/.,])(?<!\d-)(?:{YEAR}\s*[/-]\s*)?(?P<year>{YEAR})(?![\d/])")
 # "trước ngày 1/7/2025", "trước năm 2025": luật áp dụng là luật ngay trước mốc đó
@@ -49,14 +51,33 @@ DATED = re.compile(
     r"(?:\s*(?:là|,|\()?\s*(?P<weekday>thứ (?:Hai|Ba|Tư|Năm|Sáu|Bảy)|Chủ nhật))?", re.IGNORECASE)
 
 # --- Kỳ khai thuế trong câu hỏi (đã bỏ dấu) và hạn theo kỳ trong văn bản luật ---
-# "quy 4/2026", "q4/2026", "thang 12", "quy 3 va quy 4 nam 2026", "thang 1 den thang 3/2027"
+# Một kỳ có tên loại ("quy 4/2026", "q4/25", "thang 12"), rồi các số nối tiếp ("quy 3, 4", "thang 1 den 3/2027"). Số đứng
+# trước đơn vị ("luong thang 10 trieu", "moi quy 1 lan") không phải kỳ.
+PERIOD_YEAR = (rf"(?![\w%]|[.,]\d|\s*(?:%|(?:trieu|ty|tr|nghin|ngan|dong|lan|nguoi|buoi)\b))"
+               rf"(?:(?:\s*[/.-]\s*|\s+(?:cua\s+)?(?:nam\s+)?)(?P<year>{YEAR})\b|{SHORT_YEAR})?")
 TAX_PERIOD = re.compile(
-    rf"\b(?:(?P<kind>thang|quy|qui)\s*|(?P<short_kind>t(?=\d)|q(?=[\di])))"
-    rf"(?P<numbers>{PERIOD_NUMBER}(?:\s*(?:,|-|va|den|toi)\s*(?:(?:thang|quy|qui)\s*)?{PERIOD_NUMBER})*)\b"
-    rf"(?:(?:\s*[/.-]\s*|\s+(?:cua\s+)?(?:nam\s+)?)(?P<year>{YEAR})\b)?")
-# "nam 2026" là kỳ khai chỉ khi câu hỏi nói về hồ sơ năm; "hạn nộp thuế GTGT năm 2026" thì năm chỉ là mốc
-YEARLY_FILING = re.compile(r"\bquyet toan\b|\bkhai (?:thue )?(?:\w+ )?nam\b|\bca nam\b|\bdoanh thu (?:ca )?nam\b"
-                           r"|\bky (?:tinh thue |ke toan )?nam\b")
+    rf"\b(?:(?P<kind>thang|quy|qui)\s*|(?P<short_kind>t(?=\d)|q(?=[\di])))(?P<number>{PERIOD_NUMBER}){PERIOD_YEAR}")
+NEXT_PERIOD_NUMBER = re.compile(
+    rf"\s*(?P<link>[,&+-]|va|hoac|hay|den|toi)\s*(?P<number>{PERIOD_NUMBER}){PERIOD_YEAR}"
+    r"(?=\s*(?:$|[,;.?!):&+-]|(?:va|hoac|hay|den|toi|nam|cua|thi|la|han|nop|khi|co|bi|phai|chua|cham)\b))")
+# "ky 12/2026", "to khai gtgt 12/2026": tháng không ghi chữ "tháng"
+UNNAMED_MONTH = re.compile(rf"\b(?:ky|khai|gtgt|tncn|thue)\s+(?P<number>\d{{1,2}})/(?P<year>{YEAR})(?![\d/])")
+# "T2" … "T7" không ghi năm là thứ trong tuần, trừ khi đứng ngay sau chữ về tờ khai ("to khai t3")
+WEEKDAY_LIKE = re.compile(r"t[2-7]")
+AFTER_FILING_WORD = re.compile(r"\b(?:khai|ky|gtgt|tncn|thue)\s*$")
+PERIOD_LINK = re.compile(r"\s*(?:(?P<range>-|den(?: het)?|toi)|[,&+]|va|hoac|hay)\s*")
+# "trong thang 1/2027 co han nao": tháng phải nộp, không phải kỳ khai — trừ khi nói về lúc phát sinh
+DURING = re.compile(r"\btrong\s*$")
+ARISING = re.compile(r"\bphat sinh\b|\bco (?:doanh thu|thu nhap)\b")
+MAX_PERIODS = 12  # "tháng 1 đến tháng 12"
+# "quy 4 nam ngoai", "quyet toan nam nay": năm tính theo hôm nay. "nam truoc", "nam sau" chỉ hiểu khi đi liền một kỳ
+RELATIVE_YEARS = {"nay": 0, "ngoai": -1, "roi": -1, "truoc": -1, "sau": 1, "toi": 1}
+PERIOD_RELATIVE_YEAR = re.compile(
+    rf"\b((?:thang|quy|qui)\s*{PERIOD_NUMBER}|t\d{{1,2}}|q(?:\d|iv|i{{1,3}}))\s+(?:cua\s+)?nam (nay|ngoai|roi|truoc|sau|toi)\b")
+RELATIVE_YEAR = re.compile(r"\bnam (nay|ngoai|roi)\b")
+# "nam 2026" là kỳ khai chỉ khi câu hỏi nói về hồ sơ năm; "hạn nộp tờ khai thuế GTGT năm 2026" thì năm chỉ là mốc
+YEARLY_FILING = re.compile(r"\bquyet toan\b|\bkhai (?:thue )?(?:theo )?nam\b|\bca nam\b|\bdoanh thu (?:ca )?nam\b"
+                           r"|\bky (?:tinh thue |ke toan )?nam\b|\bthong bao doanh thu\b")
 NEXT = r"(?:liền kề\s+)?(?:tiếp theo|kế tiếp|sau)"
 YEAR_END = r"kể từ ngày kết thúc (?:năm dương lịch|năm tài chính|năm|kỳ quyết toán thuế|kỳ kế toán(?: năm)?)"
 PERIOD_DEADLINE = re.compile(
@@ -346,9 +367,11 @@ def without_document_mentions(text: str) -> str:
     return " ".join(" ".join(pieces + [composed[last:]]).split())
 
 
-def time_points(text: str) -> list[re.Match]:
-    """Các mốc có ghi năm trong chữ, theo thứ tự viết; bỏ số hiệu văn bản và số lượng giống năm."""
-    return list(TIME_POINT.finditer(QUANTITY_LIKE_YEAR.sub(" ", remove_diacritics(without_document_mentions(text)))))
+def time_points(text: str, today: date | None = None) -> list[re.Match]:
+    """Các mốc có ghi năm trong chữ, theo thứ tự viết; bỏ số hiệu văn bản và số lượng giống năm. "quý 4 năm ngoái" là mốc
+    có năm, tính theo `today`."""
+    plain = QUANTITY_LIKE_YEAR.sub(" ", remove_diacritics(without_document_mentions(text)))
+    return list(TIME_POINT.finditer(with_written_years(plain, today or date.today())))
 
 
 def last_day_of_month(year: int, month: int) -> date:
@@ -372,7 +395,8 @@ def read_time_point(match: re.Match, today: date) -> tuple[date, str] | None:
     elif match["half_year"]:
         first, last = date(int(match["half_year"]), 1, 1), date(int(match["half_year"]), 6, 30)
     else:
-        year, number = int(match["period_year"] or match["bare_year"]), match["number"] or match["bare_month"]
+        year = int(match["period_year"] or match["bare_year"] or f"20{match['short_year']}")
+        number = match["number"] or match["bare_month"]
         number = QUARTERS.get(number) or int(number)
         months = 3 if match["period"] in ("quy", "qui") or match["short_period"] == "q" else 1
         if not 1 <= number <= 12 // months:
@@ -387,7 +411,7 @@ def read_time_point(match: re.Match, today: date) -> tuple[date, str] | None:
 
 def find_as_of_date(question: str, today: date) -> tuple[date | None, str]:
     """Mốc thời gian theo quy tắc. Trả (ngày, nguồn); không đọc được → (None, ''). Có nhiều mốc → lấy mốc sau cùng."""
-    for match in reversed(time_points(question)):
+    for match in reversed(time_points(question, today)):
         if (point := read_time_point(match, today)) is not None:
             return point
     if re.search(r"hien nay|hien hanh|bay gio|hien tai", remove_diacritics(question)):
@@ -410,35 +434,114 @@ class TaxPeriod:
         return f"năm {self.year}" if self.kind == "năm" else f"{self.kind} {self.number}/{self.year}"
 
 
-def tax_periods(question: str, as_of: date) -> list[TaxPeriod]:
-    """Kỳ khai thuế nêu trong câu hỏi. Kỳ không ghi năm: câu hỏi có nêu năm ở chỗ khác → năm của mốc, không thì kỳ kết
-    thúc gần mốc nhất. Bỏ qua ngày ("20 tháng 1") và khoảng thời gian phải nộp ("trong tháng 1 có hạn nào")."""
-    plain = QUANTITY_LIKE_YEAR.sub(" ", remove_diacritics(without_document_mentions(question)))
-    points = time_points(question)
+def with_written_years(plain: str, today: date) -> str:
+    """"quy 4 nam ngoai" → "quy 4 nam 2025". Chữ đã bỏ dấu."""
+    return PERIOD_RELATIVE_YEAR.sub(lambda m: f"{m[1]} nam {today.year + RELATIVE_YEARS[m[2]]}", plain)
+
+
+@dataclass
+class WrittenPeriod:
+    """Một kỳ đúng như viết trong câu; year None: không ghi năm."""
+    kind: str
+    number: int
+    year: int | None
+    start: int
+    end: int
+
+
+def written_periods(plain: str) -> list[WrittenPeriod]:
+    """Các kỳ tháng, quý viết trong câu (đã bỏ dấu), theo thứ tự."""
+    def read(match: re.Match, kind: str) -> WrittenPeriod:
+        groups = match.groupdict()
+        year = groups["year"] or (f"20{groups['short_year']}" if groups.get("short_year") else None)
+        number = QUARTERS.get(match["number"]) or int(match["number"])
+        return WrittenPeriod(kind, number, int(year) if year else None, match.start(), match.end())
+
     found = []
-    for match in TAX_PERIOD.finditer(plain):
-        before = plain[:match.start()]
-        if re.search(r"\d\s*$", before) or (re.search(r"\btrong\s*$", before) and "phat sinh" not in plain):
+    for head in TAX_PERIOD.finditer(plain):
+        before = plain[:head.start()]
+        if found and head.start() < found[-1].end:
             continue
-        quarterly = (match["kind"] or match["short_kind"]).startswith("q")
-        kind, count = ("quý", 4) if quarterly else ("tháng", 12)
-        numbers = [QUARTERS.get(number) or int(number) for number in re.findall(rf"\b{PERIOD_NUMBER}\b", match["numbers"])]
-        if len(numbers) == 2 and re.search(r"-|\b(?:den|toi)\b", match["numbers"]):
-            numbers = list(range(numbers[0], numbers[1] + 1))
-        for number in numbers:
-            if not 1 <= number <= count:
-                continue
-            years = ([int(match["year"])] if match["year"] else [as_of.year] if points
-                     else [as_of.year - 1, as_of.year, as_of.year + 1])
-            periods = [TaxPeriod(kind, number, year) for year in years]
-            found.append(min(periods, key=lambda p: abs(last_day_of_month(p.year, p.last_month) - as_of)))
+        if re.search(r"\d\s*$", before) or (DURING.search(before) and not ARISING.search(plain)):
+            continue  # "20 tháng 1" là ngày
+        written = read(head, "quý" if (head["kind"] or head["short_kind"]).startswith("q") else "tháng")
+        if WEEKDAY_LIKE.fullmatch(head[0]) and not AFTER_FILING_WORD.search(before):
+            continue
+        found.append(written)
+        while following := NEXT_PERIOD_NUMBER.match(plain, found[-1].end):
+            found.append(read(following, written.kind))
+            found[-1].start = following.start("number")
+    for match in UNNAMED_MONTH.finditer(plain):
+        if not any(period.start <= match.start("number") < period.end for period in found):
+            found.append(read(match, "tháng"))
+    return sorted((p for p in found if 1 <= p.number <= (4 if p.kind == "quý" else 12)), key=lambda p: p.start)
+
+
+def tax_periods(question: str, as_of: date, today: date | None = None) -> list[TaxPeriod]:
+    """Kỳ khai thuế nêu trong câu hỏi, tối đa MAX_PERIODS. Kỳ không ghi năm lấy năm theo thứ tự: năm của kỳ đứng sau nối với
+    nó ("quý 3 và quý 4/2025"); lần kế tiếp sau kỳ đứng trước nối với nó ("tháng 12/2026 và tháng 1"); năm viết riêng
+    trong câu ("quý 4 của năm 2025"); kỳ kết thúc gần mốc nhất. Ngày đủ năm ("nộp ngày 2/2/2027") là ngày nộp, không
+    cho biết năm của kỳ."""
+    today = today or date.today()
+    plain = QUANTITY_LIKE_YEAR.sub(" ", remove_diacritics(without_document_mentions(question)))
+    plain = with_written_years(plain, today)
+    written = written_periods(plain)
+    years = [(match.start(), int(match["year"])) for match in TIME_POINT.finditer(plain) if match["year"]
+             and not any(period.start <= match.start() < period.end for period in written)]
+    links = [PERIOD_LINK.fullmatch(plain, before.end, after.start) for before, after in zip(written, written[1:])]
+
+    def position(period: TaxPeriod) -> int:
+        return period.year * 12 + period.last_month
+
+    def nearest(item: WrittenPeriod, target: date) -> TaxPeriod:
+        options = [TaxPeriod(item.kind, item.number, target.year + offset) for offset in (-1, 0, 1)]
+        return min(options, key=lambda p: abs(last_day_of_month(p.year, p.last_month) - target))
+
+    resolved: list[TaxPeriod | None] = [TaxPeriod(p.kind, p.number, p.year) if p.year else None for p in written]
+    for i in reversed(range(len(written) - 1)):
+        if resolved[i] is None and links[i] and resolved[i + 1]:
+            period = TaxPeriod(written[i].kind, written[i].number, resolved[i + 1].year)
+            # kể theo thứ tự thời gian: "quý 4 và quý 1/2027" là quý 4/2026
+            first_month = position(period) - (2 if period.kind == "quý" else 0)
+            resolved[i] = (TaxPeriod(period.kind, period.number, period.year - 1)
+                           if first_month > position(resolved[i + 1]) else period)
+    for i, item in enumerate(written):
+        if resolved[i] is not None:
+            continue
+        if i and links[i - 1]:
+            before = resolved[i - 1]
+            period = TaxPeriod(item.kind, item.number, before.year)
+            resolved[i] = period if position(period) >= position(before) else TaxPeriod(item.kind, item.number, before.year + 1)
+        elif years:
+            year = next((year for start, year in years if start >= item.end), years[-1][1])
+            resolved[i] = TaxPeriod(item.kind, item.number, year)
+        else:
+            resolved[i] = nearest(item, as_of)
+
+    found = []
+    for i, period in enumerate(resolved):
+        if i and links[i - 1] and links[i - 1]["range"] and resolved[i - 1].kind == period.kind:
+            step = 3 if period.kind == "quý" else 1
+            for month in range(position(resolved[i - 1]) + step, min(position(period), position(resolved[i - 1]) + 12 * step), step):
+                year, last_month = (month - 1) // 12, (month - 1) % 12 + 1
+                found.append(TaxPeriod(period.kind, last_month // step, year))
+        found.append(period)
     if YEARLY_FILING.search(plain):
-        found += [TaxPeriod("năm", 1, int(point["year"])) for point in points if point["year"]]
-    return list(dict.fromkeys(found))
+        whole_years = [year for start, year in years if ARISING.search(plain) or not re.search(r"\btrong nam\s*$", plain[:start])]
+        whole_years += [today.year + RELATIVE_YEARS[match[1]] for match in RELATIVE_YEAR.finditer(plain)]
+        found += [TaxPeriod("năm", 1, year) for year in whole_years]
+    return list(dict.fromkeys(found))[:MAX_PERIODS]
 
 
-def period_deadlines(text: str, period: TaxPeriod) -> list[tuple[str, date]]:
-    """(cụm chữ, ngày) của các hạn theo kỳ trong chữ luật, tính cho kỳ này; cụm dành cho loại kỳ khác thì bỏ qua."""
+@dataclass(frozen=True)
+class PeriodDeadline:
+    phrase: str  # cụm chữ của luật
+    day: date
+    line: str  # cả dòng chứa cụm: cho biết hạn này là hạn của việc gì
+
+
+def period_deadlines(text: str, period: TaxPeriod) -> list[PeriodDeadline]:
+    """Các hạn theo kỳ trong chữ luật, tính cho kỳ này; cụm dành cho loại kỳ khác thì bỏ qua."""
     found = []
     for match in PERIOD_DEADLINE.finditer(text):
         kind = "quý" if match["quarter"] else "tháng" if match["month"] else "năm"
@@ -448,12 +551,15 @@ def period_deadlines(text: str, period: TaxPeriod) -> list[tuple[str, date]]:
         months = int(match["nth_month"] or match["fixed_month"] or 1)
         index = period.year * 12 + period.last_month - 1 + months
         year, month = index // 12, index % 12 + 1
-        day = (match["fixed_day"] or match["day"]).lower()
+        written_day = (match["fixed_day"] or match["day"]).lower()
         try:
-            found.append((" ".join(match[0].split()), last_day_of_month(year, month) if day.startswith("cuối")
-                          else date(year, month, 10 if day == "mười" else int(day))))
+            day = (last_day_of_month(year, month) if written_day.startswith("cuối")
+                   else date(year, month, 10 if written_day == "mười" else int(written_day)))
         except ValueError:  # "ngày 31 tháng 2"
             continue
+        end = text.find("\n", match.end())
+        line = text[text.rfind("\n", 0, match.start()) + 1:end if end >= 0 else len(text)]
+        found.append(PeriodDeadline(" ".join(match[0].split()), day, line))
     return found
 
 
@@ -461,7 +567,28 @@ def self_check() -> None:
     assert remove_diacritics("Hóa đơn ĐIỆN TỬ") == "hoa don dien tu"
     # kỳ khai thuế
     december = date(2026, 12, 28)
-    for text, names in (("Hạn nộp tờ khai thuế GTGT quý 4/2026", ["quý 4/2026"]), ("tờ khai quý IV năm 2026", ["quý 4/2026"]),
+    for text, names in (("Hạn nộp tờ khai thuế GTGT quý 4/2026", ["quý 4/2026"]), ("tờ khai GTGT 12/2026", ["tháng 12/2026"]),
+                        ("Tờ khai quý 4 nộp ngày 2/2/2027 có quá hạn không", ["quý 4/2026"]),
+                        ("Hạn quý 4 là 31/1/2027 hay 1/2/2027?", ["quý 4/2026"]),
+                        ("Tờ khai tháng 12 nộp ngày 21/1/2027 có quá hạn không", ["tháng 12/2026"]),
+                        ("tờ khai tháng 12 và quý 4/2026", ["tháng 12/2026", "quý 4/2026"]),
+                        ("tờ khai quý 4 và tháng 12/2026", ["quý 4/2026", "tháng 12/2026"]),
+                        ("tờ khai quý 3 và tháng 1/2027", ["quý 3/2026", "tháng 1/2027"]), ("quý 4 và quý 1/2027", ["quý 4/2026", "quý 1/2027"]),
+                        ("tháng 12/2026 và tháng 1", ["tháng 12/2026", "tháng 1/2027"]),
+                        ("tờ khai T12/25", ["tháng 12/2025"]), ("Q3/25", ["quý 3/2025"]), ("quý 4/25", ["quý 4/2025"]),
+                        ("quý 4 năm ngoái", ["quý 4/2025"]), ("quý 1 năm nay", ["quý 1/2026"]), ("quý 1 năm sau", ["quý 1/2027"]),
+                        ("quyết toán thuế năm ngoái", ["năm 2025"]), ("quyết toán năm 2025 và 2026", ["năm 2025", "năm 2026"]),
+                        ("tháng 11/2026 đến tháng 2/2027", ["tháng 11/2026", "tháng 12/2026", "tháng 1/2027", "tháng 2/2027"]),
+                        ("tháng 11 đến tháng 1", ["tháng 11/2026", "tháng 12/2026", "tháng 1/2027"]),
+                        ("tháng 11 đến tháng 1/2027", ["tháng 11/2026", "tháng 12/2026", "tháng 1/2027"]),
+                        ("từ tháng 1 đến tháng 12/2026", [f"tháng {n}/2026" for n in range(1, 13)]),
+                        ("các quý 1, 2 và 3/2026", ["quý 1/2026", "quý 2/2026", "quý 3/2026"]),
+                        ("tháng 1-3/2026", ["tháng 1/2026", "tháng 2/2026", "tháng 3/2026"]),
+                        ("Lương tháng 10 triệu thì hạn quyết toán", []), ("mỗi tháng 12 triệu", []), ("mỗi quý 1 lần", []),
+                        ("Chủ nhật thì nộp T2 được không", []), ("tờ khai T3/2026", ["tháng 3/2026"]), ("tờ khai T3", ["tháng 3/2027"]),
+                        ("Trong năm 2027 hạn nộp hồ sơ quyết toán thuế TNDN", []), ("tháng 12, 20 người", ["tháng 12/2026"]),
+                        ("Hạn nộp tờ khai thuế GTGT năm 2026", []), ("quý 4/2026 và quý 1", ["quý 4/2026", "quý 1/2027"]),
+ ("tờ khai quý IV năm 2026", ["quý 4/2026"]),
                         ("nộp tờ khai quý 4 khi nào", ["quý 4/2026"]), ("tờ khai tháng 1 nộp hạn nào", ["tháng 1/2027"]),
                         ("hạn tờ khai Q3 và q4/2026", ["quý 3/2026", "quý 4/2026"]), ("tờ khai t12/2026", ["tháng 12/2026"]),
                         ("tờ khai quý 3 và quý 4/2025", ["quý 3/2025", "quý 4/2025"]),
@@ -472,7 +599,7 @@ def self_check() -> None:
                         ("trong tháng 1/2027 có hạn nộp nào", []), ("quý 5/2026", []), ("quá hạn 3 tháng", []),
                         ("doanh thu phát sinh trong tháng 12/2026", ["tháng 12/2026"]),
                         ("Thông tư 80/2021/TT-BTC về thời hạn nộp", [])):
-        assert [p.name for p in tax_periods(text, december)] == names, (text, tax_periods(text, december))
+        assert [p.name for p in tax_periods(text, december, december)] == names, (text, tax_periods(text, december, december))
     assert [p.name for p in tax_periods("tờ khai quý 4", date(2027, 2, 5))] == ["quý 4/2026"], "kỳ kết thúc gần mốc nhất"
     # hạn theo kỳ trong chữ luật
     month, quarter, year = (TaxPeriod("tháng", 12, 2026), TaxPeriod("quý", 4, 2026), TaxPeriod("năm", 1, 2026))
@@ -490,7 +617,7 @@ def self_check() -> None:
             ("ngày cuối cùng của tháng thứ 03 kể từ ngày kết thúc kỳ quyết toán thuế", year, date(2027, 3, 31)),
             ("ngày cuối cùng của tháng thứ 4 kể từ ngày kết thúc năm dương lịch", year, date(2027, 4, 30)),
             ("chậm nhất ngày 31 tháng 3 của năm dương lịch tiếp theo năm tính thuế", year, date(2027, 3, 31))):
-        assert [day_ for _, day_ in period_deadlines(text, period)] == [day], (text, period_deadlines(text, period))
+        assert [found.day for found in period_deadlines(text, period)] == [day], (text, period_deadlines(text, period))
         assert not any(period_deadlines(text, other) for other in (month, quarter, year) if other.kind != period.kind), text
     for text in ("ngày thứ 10 kể từ ngày tiếp theo ngày phát sinh nghĩa vụ thuế", "ngày cuối cùng của tháng tính đủ 12 tháng",
                  "ngày cuối cùng của tháng đầu tiên của năm dương lịch hoặc năm tài chính đối với hồ sơ khai thuế năm",
@@ -507,6 +634,8 @@ def self_check() -> None:
     for text in ("tờ khai quý I/2025", "quý 1 năm 2025", "tháng 3/2025", "kỳ 3/2025", "Tháng 3 năm 2025", "quý i 2025"):
         assert find_as_of_date(text, today) == (date(2025, 3, 31), "ky_trong_cau_hoi"), text
     assert find_as_of_date("tháng 12/2025", today)[0] == date(2025, 12, 31)
+    assert find_as_of_date("tờ khai Q3/25", today)[0] == date(2025, 9, 30) == find_as_of_date("quý 3 năm ngoái", today)[0]
+    assert find_as_of_date("quý 1 năm nay", today)[0] == date(2026, 3, 31)
     assert find_as_of_date("tháng 2/2028", today)[0] == date(2028, 2, 29)
     assert find_as_of_date("quý 4/2026", today) == (today, "ky_trong_cau_hoi"), "kỳ đang chứa hôm nay"
     assert find_as_of_date("quý 1/2026", today)[0] == date(2026, 3, 31), "kỳ đã qua trong năm nay: luật lúc đó"

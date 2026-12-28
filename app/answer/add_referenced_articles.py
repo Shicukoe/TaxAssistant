@@ -16,7 +16,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from app import config
-from app.answer.load_articles import FROM_SQL, SELECT_COLUMNS, load_chunk_texts
+from app.answer.load_articles import FROM_SQL, SELECT_COLUMNS, load_chunk_texts, without_future_parts
 from app.answer.read_legal_expressions import REFERENCE, SOURCE_LABEL
 from app.answer.pack_context import CEASED_CHARGE_NOTE, MAX_CHARS_PER_ARTICLE
 
@@ -108,20 +108,24 @@ async def ceasing_articles(conn, sources: list[dict], as_of, have: set[int]) -> 
 async def add_referenced_articles(articles: list[dict], ceased_sources: list[dict], as_of_date: str) -> list[dict]:
     """`articles` thêm vào cuối tối đa MAX_REFERENCED Điều được dẫn chiếu, và khoản tuyên bố chấm dứt khoản thu của các
     văn bản tìm được (`ceased_sources`, search_articles)."""
-    native = [a for a in articles if a["text_origin"] == "native"]  # chữ OCR không trích được — dẫn chiếu cũng bỏ
-    texts = await load_chunk_texts([a["chunk_id"] for a in native])
+    # chữ OCR không trích được — dẫn chiếu cũng bỏ
+    texts = await load_chunk_texts([a["chunk_id"] for a in articles if a["text_origin"] == "native"])
     have = {a["chunk_id"] for a in articles}
     added: list[dict] = []
     async with await psycopg.AsyncConnection.connect(config.DATABASE_CONNECTION, row_factory=dict_row) as conn:
         added += await ceasing_articles(conn, ceased_sources, as_of_date, have)
+        # Điều đã thay bằng chữ của bản cũ (use_text_in_force): đọc dẫn chiếu ở chữ đó, tìm Điều đích ở bản hiện hành
+        native = [{**a, **a.get("van_ban_hien_hanh", {}), "so_doan": number}
+                  for number, a in enumerate(articles, start=1) if a["text_origin"] == "native"]
         cursor = await conn.execute(AMENDING_DOCUMENTS_SQL, {"ids": [a["document_id"] for a in native]})
         amending = {row["id"] for row in await cursor.fetchall()}
         for article in native:
             if article["document_id"] in amending:
                 continue
-            number = articles.index(article) + 1
+            number = article["so_doan"]
+            text = without_future_parts(texts[article["chunk_id"]], article)[:MAX_CHARS_PER_ARTICLE]
             prefix, own = attached_part(article["dieu_so"] if article["dieu_level"] == "dieu" else None)
-            for clause, target in find_internal_references(texts[article["chunk_id"]][:MAX_CHARS_PER_ARTICLE], own):
+            for clause, target in find_internal_references(text, own):
                 if sum("dan_chieu tu" in " ".join(a["nguon"]) for a in added) >= MAX_REFERENCED:
                     break
                 cursor = await conn.execute(TARGET_SQL, {"document_id": article["document_id"], "dieu": prefix + target,

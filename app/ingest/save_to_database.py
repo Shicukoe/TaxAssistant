@@ -34,6 +34,7 @@ from app.ingest import download_moj_documents as moj
 from app.ingest import read_attachments
 from app.ingest.check_document_quality import CheckResult, check_document
 from app.ingest.link_consolidated_documents import normalize_number
+from app.ingest.read_amendment_notes import save_amendments
 from app.ingest.split_articles import PARSER_VERSION, Article, TextLine, html_to_text_lines, split_into_articles
 from app.ingest.stage_report import StageReport
 
@@ -234,6 +235,8 @@ def save_document(conn: psycopg.Connection, doc: dict, source_url: str, raw_sha2
                        values (%s, %s, %s, %s, %s, %s)""",
                     position_rows,
                 )
+        if doc_group == "VBHN" and text_origin == "native":
+            save_amendments(conn, document_id, doc.get("docNum"), doc)
 
 
 def save_documents_to_database() -> StageReport:

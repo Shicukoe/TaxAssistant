@@ -46,10 +46,11 @@ OLDER_ARTICLES_SQL = f"""
     order by d.ngay_ban_hanh desc"""
 WORD = re.compile(r"\w+")
 # Nhãn đầu dòng, kể cả số chú thích dính vào nhãn ("1.2 Cá nhân cư trú …" là khoản 1, chú thích 2 mất ngoặc)
-LINE_LABEL = re.compile(r"^\s*(?:\d+[a-zđ]?\s?\.\d*|[a-zđ]\d*\s?\))\s*")
+LINE_LABEL = re.compile(r"^\s*(?:\d+[a-zđ]?\s?(?:\[\d+\]\s?)*\.\d*|[a-zđ]\d*\s?(?:\[\d+\]\s?)*\))\s*")
 ADDED = re.compile(r"\w+ này được bổ sung\b")
 REPEALED = re.compile(r"\w+ này được bãi bỏ\b")
 # Thông tin của Điều lấy theo bản cũ; còn lại (điểm tìm kiếm, nhãn hiệu lực của văn bản) giữ theo bản tìm được
+OF_DOCUMENT = ("document_id", "so_hieu", "tieu_de", "loai", "source_url")
 TAKEN_FROM_OLDER = ("chunk_id", "document_id", "so_hieu", "tieu_de", "loai", "text_origin", "source_url", "dieu_ten")
 
 
@@ -60,9 +61,10 @@ def words_only(text: str) -> str:
 
 def has_all_current_text(older: str, older_issued: date, amendments: list[dict]) -> bool:
     """Bản cũ có đủ chữ đang áp dụng của Điều hay không. Văn bản hợp nhất đánh dấu [n] ở mọi chỗ sửa nên chỉ cần xét chỗ
-    có dấu: chữ của sửa đổi đã áp dụng phải có trong bản cũ; phần chưa tới ngày mà trước đó còn một lần sửa sau ngày ban
-    hành bản cũ thì chữ đang áp dụng của phần đó là của lần sửa ở giữa, bản cũ không có."""
-    older_words = f" {words_only(older)} "
+    có dấu: mỗi dòng của sửa đổi đã áp dụng phải là một dòng y nguyên trong bản cũ (bản cũ còn dư chữ cũng là chưa sửa);
+    phần chưa tới ngày mà trước đó còn một lần sửa sau ngày ban hành bản cũ thì chữ đang áp dụng của phần đó là của lần
+    sửa ở giữa, bản cũ không có."""
+    older_lines = {words_only(LINE_LABEL.sub("", line)) for line in older.split("\n")}
     coming = [(a["char_start"], a["char_end"]) for a in amendments if a["chua_toi_ngay"]]
     for amendment in amendments:
         if amendment["chua_toi_ngay"]:
@@ -74,7 +76,7 @@ def has_all_current_text(older: str, older_issued: date, amendments: list[dict])
             start, position = position, position + len(line) + 1
             if any(first <= start < last for first, last in coming):
                 continue
-            if f" {words_only(LINE_LABEL.sub('', line))} " not in older_words:
+            if words_only(LINE_LABEL.sub("", line)) not in older_lines | {""}:
                 return False
     return True
 
@@ -125,7 +127,9 @@ def without_missing(articles: list[dict | None]) -> list[dict]:
 
 async def use_text_in_force(articles: list[dict], as_of_date: str) -> list[dict]:
     """`articles` với chữ đang áp dụng tại mốc. Điều đổi sang bản cũ hoặc bị bỏ bớt mang thêm `sap_thay_doi` (dòng cho
-    người đọc); bị bỏ bớt thì có `chua_ap_dung`: các vùng ký tự không đưa model."""
+    người đọc); bị bỏ bớt thì có `chua_ap_dung`: các vùng ký tự không đưa model. Điều đổi sang bản cũ giữ bản mới trong
+    `van_ban_hien_hanh`: Điều nó dẫn chiếu tới phải tìm ở bản mới (bản cũ có thể thiếu sửa đổi ở Điều kia). Chạy lại trên
+    kết quả thì không đổi gì."""
     if not articles:
         return articles
     result: list[dict | None] = []
@@ -149,7 +153,8 @@ async def use_text_in_force(articles: list[dict], as_of_date: str) -> list[dict]
             older = next((row for row in older_rows if has_all_current_text(row["text"], row["ngay_ban_hanh"], amendments)), None)
             if older:
                 result.append(await move_reference({
-                    **article, **{key: older[key] for key in TAKEN_FROM_OLDER}, "sap_thay_doi": note}))
+                    **article, **{key: older[key] for key in TAKEN_FROM_OLDER}, "sap_thay_doi": note,
+                    "van_ban_hien_hanh": {key: article[key] for key in OF_DOCUMENT}}))
             elif any(start == 0 and end >= len(coming[0]["text"]) for start, end in ranges):  # cả Điều chưa áp dụng
                 result.append(None)
             else:
@@ -173,6 +178,7 @@ def self_check() -> None:
     assert has_all_current_text(older, issued, [in_force, *coming]), "sửa đổi đã áp dụng có trong bản cũ"
     assert not has_all_current_text(older.replace("15%", "17%"), issued, [in_force, *coming]), "bản cũ thiếu sửa đổi đã áp dụng"
     assert has_all_current_text(older.replace("a) 15%", "a) 15 %"), issued, [in_force, *coming]), "khác cách viết"
+    assert not has_all_current_text(older.replace("15%", "15% và nộp bản giấy"), issued, [in_force, *coming]), "bản mới đã bỏ chữ"
     between = amendment("b)[8]", "3.[9]", True, previous=date(2026, 8, 1))
     assert not has_all_current_text(older, issued, [between]), "giữa hai bản còn một lần sửa mà bản cũ không có"
     assert has_all_current_text(older, date(2026, 9, 1), [between]), "bản cũ ban hành sau lần sửa ở giữa"
