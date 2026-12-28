@@ -65,6 +65,11 @@ UNNAMED_MONTH = re.compile(rf"\b(?:ky|khai|gtgt|tncn|thue)\s+(?P<number>\d{{1,2}
 # "T2" … "T7" không ghi năm là thứ trong tuần, trừ khi đứng ngay sau chữ về tờ khai ("to khai t3")
 WEEKDAY_LIKE = re.compile(r"t[2-7]")
 AFTER_FILING_WORD = re.compile(r"\b(?:khai|ky|gtgt|tncn|thue)\s*$")
+# Danh sách viết liền "quy 1,2,3,4", "quy 3,4", "thang 11,12/2026": dấu phẩy ngăn các kỳ, không phải số lẻ ("thang 1,5 trieu")
+JOINED_PERIODS = re.compile(rf"\b(?:(?:thang|quy|qui)\s*\d{{1,2}}(?:,\d{{1,2}}){{2,}}|(?:quy|qui)\s*[1-4],[1-4]"
+                            rf"|thang\s*\d{{1,2}},\d{{1,2}}(?=\s*/\s*{YEAR}|\s+nam\s+{YEAR}))"
+                            r"(?![\w%]|[.,]\d|\s*(?:%|(?:trieu|ty|tr|nghin|ngan|dong)\b))")
+ALL_QUARTERS = re.compile(rf"\b(?:ca\s+)?(?:4|bon|cac|tung|moi)\s+(?:quy|qui)\b(?=\s+(?:(?:cua|trong)\s+)?(?:nam\s+)?{YEAR}\b)")
 PERIOD_LINK = re.compile(r"\s*(?:(?P<range>-|den(?: het)?|toi)|[,&+]|va|hoac|hay)\s*")
 # "trong thang 1/2027 co han nao": tháng phải nộp, không phải kỳ khai — trừ khi nói về lúc phát sinh
 DURING = re.compile(r"\btrong\s*$")
@@ -485,6 +490,7 @@ def tax_periods(question: str, as_of: date, today: date | None = None) -> list[T
     today = today or date.today()
     plain = QUANTITY_LIKE_YEAR.sub(" ", remove_diacritics(without_document_mentions(question)))
     plain = with_written_years(plain, today)
+    plain = JOINED_PERIODS.sub(lambda m: m[0].replace(",", ", "), ALL_QUARTERS.sub("quy 1 den quy 4", plain))
     written = written_periods(plain)
     years = [(match.start(), int(match["year"])) for match in TIME_POINT.finditer(plain) if match["year"]
              and not any(period.start <= match.start() < period.end for period in written)]
@@ -584,6 +590,10 @@ def self_check() -> None:
                         ("từ tháng 1 đến tháng 12/2026", [f"tháng {n}/2026" for n in range(1, 13)]),
                         ("các quý 1, 2 và 3/2026", ["quý 1/2026", "quý 2/2026", "quý 3/2026"]),
                         ("tháng 1-3/2026", ["tháng 1/2026", "tháng 2/2026", "tháng 3/2026"]),
+                        ("quý 1,2,3,4 năm 2026", [f"quý {n}/2026" for n in range(1, 5)]), ("quý 3,4/2026", ["quý 3/2026", "quý 4/2026"]),
+                        ("tháng 11,12/2026", ["tháng 11/2026", "tháng 12/2026"]), ("lương tháng 1,5 triệu", []),
+                        ("tờ khai cả 4 quý năm 2026", [f"quý {n}/2026" for n in range(1, 5)]),
+                        ("thuế quý 3,4 tỷ", []), ("các quý của năm 2025", [f"quý {n}/2025" for n in range(1, 5)]),
                         ("Lương tháng 10 triệu thì hạn quyết toán", []), ("mỗi tháng 12 triệu", []), ("mỗi quý 1 lần", []),
                         ("Chủ nhật thì nộp T2 được không", []), ("tờ khai T3/2026", ["tháng 3/2026"]), ("tờ khai T3", ["tháng 3/2027"]),
                         ("Trong năm 2027 hạn nộp hồ sơ quyết toán thuế TNDN", []), ("tháng 12, 20 người", ["tháng 12/2026"]),
