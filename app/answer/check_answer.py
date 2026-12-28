@@ -371,11 +371,12 @@ async def check_citations(draft: dict, package: ContextPackage) -> CheckedAnswer
     unmarked = SOURCE_MARK.sub(" ", conclusion)  # "[2]" là dấu trỏ căn cứ, không phải con số
     unverified_numbers = numbers_without_basis(
         unmarked, basis,
-        known=[question, f"{as_of:%d/%m/%Y}"] + [c["so_hieu"] or "" for c in verified]
+        # câu tìm: hỏi nối tiếp thì con số nằm ở câu trước ("vậy còn thuế TNCN với trường hợp trên?")
+        known=[question, package.understood, f"{as_of:%d/%m/%Y}"] + [c["so_hieu"] or "" for c in verified]
         + [note["ghi_chu"] for note in notes] + [fact["chu"] for fact in range_facts] + package.document_notes)
     # ngày đủ năm kiểm cả ngày, thứ trong tuần kiểm bằng lịch — kiểm từng số rời không bắt được ngày sai
     unverified_numbers += dates_without_basis(
-        unmarked, question, [basis, f"{as_of:%d/%m/%Y}", *package.document_notes], notes, as_of)
+        unmarked, question, [basis, package.understood, f"{as_of:%d/%m/%Y}", *package.document_notes], notes, as_of)
     # có căn cứ = có trích dẫn đã đối chiếu đạt — code quyết bằng bằng chứng; cờ co_can_cu của model nhỏ không đáng tin
     # (đo 29/11/2026: 5/22 câu có trích dẫn đạt mà model vẫn ghi false)
     has_cause = bool(verified)
