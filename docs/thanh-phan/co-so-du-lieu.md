@@ -28,6 +28,12 @@ Trong Docker, `docker/initdb/` tạo user và extension khi volume database còn
 | view `document_replacements` | Văn bản bị tuyên bố hết hiệu lực / chấm dứt tại một ngày |
 | `document_checks`, `document_reviews`, view `quarantined_documents` | Kết quả kiểm chất lượng từng văn bản, xem tay, danh sách cách ly |
 
+**Lịch nghỉ** (chỉ migration ghi):
+
+| Bảng | Giữ gì |
+|---|---|
+| `public_holidays` | Ngày khác lịch thường của từng năm: ngày trong tuần được nghỉ (Tết Âm lịch, Giỗ Tổ, nghỉ bù, ngày hoán đổi) hoặc ngày cuối tuần đi làm bù; tên, văn bản công bố. Ngày lễ dương lịch cố định nằm trong code (`compute_facts.py`). Mỗi năm, khi Bộ Nội vụ ra thông báo lịch nghỉ (thường tháng 10–12), thêm một migration cho năm sau |
+
 **Hỏi đáp** — bản ghi chính thức, chỉ bước cuối của luồng trả lời ghi:
 
 | Bảng | Giữ gì |

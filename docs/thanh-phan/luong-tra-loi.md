@@ -49,7 +49,7 @@ Hàm điều phối `answer_question` nối các tầng và trả `AnsweredQuest
 
 ## Hiểu câu hỏi
 
-- **Mốc thời gian** (quy tắc): "năm YYYY" đã qua → 31/12/YYYY; năm hiện tại → hôm nay; ngày đủ năm → ngày đó; "hiện nay" hoặc không nhắc → hôm nay.
+- **Mốc thời gian** (quy tắc): ngày đủ năm → ngày đó; tháng, quý, năm ("tháng 7/2025", "quý I năm 2025", "năm 2025") → ngày cuối của kỳ đó, kỳ đang chứa hôm nay → hôm nay; "hiện nay" hoặc không nhắc → hôm nay. Nhiều mốc → mốc viết sau cùng. Bốn chữ số trong số hiệu văn bản ("Thông tư 80/2021/TT-BTC", "nghị định 123/2020") và số tiền ("2000 triệu") không phải mốc.
 - **Phân tích** (một lời gọi, không stream, JSON schema, không persona): model đọc câu tìm kiếm của lượt trước (nếu có) và tin nhắn, trả theo thứ tự:
   - `loai`: `thue` (hỏi về thuế, phí, lệ phí, hoá đơn, kê khai, xử phạt, đất đai, hải quan); `chao` (chào, cảm ơn); `ung_dung` (nói về chính trợ lý: chậm, lỗi, khen chê, cách dùng); `khac` (không liên quan thuế).
   - `hoi_tiep`: tin nhắn có hỏi tiếp câu trước không. Chỉ tính khi có lượt trước; hỏi tiếp mới mang mốc của lượt trước sang.
@@ -80,6 +80,8 @@ Hàm điều phối `answer_question` nối các tầng và trả `AnsweredQuest
 - **Chữ sạch:** bỏ số chú thích của văn bản hợp nhất ("b)[85]"), gộp khoảng trắng — chỉ để model đọc. Trích dẫn hiện ra là chữ gốc.
 - **Ngân sách:** trần cứng, tính cả phần đầu Điều: tổng ≤ 6.500 ký tự (câu nhiều ý ≤ 11.000). Nhỏ hơn thì model mất khoản cần dẫn ở các Điều xếp sau (đo: 5.000 ký tự → dẫn đúng văn bản 17/22, 6.500 → 21/22). Trên CPU, đọc ngữ cảnh chiếm phần lớn thời gian (máy chủ HP: ~53 token/giây). Ngân sách chia kiểu "rót nước": Điều ngắn lấy đủ, phần dư dồn cho Điều dài — không chia đều rồi bỏ phí. Điều dài: phần đầu Điều + khối có nhiều từ chung với câu hỏi + khối khớp dữ kiện khoảng; điểm được chọn kéo theo câu dẫn của khoản chứa nó. Không bớt số Điều: model dẫn từ mọi thứ hạng tìm kiếm.
 - **Dữ kiện code tính** (`compute_facts.py`, khối `<du_kien>`): con số trong câu hỏi thuộc khoảng của khối nào (so theo giá trị và đơn vị, `read_legal_expressions.find_ranges`); khi khớp, các khối khác cùng Điều có khoảng cùng đơn vị mà không chứa con số bị rút khỏi ngữ cảnh. Thời hạn rơi vào ngày nghỉ: lịch đã lùi sang ngày làm việc.
+- **Lịch ngày nghỉ:** thứ Bảy, Chủ nhật, ngày lễ dương lịch cố định (1/1, 30/4, 1/5, 2/9, và 24/11 từ năm 2026 theo Nghị quyết 28/2026/QH16), cộng ngày nghỉ riêng của từng năm trong bảng `public_holidays` (lịch của cơ quan nhà nước, theo thông báo của Bộ Nội vụ). Năm chưa có trong bảng → dòng lịch ghi rõ là chưa tính Tết Âm lịch, Giỗ Tổ, nghỉ bù.
+- **Ngày không ghi năm** ("31/1", "ngày 31 tháng 10"): câu hỏi có nêu năm → năm của mốc; không nêu → lần gần mốc nhất (hỏi ngày 28/12/2026 về hạn 31/1 → 31/1/2027). Dòng lịch luôn ghi đủ năm để người đọc thấy code hiểu là năm nào.
 
 - **Không để mồi chép:** model nhỏ hay chép nguyên chữ ở gần chỗ nó đang viết. Nguồn đi trong thuộc tính của thẻ (`van_ban`, `dieu`, `ghi_chu`, `hieu_luc`), không viết thành câu; không có dấu `[n]` nào trong ngữ cảnh; chữ của khối bỏ nhãn đầu ("4.", "a)", "Điều 13.") vì mã đã nói vị trí. Trích dẫn hiện ra vẫn là chữ gốc cắt từ Điều đã lưu.
 

@@ -375,12 +375,12 @@ async def check_citations(draft: dict, package: ContextPackage) -> CheckedAnswer
         + [note["ghi_chu"] for note in notes] + [fact["chu"] for fact in range_facts])
     # ngày đủ năm kiểm cả ngày, thứ trong tuần kiểm bằng lịch — kiểm từng số rời không bắt được ngày sai
     unverified_numbers += dates_without_basis(
-        unmarked, [basis, question, f"{as_of:%d/%m/%Y}"], notes, as_of.year)
+        unmarked, question, [basis, f"{as_of:%d/%m/%Y}"], notes, as_of)
     # có căn cứ = có trích dẫn đã đối chiếu đạt — code quyết bằng bằng chứng; cờ co_can_cu của model nhỏ không đáng tin
     # (đo 29/11/2026: 5/22 câu có trích dẫn đạt mà model vẫn ghi false)
     has_cause = bool(verified)
     if notes and has_cause:
-        draft["ket_luan"] = with_calendar_notes(draft["ket_luan"], question, notes, as_of.year)
+        draft["ket_luan"] = with_calendar_notes(draft["ket_luan"], question, notes, as_of)
     intent = package.intent
     first = draft.get("tra_loi") or (draft.get("tung_y") or [{}])[0].get("tra_loi", "")
     cited_codes = {c.get("ma") for c in verified}

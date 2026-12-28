@@ -24,6 +24,7 @@ EXPECTED_TABLES = [
     "conversations",
     "model_calls",
     "answer_feedback",
+    "public_holidays",
 ]
 
 
@@ -222,6 +223,10 @@ def check_constraints_reject_bad_data(conn: psycopg.Connection) -> None:
             f"""with {temp_answer}, {temp_user}
                insert into answer_feedback (answer_id, user_id, verdict)
                select a.id, u.id, 'tot' from a, u""",
+        ),
+        (
+            "lịch nghỉ không nhận thứ Bảy, Chủ nhật là ngày nghỉ riêng (đã nghỉ sẵn — ghi vào là nhầm ngày)",
+            """insert into public_holidays (day, name, source) values ('2027-02-06', 'nghỉ Tết', 'selfcheck')""",
         ),
     ]
     for label, sql in cases:

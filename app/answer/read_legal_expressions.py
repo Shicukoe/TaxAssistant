@@ -11,7 +11,7 @@ Chạy bài tự kiểm: python -m app.answer.read_legal_expressions --check
 import re
 import unicodedata
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 
 # --- Thời gian ---
 # Cụm chỉ thời gian (đã bỏ dấu): "ngày 5/3/2025", "tháng 7 năm 2026", "năm 2026", "2026", "hiện nay", "hiện hành".
@@ -19,6 +19,21 @@ TIME_EXPRESSION = re.compile(
     r"\b(?:ngay\s+)?\d{1,2}[/-]\d{1,2}[/-]\d{4}\b|\b(?:ngay|thang|nam|quy|ky)\s+\d{1,4}\b|\b(?:19|20)\d{2}\b"
     r"|\bhien (?:nay|hanh|tai)\b"
 )
+# Mốc có ghi năm (đã bỏ dấu, đã bỏ số giống năm): "5/3/2025", "5 thang 3 nam 2025", "thang 7/2025", "quy i nam 2025",
+# "7/2025", "nam 2025", "2025". Thứ tự nhánh: dạng cụ thể hơn đứng trước.
+TIME_POINT = re.compile(
+    r"(?<![\d/-])(?P<day>\d{1,2})(?:[/-]|\s+thang\s+)(?P<month>\d{1,2})(?:[/-]|\s+(?:nam\s+)?)(?P<day_year>(?:19|20)\d{2})\b"
+    r"|\b(?P<period>thang|quy)\s*(?P<number>\d{1,2}|iv|i{1,3})(?:\s*[/-]\s*|\s+(?:nam\s+)?)(?P<period_year>(?:19|20)\d{2})\b"
+    r"|(?<![\d/-])(?P<bare_month>\d{1,2})/(?P<bare_year>(?:19|20)\d{2})\b"
+    r"|\b(?P<year>(?:19|20)\d{2})\b")
+# Bốn chữ số giống năm mà không phải mốc (đã bỏ dấu): số hiệu "80/2021/tt-btc", "nghi dinh 123/2020", "123/2020" (số
+# trước dấu "/" lớn hơn 12 thì không phải tháng); số tiền "2000 trieu"
+LOOKS_LIKE_YEAR = re.compile(
+    r"\b\d+/\d{4}/[a-z0-9]*[a-z][a-z0-9-]*"
+    r"|\b(?:luat|nghi quyet|nghi dinh|thong tu|quyet dinh|cong van|hop nhat|nq|nd|tt|qd|vbhn)\s+(?:so\s+)?\d+/\d{4}\b"
+    r"|(?<![\d/-])(?:1[3-9]|[2-9]\d|\d{3,})/\d{4}\b"
+    r"|(?<!nam )(?<![\w.,/-])\d{4}\s*(?:dong|nghin|ngan|trieu|ty|tr|k|d|%)(?![a-z])")
+QUARTERS = {"i": 1, "ii": 2, "iii": 3, "iv": 4}
 LONG_DATE = re.compile(r"ngày (\d{1,2}) tháng (\d{1,2})(?!\d)(?: năm (\d{4}))?")
 SHORT_DATE = re.compile(r"(?<![\d/])(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?(?![\d/])")  # "2-11", "31/10", "02/11/2026"
 # Ngày ghi đủ năm trong kết luận, kèm thứ nếu có: "31/10/2026 là thứ Bảy", "ngày 31 tháng 10 năm 2026 (Chủ nhật)"
@@ -215,23 +230,48 @@ def remove_diacritics(text: str) -> str:
     return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
 
 
-def find_as_of_date(question: str, today: date) -> tuple[date | None, str]:
-    """Mốc thời gian theo quy tắc. Trả (ngày, nguồn); không đọc được → (None, '').
+def time_points(text: str) -> list[re.Match]:
+    """Các mốc có ghi năm trong chữ, theo thứ tự viết; bỏ số hiệu văn bản và số tiền giống năm."""
+    return list(TIME_POINT.finditer(LOOKS_LIKE_YEAR.sub(" ", remove_diacritics(text))))
 
-    'năm 2025' / '2025' → 31/12/2025; năm hiện tại → hôm nay (31/12 của năm hiện tại có thể đã sau ngày hết hiệu lực
-    của văn bản đang áp dụng — docs/thanh-phan/luong-tra-loi.md). Có nhiều mốc → lấy mốc sau cùng.
-    """
-    plain = remove_diacritics(question)
-    full_dates = re.findall(r"\b(\d{1,2})[/-](\d{1,2})[/-]((?:19|20)\d{2})\b", plain)
-    if full_dates:
-        day, month, year = full_dates[-1]
-        return date(int(year), int(month), int(day)), "ngay_trong_cau_hoi"
-    years = re.findall(r"\b((?:19|20)\d{2})\b", plain)
-    if years:
-        if int(years[-1]) == today.year:
-            return today, "nam_hien_tai"
-        return date(int(years[-1]), 12, 31), "nam_trong_cau_hoi"
-    if re.search(r"hien nay|hien hanh|bay gio|hien tai", plain):
+
+def last_day_of_month(year: int, month: int) -> date:
+    return date(year + month // 12, month % 12 + 1, 1) - timedelta(days=1)
+
+
+def read_time_point(match: re.Match, today: date) -> tuple[date, str] | None:
+    """(ngày, nguồn) của một mốc; không có ngày / tháng / quý đó ("31/2/2026", "quý 5") → None.
+
+    Kỳ (tháng, quý, năm) → ngày cuối kỳ; kỳ đang chứa hôm nay → hôm nay: ngày cuối kỳ có thể đã sau ngày hết hiệu lực
+    của văn bản đang áp dụng (docs/thanh-phan/luong-tra-loi.md)."""
+    if match["day_year"]:
+        try:
+            return date(int(match["day_year"]), int(match["month"]), int(match["day"])), "ngay_trong_cau_hoi"
+        except ValueError:
+            return None
+    if match["year"]:
+        year, first_month, last_month, source = int(match["year"]), 1, 12, "nam_trong_cau_hoi"
+    else:
+        year = int(match["period_year"] or match["bare_year"])
+        number = match["number"] or match["bare_month"]
+        number = QUARTERS.get(number) or int(number)
+        is_quarter = match["period"] == "quy"
+        if not 1 <= number <= (4 if is_quarter else 12):
+            return None
+        first_month, last_month = (3 * number - 2, 3 * number) if is_quarter else (number, number)
+        source = "ky_trong_cau_hoi"
+    end = last_day_of_month(year, last_month)
+    if date(year, first_month, 1) <= today <= end:
+        return today, "nam_hien_tai" if match["year"] else source
+    return end, source
+
+
+def find_as_of_date(question: str, today: date) -> tuple[date | None, str]:
+    """Mốc thời gian theo quy tắc. Trả (ngày, nguồn); không đọc được → (None, ''). Có nhiều mốc → lấy mốc sau cùng."""
+    for match in reversed(time_points(question)):
+        if (point := read_time_point(match, today)) is not None:
+            return point
+    if re.search(r"hien nay|hien hanh|bay gio|hien tai", remove_diacritics(question)):
         return today, "hien_hanh"
     return None, ""
 
@@ -244,6 +284,20 @@ def self_check() -> None:
     assert find_as_of_date("hạn nộp ngày 5/3/2025", today) == (date(2025, 3, 5), "ngay_trong_cau_hoi")
     assert find_as_of_date("thuế suất hiện nay", today) == (today, "hien_hanh")
     assert find_as_of_date("thuế suất là bao nhiêu", today) == (None, "")
+    assert find_as_of_date("nộp ngày 5 tháng 3 năm 2025", today) == (date(2025, 3, 5), "ngay_trong_cau_hoi")
+    for text in ("tờ khai quý I/2025", "quý 1 năm 2025", "tháng 3/2025", "kỳ 3/2025", "Tháng 3 năm 2025", "quý i 2025"):
+        assert find_as_of_date(text, today) == (date(2025, 3, 31), "ky_trong_cau_hoi"), text
+    assert find_as_of_date("tháng 12/2025", today)[0] == date(2025, 12, 31)
+    assert find_as_of_date("tháng 2/2028", today)[0] == date(2028, 2, 29)
+    assert find_as_of_date("quý 4/2026", today) == (today, "ky_trong_cau_hoi"), "kỳ đang chứa hôm nay"
+    assert find_as_of_date("quý 1/2026", today)[0] == date(2026, 3, 31), "kỳ đã qua trong năm nay: luật lúc đó"
+    assert find_as_of_date("mở hộ ngày 5/3/2025 thì năm 2026 nộp gì", today) == (today, "nam_hien_tai"), "mốc sau cùng"
+    assert find_as_of_date("doanh thu 2000 triệu năm 2025", today)[0] == date(2025, 12, 31)
+    assert find_as_of_date("năm 2025 đồng thời nộp", today)[0] == date(2025, 12, 31), "'đồng' của 'đồng thời'"
+    assert find_as_of_date("ngày 31/2/2026", today) == (None, ""), "ngày không có thật không làm hỏng câu hỏi"
+    for text in ("Thông tư 80/2021/TT-BTC còn hiệu lực không", "nghị định 123/2020 nói gì", "tt 78/2021", "theo 123/2020",
+                 "Luật số 108/2025/QH15", "doanh thu 2000 triệu", "phạt 2000 đồng", "hoá đơn 2000k"):
+        assert find_as_of_date(text, today) == (None, ""), text
     assert TIME_EXPRESSION.sub(" ", "phat nam 2026 ngay 5/3/2025").split() == ["phat"]
     assert NUMBER_RANGE.findall("tu 61 ngay den 90 ngay") == [("61", "90")]
     assert REFERENCE.findall("theo khoản 2 Điều 9 Luật này; Điều 9.1") == [("2", "9")]
