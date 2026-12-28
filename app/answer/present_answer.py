@@ -157,7 +157,7 @@ DEBUG_FIELDS = {
     "add_referenced_articles": ["articles"],
     "use_text_in_force": ["articles"],
     "add_deadline_rule": ["calendar_notes", "articles"],
-    "pack_context": ["intent", "range_facts", "unit_table"],
+    "pack_context": ["intent", "range_facts", "model_notes", "unit_table"],
     "write_answer": ["content", "model_calls"],
     "check_citations": ["citations", "unverified_numbers", "has_cause", "guardrail_checks"],
     "save_answer": ["question_id"],

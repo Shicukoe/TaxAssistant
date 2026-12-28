@@ -174,6 +174,8 @@ class QuestionFrame:
     model_parts: list[dict] = field(default_factory=list)
     premise: str = ""  # điều tin nhắn coi là đúng, cần kiểm theo luật (model ghi)
     missing_facts: str = ""  # dữ kiện cần mà tin nhắn chưa nêu (model ghi)
+    # câu một ý: cách viết khác của câu tìm (câu gốc, câu tìm ngắn của model) — tìm bằng mọi cách viết rồi gộp hạng
+    other_wordings: list[str] = field(default_factory=list)
     model_calls: list[dict] = field(default_factory=list)  # usage + request + chữ trả của từng lời gọi model
 
     def next_turn(self) -> PreviousTurn:
@@ -194,6 +196,7 @@ class Analysis:
     model_parts: list[dict]
     premise: str
     missing_facts: str
+    other_wordings: list[str] = field(default_factory=list)
 
 
 def match_tax_types(question: str) -> list[str]:
@@ -215,7 +218,9 @@ def one_line(text: str | None) -> str:
 def read_analysis(labels: dict, question: str, previous_question: str = "") -> Analysis:
     """Đầu ra model → Analysis. Con số quyết định đúng sai, không lấy từ model (quy tắc bất biến số 12): câu tìm có con
     số không có trong tin nhắn và câu trước (model tự thêm "100 triệu đồng") → cả câu: tìm bằng câu gốc; một ý: bỏ ý.
-    Ý rỗng, trùng → bỏ; quá MAX_PARTS → giữ MAX_PARTS; không còn ý nào → một ý là câu tìm cả câu."""
+    Ý rỗng, trùng → bỏ; quá MAX_PARTS → giữ MAX_PARTS; không còn ý nào → một ý là câu tìm cả câu.
+    Câu một ý giữ thêm câu gốc và câu tìm ngắn: model viết lại mỗi lần một khác, tìm bằng một cách viết thì hụt Điều đúng
+    khi cách viết đó lệch chữ của luật. Hỏi tiếp thì câu gốc thiếu nửa câu trước nên không dùng để tìm."""
     kind = ANALYSIS_KINDS.get(labels.get("loai"), TAX_QUESTION)
     allowed = set(NUMBER.findall(f"{previous_question} {question}"))
 
@@ -229,8 +234,10 @@ def read_analysis(labels: dict, question: str, previous_question: str = "") -> A
     model_parts = [{**part, "cau_tim": one_line(part.get("cau_tim"))} for part in labels.get("cac_y") or []]
     kept = list(dict.fromkeys(part["cau_tim"] for part in model_parts if part["cau_tim"] and not made_up(part["cau_tim"])))
     search_parts = kept[:MAX_PARTS] if len(kept) > 1 else [search_text]
-    return Analysis(kind, search_text, search_parts, bool(labels.get("hoi_tiep")) and bool(previous_question),
-                    model_parts[:MAX_PARTS], one_line(labels.get("tien_de")), one_line(labels.get("thieu")))
+    follow_up = bool(labels.get("hoi_tiep")) and bool(previous_question)
+    wordings = ([] if follow_up else [question]) + kept if len(search_parts) == 1 else []
+    return Analysis(kind, search_text, search_parts, follow_up, model_parts[:MAX_PARTS], one_line(labels.get("tien_de")),
+                    one_line(labels.get("thieu")), [text for text in dict.fromkeys(wordings) if text != search_text])
 
 
 def inherited_as_of(question: str, previous_as_of: date, today: date) -> date:
@@ -274,7 +281,8 @@ async def understand_question(question: str, previous: PreviousTurn | None) -> Q
         search_text=carried, search_parts=analysis.search_parts,
         # câu đã viết đủ chữ của lời gọi phân tích ("bn" → "bao nhiêu"; hỏi nối tiếp đã ghép ý câu trước)
         intent=detect_intent(carried or question), follow_up=analysis.follow_up, model_parts=analysis.model_parts,
-        premise=analysis.premise, missing_facts=analysis.missing_facts, model_calls=usage)
+        premise=analysis.premise, missing_facts=analysis.missing_facts, other_wordings=analysis.other_wordings,
+        model_calls=usage)
 
 
 def self_check() -> None:
@@ -314,6 +322,11 @@ def self_check() -> None:
     assert len(split.model_parts) == 5, "các ý model tách vẫn ghi lại đủ"
     many = [{"cau_tim": f"Ý {chr(65 + i)}", "y_dinh": "khac", "doi_tuong": "", "sac_thue": ""} for i in range(7)]
     assert len(read_analysis(labels(cac_y=many), "q").search_parts) == MAX_PARTS
+    assert split.other_wordings == [], "câu nhiều ý: mỗi ý một câu tìm"
+    one_part = labels(cau_tim="Hạn nộp thuế đất là ngày nào?", cac_y=[{"cau_tim": "Thời hạn nộp thuế đất"}])
+    assert read_analysis(one_part, "hạn thuế đất").other_wordings == ["hạn thuế đất", "Thời hạn nộp thuế đất"]
+    assert read_analysis({**one_part, "hoi_tiep": True}, "còn đất thì sao", "Hạn nộp thuế?").other_wordings == [
+        "Thời hạn nộp thuế đất"], "hỏi tiếp: câu gốc không đủ nghĩa"
     assert read_analysis(labels(cac_y=[]), "tncn bn").search_parts == ["Thuế TNCN?"], "không có ý → câu tìm cả câu"
     assert analysis_message("", "alo") == "Tin nhắn: alo"
     assert analysis_message("A?", "còn B?").startswith("Câu trước: A?")

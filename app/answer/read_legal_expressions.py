@@ -372,6 +372,19 @@ def without_document_mentions(text: str) -> str:
     return " ".join(" ".join(pieces + [composed[last:]]).split())
 
 
+def without_time(text: str) -> str:
+    """Chữ bỏ các cụm chỉ thời gian ("năm 2026", "quý 4", "hiện nay"): mốc đã lọc ở SQL theo hiệu lực, để lại trong câu tìm
+    thì kéo về các văn bản chỉ áp dụng cho một năm. Bỏ hết thì trả nguyên chữ."""
+    composed, plain = unicodedata.normalize("NFC", text), remove_diacritics(text)
+    if len(composed) != len(plain):  # ký tự lạ làm lệch vị trí
+        composed = plain
+    pieces, last = [], 0
+    for match in TIME_EXPRESSION.finditer(plain):
+        pieces.append(composed[last:match.start()])
+        last = match.end()
+    return " ".join(" ".join(pieces + [composed[last:]]).split()) or text
+
+
 def time_points(text: str, today: date | None = None) -> list[re.Match]:
     """Các mốc có ghi năm trong chữ, theo thứ tự viết; bỏ số hiệu văn bản và số lượng giống năm. "quý 4 năm ngoái" là mốc
     có năm, tính theo `today`."""
@@ -571,6 +584,8 @@ def period_deadlines(text: str, period: TaxPeriod) -> list[PeriodDeadline]:
 
 def self_check() -> None:
     assert remove_diacritics("Hóa đơn ĐIỆN TỬ") == "hoa don dien tu"
+    assert without_time("Từ năm 2027 mức thuế khoán quý 4 là bao nhiêu") == "Từ mức thuế khoán là bao nhiêu"
+    assert without_time("Hạn nộp thuế đất") == "Hạn nộp thuế đất" and without_time("năm 2026") == "năm 2026"
     # kỳ khai thuế
     december = date(2026, 12, 28)
     for text, names in (("Hạn nộp tờ khai thuế GTGT quý 4/2026", ["quý 4/2026"]), ("tờ khai GTGT 12/2026", ["tháng 12/2026"]),

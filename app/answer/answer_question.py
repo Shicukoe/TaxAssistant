@@ -132,7 +132,8 @@ async def answer_question(question: str, previous: PreviousTurn | None, *, on_st
             draft = Draft(content, [])
     if package is None:  # câu khái niệm không thấy định nghĩa: ngắn, một ý — tìm bằng cả câu
         found = await run_step(
-            lambda: search_articles(frame.search_parts, frame.as_of_date, frame.search_text, frame.question),
+            lambda: search_articles(frame.search_parts, frame.as_of_date, frame.search_text, frame.question,
+                                    frame.other_wordings),
             SEARCH_STEP_SECONDS)
         on_step("search_articles", found)
         frame = replace(frame, search_parts=found.search_parts)

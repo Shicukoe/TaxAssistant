@@ -40,6 +40,7 @@ from app import config
 from app.answer.answer_policies import BY_INTENT
 from app.answer.answer_simple_questions import NO_BASIS_ANSWER
 from app.answer.compute_facts import dates_without_basis, fix_weekdays, with_calendar_notes
+from app.answer.find_named_documents import is_status_question
 from app.answer.load_articles import expiry_note, label_position, load_chunk_texts
 from app.answer.pack_context import ContextPackage
 from app.answer.present_answer import SHOWN_STATES
@@ -408,16 +409,20 @@ async def check_citations(draft: dict, package: ContextPackage) -> CheckedAnswer
     if not has_cause:  # d: nói thật, không hiện chữ model đoán (vẫn lưu trong model_calls để xem lại)
         draft = {**draft, "ket_luan": NO_BASIS_ANSWER}
         unverified_numbers = []
-    draft["ket_luan"] = with_document_notes(draft["ket_luan"], package.document_notes, has_cause)
+    draft["ket_luan"] = with_document_notes(draft["ket_luan"], package.document_notes, has_cause,
+                                            is_status_question(question))
     return CheckedAnswer(draft, citations, unverified_numbers, has_cause, checks)
 
 
-def with_document_notes(conclusion: str, notes: list[str], has_cause: bool) -> str:
+def with_document_notes(conclusion: str, notes: list[str], has_cause: bool, only_status: bool = False) -> str:
     """Dòng hiệu lực của văn bản được gọi tên, do code viết từ dữ liệu — luôn hiện để người đọc đối chiếu. Không có căn cứ
-    khác thì dòng này đứng trước câu mẫu: nó là phần trả lời được."""
+    khác thì dòng này đứng trước câu mẫu: nó là phần trả lời được. Câu chỉ hỏi hiệu lực thì dòng này đã là câu trả lời,
+    không kèm câu mẫu "chưa tìm thấy"."""
     if not notes:
         return conclusion
     line = "Hiệu lực: " + ". ".join(notes) + "."
+    if not has_cause and only_status:
+        return line
     return f"{conclusion}\n\n{line}" if has_cause else f"{line}\n\n{conclusion}"
 
 
@@ -430,6 +435,7 @@ def self_check() -> None:
     status = ["Thông tư 78/2021/TT-BTC đã hết hiệu lực từ 01/06/2025"]
     assert with_document_notes("Không.", status, True) == f"Không.\n\nHiệu lực: {status[0]}."
     assert with_document_notes("Chưa tìm thấy.", status, False).startswith("Hiệu lực: Thông tư 78/2021/TT-BTC")
+    assert with_document_notes("Chưa tìm thấy.", status, False, only_status=True) == f"Hiệu lực: {status[0]}."
     assert with_document_notes("Phạt 5 triệu.", [], True) == "Phạt 5 triệu."
     quote = "Hộ kinh doanh có mức doanh thu năm từ 01 tỷ đồng trở xuống thuộc đối tượng không chịu thuế"
     known = ["Năm 2026 hộ kinh doanh có doanh thu bao nhiêu thì không phải nộp thuế?", "2026", "25/2026/VBHN-BTC"]

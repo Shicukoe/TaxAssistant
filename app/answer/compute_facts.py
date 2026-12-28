@@ -57,6 +57,10 @@ FOLLOWING_YEAR = re.compile(rf"\s+(?:của\s+)?năm\s+(?:dương lịch\s+)?(?:{
 WEEKDAYS = ["thứ Hai", "thứ Ba", "thứ Tư", "thứ Năm", "thứ Sáu", "thứ Bảy", "Chủ nhật"]
 MAX_NOTES = 5  # dòng lịch ngày nghỉ
 MAX_PERIOD_NOTES = 14  # dòng hạn của kỳ: đủ cho 12 tháng, hoặc hai năm quyết toán
+# "Điều chỉnh mức giảm trừ gia cảnh quy định tại khoản 1 Điều 19 của Luật … như sau:"
+ADJUSTED_LEVEL = re.compile(r"Điều chỉnh\s+(?P<level>mức\s[^.;:]{3,80}?)\s+quy định tại\s+"
+                            r"(?P<place>(?:khoản\s+\d+\s+)?Điều\s+\d+\s+(?:của\s+)?(?:Luật|Nghị|Thông)[^.;:]{0,60}?"
+                            r"\d+/\d{4}/[\w-]+)[^.;:]{0,200}\bnhư sau\s*:")
 # Dòng luật nói về khai, nộp thuế: "ngày 10 của tháng sau" còn là hạn báo cáo kho ngoại quan, thời điểm lập hoá đơn
 FILING_RULE_LINE = re.compile(r"khai thuế|nộp thuế|tạm nộp|quyết toán|tờ khai|nghĩa vụ thuế|thông báo doanh thu", re.IGNORECASE)
 # Kỳ trong câu hỏi: ngày không ghi năm ("nộp quý 4/2026 ngày 1/2") là ngày quanh hạn của kỳ, chừng này ngày sau cuối kỳ
@@ -364,6 +368,15 @@ def match_ranges(question: str, unit_texts: dict[str, str],
     return facts, dropped
 
 
+def adjusted_level_notes(article_texts: list[str]) -> list[str]:
+    """Điều điều chỉnh một mức đã ghi ở văn bản khác ("Điều chỉnh mức giảm trừ gia cảnh quy định tại khoản 1 Điều 19 của
+    Luật … như sau"): dặn model dùng mức ở đây. Luật và bản hợp nhất vẫn in mức cũ, đọc rời từng Điều thì hai mức trông
+    ngang nhau. `article_texts`: chữ các Điều theo thứ tự đoạn."""
+    return [f"Đoạn {number} điều chỉnh {' '.join(match['level'].split())} ghi tại {' '.join(match['place'].split())}: dùng "
+            f"mức ở đoạn {number}, không dùng mức cũ mà các đoạn khác còn ghi."
+            for number, text in enumerate(article_texts, start=1) if (match := ADJUSTED_LEVEL.search(text[:600]))]
+
+
 def fix_weekdays(text: str) -> tuple[str, list[str]]:
     """Sửa tất định thứ trong tuần ghi sai cạnh một ngày đủ năm ('02/11/2026 là thứ Bảy' → 'thứ Hai'). Trả (chữ đã
     sửa, các chỗ đã sửa). Ngày sai thì không sửa — guardrail c gắn cờ (dates_without_basis)."""
@@ -382,6 +395,12 @@ def fix_weekdays(text: str) -> tuple[str, list[str]]:
 
 
 def self_check() -> None:
+    adjusting = ("Điều 1. Mức giảm trừ gia cảnh\nĐiều chỉnh mức giảm trừ gia cảnh quy định tại khoản 1 Điều 19 của Luật Thuế "
+                 "thu nhập cá nhân số 04/2007/QH12 như sau:\n1. Mức giảm trừ đối với người nộp thuế là 11 triệu đồng/tháng;")
+    assert adjusted_level_notes(["Điều 19. Giảm trừ gia cảnh\n1. 9 triệu đồng/tháng", adjusting]) == [
+        "Đoạn 2 điều chỉnh mức giảm trừ gia cảnh ghi tại khoản 1 Điều 19 của Luật Thuế thu nhập cá nhân số 04/2007/QH12: "
+        "dùng mức ở đoạn 2, không dùng mức cũ mà các đoạn khác còn ghi."]
+    assert adjusted_level_notes(["Điều 2. Chính phủ trình điều chỉnh mức giảm trừ gia cảnh quy định tại khoản này."]) == []
     units = {"2.3": "Phạt tiền từ 5.000.000 đồng đến 8.000.000 đồng đối với hành vi quá thời hạn từ 31 ngày đến 60 ngày",
              "2.4": "Phạt tiền từ 8.000.000 đồng đến 15.000.000 đồng đối với một trong các hành vi sau:",
              "2.4.a": "Nộp hồ sơ khai thuế quá thời hạn từ 61 ngày đến 90 ngày;",

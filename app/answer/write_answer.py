@@ -97,7 +97,8 @@ class Draft:
 def user_message(package: ContextPackage) -> str:
     """Lượt người dùng gửi model: mốc, các khối luật, dữ kiện code tính, câu hỏi, cách hiểu, các ý."""
     message = f"Mốc thời gian: {package.as_of_date}\n\nCác đoạn văn bản luật:\n{package.context}"
-    if block := facts_block(package.range_facts, package.calendar_notes, package.document_notes):
+    if block := facts_block(package.range_facts, package.calendar_notes, package.document_notes,
+                                package.model_notes):
         message += f"\n\n{block}"
     message += f"\n\nCâu hỏi: {package.question}"
     if package.understood != package.question:

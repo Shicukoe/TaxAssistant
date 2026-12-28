@@ -68,7 +68,8 @@ async def measure_through_frames(path: Path, verbose: bool) -> dict:
         frame = await understand_question(item["hoi"], None)
         versions.update(f"{c['step']}:{prompt_version(c['request'])}" for c in frame.model_calls)
         raw = found((await search_articles([item["hoi"]], as_of)).articles, gold)
-        through = await search_articles(frame.search_parts, as_of, frame.search_text)
+        through = await search_articles(frame.search_parts, as_of, frame.search_text,
+                                        other_wordings=frame.other_wordings)
         framed = frame.kind not in NOT_TAX_KINDS and found(through.articles, gold)
         hits["cau_goc"] += raw
         hits["khung"] += framed

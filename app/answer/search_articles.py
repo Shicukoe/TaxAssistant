@@ -14,7 +14,9 @@ from app import config
 from app.answer.call_model import embed_texts
 from app.answer.find_named_documents import NamedDocuments, find_named_documents
 from app.answer.load_articles import FILTER_SQL, FROM_SQL, SELECT_COLUMNS
-from app.answer.read_legal_expressions import TAX_NAME, TIME_EXPRESSION, remove_diacritics, without_document_mentions
+from app.answer.read_legal_expressions import (
+    TAX_NAME, TIME_EXPRESSION, remove_diacritics, without_document_mentions, without_time,
+)
 
 RESULT_LIMIT = 5  # khớp chỉ số đo recall@5 (measure_search) — đưa model đúng số Điều đã đo
 # Câu hỏi nhiều ý (frame_question, các ý của lời gọi phân tích): mỗi ý lấy tối đa PER_PART Điều, lần lượt từng ý, tổng tối đa MAX_SPLIT_RESULTS
@@ -84,8 +86,7 @@ async def keyword_candidates(conn, search_text: str, as_of, only_in: list[str] |
     return rows[:CANDIDATES]
 
 
-async def vector_candidates(conn, search_text: str, as_of, only_in: list[str] | None = None) -> list[dict]:
-    [vector] = await embed_texts([search_text])
+async def vector_candidates(conn, vector: list[float], as_of, only_in: list[str] | None = None) -> list[dict]:
     cursor = await conn.execute(VECTOR_SQL, {"vector": str(vector), "as_of": as_of, "limit": CANDIDATES, "only_in": only_in,
                                              "model": config.EMBEDDING_MODEL, "version": config.EMBEDDING_MODEL_VERSION})
     return await cursor.fetchall()
@@ -106,19 +107,24 @@ def fuse(ranked_lists: dict[str, list[dict]]) -> list[dict]:
                   key=lambda item: (item["het_hieu_luc"] is not None, item["can_kiem_hieu_luc"], -item["score"]))
 
 
-async def search(search_text: str, as_of, mode: str = "ket_hop",
-                 only_in: list[str] | None = None) -> tuple[list[dict], str | None]:
-    """mode: 'tu_khoa' | 'nghia' | 'ket_hop'. `only_in`: chỉ tìm trong các văn bản này. Trả (kết quả, lỗi tìm theo nghĩa
-    nếu có — để hiện ở debug)."""
+async def search(search_text: str, as_of, mode: str = "ket_hop", only_in: list[str] | None = None,
+                 other_wordings: list[str] | None = None) -> tuple[list[dict], str | None]:
+    """mode: 'tu_khoa' | 'nghia' | 'ket_hop'. `only_in`: chỉ tìm trong các văn bản này. `other_wordings`: cách viết khác
+    của cùng câu tìm, đã có năm ở câu tìm chính nên bỏ cụm chỉ thời gian — mỗi cách viết thêm một danh sách từ khoá, một
+    danh sách theo nghĩa vào phép gộp hạng. Trả (kết quả, lỗi tìm theo nghĩa nếu có — để hiện ở debug)."""
     lists, vector_error = {}, None
     # số hiệu văn bản không nằm trong chữ của Điều — để lại thì "123", "2020" khớp bừa vào các văn bản sửa đổi
-    search_text = without_document_mentions(search_text) or search_text
+    wordings = [without_document_mentions(text) or text
+                for text in [search_text, *(without_time(text) for text in other_wordings or [])]]
+    names = {text: f" ({number})" if number > 1 else "" for number, text in enumerate(dict.fromkeys(wordings), start=1)}
     async with await psycopg.AsyncConnection.connect(config.DATABASE_CONNECTION, row_factory=dict_row) as conn:
         if mode in ("tu_khoa", "ket_hop"):
-            lists["tu_khoa"] = await keyword_candidates(conn, search_text, as_of, only_in)
+            for text, name in names.items():
+                lists["tu_khoa" + name] = await keyword_candidates(conn, text, as_of, only_in)
         if mode in ("nghia", "ket_hop"):
             try:
-                lists["nghia"] = await vector_candidates(conn, search_text, as_of, only_in)
+                for name, vector in zip(names.values(), await embed_texts(list(names))):
+                    lists["nghia" + name] = await vector_candidates(conn, vector, as_of, only_in)
             except httpx.HTTPError as e:  # server embedding tắt → vẫn trả lời bằng từ khoá
                 vector_error = f"{type(e).__name__}: server embedding chưa chạy (bash scripts/run_embedding_server.sh)"
     return fuse(lists), vector_error
@@ -174,15 +180,17 @@ async def search_named_documents(named: NamedDocuments, search_parts: list[str],
 
 
 async def search_articles(search_parts: list[str], as_of_date: str, whole_question: str = "",
-                          question: str = "") -> SearchResult:
+                          question: str = "", other_wordings: list[str] | None = None) -> SearchResult:
     """Tìm kết hợp — mỗi ý của câu hỏi một lần (frame_question: search_parts). `whole_question`: câu tìm cả câu, thay
-    các ý khi chúng là cùng một quy định. `question`: câu gốc, để đọc số hiệu văn bản được gọi tên."""
+    các ý khi chúng là cùng một quy định. `question`: câu gốc, để đọc số hiệu văn bản được gọi tên. `other_wordings`: cách
+    viết khác của câu một ý."""
     named = await find_named_documents(question, whole_question, as_of_date)
     if named and named.only_status:  # chỉ hỏi hiệu lực: tìm chung chỉ thêm Điều không liên quan
         found, error = ([], None) if named.declared_at or not named.read_in else await search(
             IN_FORCE_ARTICLE_QUERY, as_of_date, only_in=named.read_in)
         return SearchResult(found[:1], named.declared_at, error, [whole_question or question], named.notes)
-    found = [await search(part, as_of_date) for part in search_parts]
+    found = [await search(part, as_of_date, other_wordings=other_wordings if len(search_parts) == 1 else None)
+             for part in search_parts]
     vector_error = next((error for _, error in found if error), None)
     result_lists = [results for results, _ in found]
     articles = result_lists[0][:RESULT_LIMIT] if len(search_parts) == 1 else interleave(result_lists)

@@ -45,7 +45,7 @@ internet:    trình duyệt ──HTTPS──► <tên>.vercel.app ──(gắn 
 
 1. Trình duyệt gửi `POST /api/hoi` (đã đăng nhập, có mã CSRF). `web` nhận chủ cuộc hội thoại, xếp câu hỏi vào hàng đợi (mỗi lúc một câu; việc chạy tách khỏi kết nối của trình duyệt, F5 không huỷ).
 2. **Hiểu câu hỏi:** mốc thời gian, loại thuế, loại câu hỏi, ý định — quy tắc trước, model khi quy tắc không ra.
-3. **Tìm:** từ khoá + theo nghĩa (vector từ `embed`), gộp RRF, lọc theo hiệu lực tại mốc → tối đa 5 Điều; kéo thêm Điều được dẫn chiếu.
+3. **Tìm:** từ khoá + theo nghĩa (vector từ `embed`), câu một ý tìm bằng nhiều cách viết, gộp RRF, lọc theo hiệu lực tại mốc → tối đa 5 Điều; kéo thêm Điều được dẫn chiếu.
 4. **Dữ kiện code tính:** con số trong câu hỏi thuộc khoảng nào của luật; thời hạn rơi vào ngày nghỉ.
 5. **Viết:** mỗi Điều chia thành khối có mã; model (Cloudflare Workers AI; lỗi thì Groq, rồi OpenRouter) ghi mã khối làm căn cứ rồi viết câu trả lời có dấu `[n]`. Chữ chạy ra trình duyệt từng phần, mang nhãn "chưa kiểm căn cứ".
 6. **Kiểm:** code chèn nguyên văn theo mã và kiểm khớp từng chữ, kiểm con số theo giá trị, câu đầu theo ý định; không có căn cứ thì nói thật thay cho câu model đoán. Mỗi phép kiểm ghi một dòng theo tầng.

@@ -9,10 +9,13 @@ trong câu hỏi thuộc khoảng của khối nào — khối có khoảng cùn
 Chạy bài tự kiểm: python -m app.answer.pack_context --check
 """
 
+import math
 import re
+from collections import Counter
 from dataclasses import dataclass, field, replace
 
-from app.answer.compute_facts import match_ranges
+from app.answer.compute_facts import adjusted_level_notes, match_ranges
+from app.answer.find_named_documents import is_status_question
 from app.answer.frame_question import QuestionFrame
 from app.answer.load_articles import (
     Unit, clean_text, expiry_note, load_chunk_texts, load_provision_spans, provision_label, split_into_units,
@@ -24,15 +27,20 @@ CEASED_CHARGE_NOTE = "quy định chấm dứt khoản thu: văn bản về kho�
 
 MAX_CHARS_PER_ARTICLE = 6000
 MAX_REFERENCED_CHARS = 3000  # Điều được dẫn chiếu: chỉ để model thấy nửa còn lại của quy định
-# Tổng chữ luật đưa model — trần cứng, tính cả phần đầu Điều. Trên CPU, thời gian chủ yếu là đọc ngữ cảnh (máy chủ HP:
-# ~53 token/giây, ~3,3 ký tự/token) → Điều dài chỉ đưa phần đầu và các khối khớp câu hỏi nhất (select_units); ngân sách
-# chia kiểu rót nước (share_budget). Câu nhiều ý cần nhiều mảng luật hơn.
-CONTEXT_CHAR_BUDGET = 6500
-MULTI_PART_CONTEXT_CHAR_BUDGET = 11000
+# Tổng chữ luật đưa model — trần cứng, tính cả phần đầu Điều (~3,3 ký tự/token; mỗi 1.000 ký tự thêm khoảng 2,5 neuron
+# một câu). Điều dài chỉ đưa phần đầu và các khối khớp câu hỏi nhất (select_units); Điều đứng trước được phần lớn hơn
+# (share_budget). Câu nhiều ý cần nhiều mảng luật hơn. Số đo so các mức: docs/danh-gia.md.
+CONTEXT_CHAR_BUDGET = 9000
+MULTI_PART_CONTEXT_CHAR_BUDGET = 13000
 MAX_UNIT_CHARS = 2500  # một khối dài hơn (Điều không chia khoản) chỉ đưa phần đầu
 MIN_UNIT_CHARS = 80  # phần còn lại của ngân sách ngắn hơn thì bỏ khối, không đưa một mẩu vô nghĩa
 WORD = re.compile(r"[a-z0-9]+")
-RANGE_MATCH_BONUS = 10
+# Điểm khối trong một Điều: BM25 với hằng số thường dùng (k1 = 1,2; b = 0,75), tập văn bản là các khối của Điều đó
+TERM_SATURATION, LENGTH_WEIGHT = 1.2, 0.75
+FIRST_CLAUSE_BONUS = 0.6  # khoản 1 thường là quy tắc chung, chữ ngắn nên dễ thua khoản ngoại lệ: cộng 0,6 điểm cao nhất
+# Câu gọi tên văn bản và hỏi nội dung: thiếu lời dặn này thì model chỉ báo văn bản đã hết hiệu lực rồi dừng
+NAMED_DOCUMENT_NOTE = ("Câu hỏi hỏi nội dung quy định, không chỉ hỏi hiệu lực. Nếu văn bản được gọi tên đã hết hiệu lực thì vẫn "
+                       "trả lời nội dung theo quy định đang áp dụng trong các đoạn, và nói rõ đó là quy định thay thế.")
 
 
 @dataclass
@@ -50,25 +58,49 @@ class ContextPackage:
     range_facts: list[dict]  # dữ kiện khoảng (compute_facts.match_ranges)
     calendar_notes: list[dict]  # hạn của kỳ, thời hạn rơi vào ngày nghỉ (compute_facts.add_deadline_rule)
     document_notes: list[str] = field(default_factory=list)  # hiệu lực của văn bản được gọi tên (find_named_documents)
+    model_notes: list[str] = field(default_factory=list)  # lời dặn cho model suy từ dữ liệu của câu này, không hiện ra
 
 
 def query_words(query: str) -> set[str]:
     return {word for word in WORD.findall(remove_diacritics(query)) if len(word) > 1}
 
 
+def leading_clause(unit: Unit, by_code: dict[str, Unit]) -> Unit | None:
+    """Khoản chứa điểm này (câu dẫn của điểm); khối không phải điểm → None."""
+    return by_code.get(f"{unit.code.split('.')[0]}.{unit.clause}") if unit.level == "diem" else None
+
+
+def score_units(units: list[Unit], texts: dict[str, str], query: str) -> dict[str, float]:
+    """Điểm BM25 của từng khối với câu hỏi, có trừ hao độ dài: đếm từ chung thì khoản dài luôn thắng khoản ngắn chứa đúng
+    quy tắc cần. Điểm được tính cùng câu dẫn của khoản chứa nó ("1. Thuế sử dụng đất phi nông nghiệp:" + "a) …")."""
+    by_code, words = {u.code: u for u in units}, query_words(query)
+    counts = {}
+    for unit in units:
+        lead = leading_clause(unit, by_code)
+        counts[unit.code] = Counter(WORD.findall(remove_diacritics(
+            (texts[lead.code] + " " if lead else "") + texts[unit.code])))
+    average = sum(count.total() for count in counts.values()) / len(units) or 1
+    frequency = {word: sum(word in count for count in counts.values()) for word in words}
+    rarity = {word: math.log(1 + (len(units) - n + 0.5) / (n + 0.5)) for word, n in frequency.items()}
+    scores = {}
+    for code, count in counts.items():
+        damping = TERM_SATURATION * (1 - LENGTH_WEIGHT + LENGTH_WEIGHT * count.total() / average)
+        scores[code] = sum(rarity[word] * count[word] * (TERM_SATURATION + 1) / (count[word] + damping) for word in words)
+    best = max(scores.values())
+    return {code: score + (FIRST_CLAUSE_BONUS * best if code.split(".")[1:] == ["1"] else 0)
+            for code, score in scores.items()}
+
+
 def select_units(units: list[Unit], texts: dict[str, str], query: str, limit: int, keep: set[str]) -> list[Unit]:
-    """Khối đưa model cho một Điều: cả Điều nếu vừa; không thì phần đầu + khối khớp `keep` (dữ kiện khoảng) + khối có
-    nhiều từ chung với câu hỏi nhất, giữ thứ tự gốc. Điểm được chọn kéo theo câu dẫn của khoản chứa nó."""
+    """Khối đưa model cho một Điều: cả Điều nếu vừa; không thì phần đầu + khối khớp `keep` (dữ kiện khoảng, hạn đã tính)
+    + khối điểm cao nhất (score_units), giữ thứ tự gốc. Điểm được chọn kéo theo câu dẫn của khoản chứa nó."""
     if sum(len(texts[u.code]) for u in units) <= limit:
         return units
-    words = query_words(query)
-    score = {u.code: len(words & set(WORD.findall(remove_diacritics(texts[u.code]))))
-             + (RANGE_MATCH_BONUS if u.code in keep else 0) for u in units}
-    by_code = {u.code: u for u in units}
+    scores, by_code = score_units(units, texts, query), {u.code: u for u in units}
     picked, used = set(), 0
-    for unit in sorted(units, key=lambda u: (u.level != "dau", -score[u.code], u.start)):
-        group = [unit] + ([by_code[f"{unit.code.split('.')[0]}.{unit.clause}"]]
-                          if unit.level == "diem" and f"{unit.code.split('.')[0]}.{unit.clause}" in by_code else [])
+    for unit in sorted(units, key=lambda u: (u.level != "dau", u.code not in keep, -scores[u.code], u.start)):
+        lead = leading_clause(unit, by_code)
+        group = [unit, lead] if lead else [unit]
         size = sum(len(texts[u.code]) for u in group if u.code not in picked)
         if used + size > limit and picked and unit.code not in keep:
             continue
@@ -78,12 +110,20 @@ def select_units(units: list[Unit], texts: dict[str, str], query: str, limit: in
 
 
 def share_budget(wants: list[int], budget: int) -> list[int]:
-    """Chia `budget` ký tự cho các Điều kiểu rót nước: Điều cần ít lấy đủ, phần dư dồn đều cho các Điều còn lại.
-    Chia đều cứng thì Điều ngắn bỏ phí phần của nó còn Điều dài bị cắt mất khối cần."""
-    limits, left = [0] * len(wants), budget
-    for position, index in enumerate(sorted(range(len(wants)), key=lambda i: wants[i])):
-        limits[index] = min(wants[index], left // (len(wants) - position))
-        left -= limits[index]
+    """Chia `budget` ký tự cho các Điều theo thứ hạng: Điều hạng r được phần tỉ lệ 1/√r (Điều đứng đầu gần gấp ba Điều
+    thứ tám). Điều cần ít lấy đủ, phần dư chia tiếp cho các Điều còn lại. Chia đều thì Điều đúng, đứng đầu mà dài, bị cắt
+    mất khoản cần để nhường chỗ cho các Điều ít liên quan."""
+    limits, left, waiting = [0] * len(wants), budget, set(range(len(wants)))
+    while waiting:
+        total = sum((index + 1) ** -0.5 for index in waiting)
+        shares = {index: int(left * (index + 1) ** -0.5 / total) for index in waiting}
+        satisfied = {index for index in waiting if wants[index] <= shares[index]}
+        for index in satisfied or waiting:
+            limits[index] = min(wants[index], shares[index])
+        if not satisfied:
+            break
+        waiting -= satisfied
+        left -= sum(limits[index] for index in satisfied)
     return limits
 
 
@@ -158,8 +198,9 @@ def build_context(articles: list[dict], texts: dict[int, str], spans: dict[int, 
     return "\n\n".join(blocks), table, facts
 
 
-def facts_block(range_facts: list[dict], calendar_notes: list[dict], document_notes: list[str]) -> str:
-    lines = document_notes + [fact["chu"] for fact in range_facts]
+def facts_block(range_facts: list[dict], calendar_notes: list[dict], document_notes: list[str],
+                model_notes: list[str] | None = None) -> str:
+    lines = document_notes + (model_notes or []) + [fact["chu"] for fact in range_facts]
     of_periods = [note for note in calendar_notes if "ky" in note]
     calendar_notes = [note for note in calendar_notes if "ky" not in note]
     if of_periods:  # compute_facts.period_notes: hạn của kỳ khai thuế được hỏi
@@ -192,6 +233,8 @@ async def pack_context(frame: QuestionFrame, articles: list[dict], calendar_note
     package.context, package.unit_table, package.range_facts = build_context(
         articles, texts, spans, " ".join([frame.question, *frame.search_parts]), frame.question, budget,
         tuple(phrase for note in calendar_notes for phrase in note.get("cum", [])))
+    package.model_notes = adjusted_level_notes([texts[chunk_id] for chunk_id in chunk_ids]) + (
+        [NAMED_DOCUMENT_NOTE] if document_notes and not is_status_question(frame.question) else [])
     # hạn của kỳ mà khối luật chứa cụm chữ không vào được ngữ cảnh (khối quá dài) → bỏ: model không có gì để dẫn
     context = " ".join(package.context.split())
     package.calendar_notes = [note for note in calendar_notes
@@ -200,7 +243,8 @@ async def pack_context(frame: QuestionFrame, articles: list[dict], calendar_note
 
 
 def self_check() -> None:
-    assert share_budget([500, 4000, 4000], 6500) == [500, 3000, 3000], "Điều ngắn lấy đủ, phần dư dồn cho Điều dài"
+    first, second, third = share_budget([4000, 500, 4000], 6500)
+    assert second == 500 and first > third > 2000 and first + third <= 6000, "Điều ngắn lấy đủ, phần dư nghiêng về Điều đầu"
     assert share_budget([100, 200], 6500) == [100, 200] and share_budget([], 6500) == []
     assert sum(share_budget([3000, 3000, 3000], 6500)) <= 6500
     article = ("Điều 13. Xử phạt hành vi vi phạm về thời hạn nộp hồ sơ khai thuế\n"
@@ -234,6 +278,13 @@ def self_check() -> None:
     assert "1.4.b" not in table and '<khoan ma="1.4">Phạt</khoan>' in context, "phần chưa tới ngày áp dụng không đưa model"
     small, _, _ = build_context(articles, {7: article}, {7: spans}, question, "Thuế suất?", 250)
     assert 'ma="1"' in small and 'ma="1.4.a"' not in small, "Điều dài: phần đầu + khối khớp câu hỏi"
+    rule = ("Điều 57. Thuế thu nhập cá nhân từ chuyển nhượng bất động sản\n1. Thuế bằng giá chuyển nhượng nhân thuế suất 2%.\n"
+            "2. " + "Trường hợp cá nhân chuyển nhượng quyền sử dụng đất, nhà ở mà giá ghi trên hợp đồng thấp. " * 6 + "\n")
+    clause_starts = [rule.index("\n1. ") + 1, rule.index("\n2. ") + 1, len(rule)]
+    units = split_into_units(1, rule, [("khoan", "1", *clause_starts[:2]), ("khoan", "2", *clause_starts[1:])])
+    unit_texts = {u.code: rule[u.start:u.end] for u in units}
+    assert [u.code for u in select_units(units, unit_texts, "Cá nhân bán nhà đất nộp thuế bao nhiêu", 300, set())] == [
+        "1", "1.1"], "khoản 1 ngắn có mức thuế không thua khoản dài nhiều từ chung"
     print("PASS")
 
 
