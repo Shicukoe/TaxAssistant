@@ -43,6 +43,9 @@ VANBAN_STOP_AFTER_EMPTY = 25  # docid có thể không liên tục — 25 docid 
 # → 11 tiếng, các bước nạp database phải chờ. Lỗi liên tiếp chừng này thì dừng nguồn ở lượt này; lượt sau dò tiếp từ
 # docid cuối đã thấy (không nhảy qua docid chưa dò).
 VANBAN_STOP_AFTER_FAILURES = 5
+# Trang lúc được lúc không (28/12/2026: 90 docid mất 4 giờ, cứ vài docid lại có một docid trả lời nên không chạm giới hạn
+# lỗi liên tiếp): cả nguồn chỉ được chừng này phút mỗi lượt, để công đoạn tải và nạp database không phải chờ.
+VANBAN_MAX_MINUTES_PER_RUN = 15
 TAX_WORDS = moj.TAX_WORDS_IN_TITLE
 VANBAN_FIELDS = re.compile(
     r"Số ký hiệu\s+(?P<so_hieu>.*?)\s+Ngày ban hành\s+(?P<ngay>\S+)\s+Loại văn bản\s+(?P<loai>.*?)\s+"
@@ -133,7 +136,13 @@ def discover_from_vanban_chinhphu(report: StageReport, known_numbers: set[str], 
         return
     last = int(VANBAN_LAST_DOCID_FILE.read_text(encoding="utf-8").strip())
     docid, empty_in_a_row, failures_in_a_row, highest_found = last, 0, 0, last
+    stop_at = time.monotonic() + VANBAN_MAX_MINUTES_PER_RUN * 60
     while docid < last + VANBAN_MAX_DOCIDS_PER_RUN and empty_in_a_row < VANBAN_STOP_AFTER_EMPTY:
+        if time.monotonic() >= stop_at:
+            log.warning("[vanban_chinhphu] quá %d phút — dừng nguồn ở lượt này, lượt sau dò tiếp từ docid %d",
+                        VANBAN_MAX_MINUTES_PER_RUN, highest_found)
+            report.count("vanban_dung_vi_qua_gio")
+            break
         docid += 1
         time.sleep(config.FETCH_DELAY_SECONDS)
         try:
@@ -154,6 +163,7 @@ def discover_from_vanban_chinhphu(report: StageReport, known_numbers: set[str], 
             empty_in_a_row += 1
             continue
         empty_in_a_row, highest_found = 0, docid
+        VANBAN_LAST_DOCID_FILE.write_text(str(highest_found), encoding="utf-8")  # ghi ngay: bị dừng giữa chừng không mất
         report.count("vanban_van_ban_moi")
         if not TAX_WORDS.search(document["trich_yeu"]):
             continue
@@ -167,7 +177,6 @@ def discover_from_vanban_chinhphu(report: StageReport, known_numbers: set[str], 
             moj.download_and_save(
                 [(folder / Path(url).name, lambda url=url: moj.http_get(url), f"{docid}/{Path(url).name}")
                  for url in document["files"]], report, source="vanban_chinhphu")
-    VANBAN_LAST_DOCID_FILE.write_text(str(highest_found), encoding="utf-8")
 
 
 def discover_from_other_sources() -> tuple[StageReport, list[str]]:
@@ -200,6 +209,7 @@ def self_check() -> None:
     assert parse_vanban_page("<html>Trang không có văn bản</html>") is None
     assert TAX_WORDS.search(document["trich_yeu"])
     check_stop_after_failures()
+    check_stop_after_time_limit()
     print("PASS")
 
 
@@ -226,6 +236,37 @@ def check_stop_after_failures() -> None:
             assert VANBAN_LAST_DOCID_FILE.read_text(encoding="utf-8") == "100", "không nhảy qua docid chưa dò"
         finally:
             VANBAN_DIR, VANBAN_LAST_DOCID_FILE, moj.http_get, config.FETCH_DELAY_SECONDS = saved
+
+
+def check_stop_after_time_limit() -> None:
+    """Trang lúc được lúc không: hết giờ thì dừng, docid cuối đã thấy được ghi lại để lượt sau dò tiếp."""
+    import tempfile
+    global VANBAN_DIR, VANBAN_LAST_DOCID_FILE
+    saved = VANBAN_DIR, VANBAN_LAST_DOCID_FILE, moj.http_get, config.FETCH_DELAY_SECONDS, time.monotonic
+    clock, calls = [0.0], []
+
+    def every_other_fails(url, *args, **kwargs):
+        calls.append(url)
+        if len(calls) % 2:
+            clock[0] += 200  # ba lần thử, mỗi lần chờ 60 giây
+            raise TimeoutError("handshake timed out")
+        return ("<td>Số ký hiệu</td><td>1/QĐ-TTg</td><td>Ngày ban hành</td><td>20-10-2026</td><td>Loại văn bản</td>"
+                "<td>Quyết định</td><td>Cơ quan ban hành</td><td>Thủ tướng</td><td>Người ký</td><td>A</td>"
+                "<td>Trích yếu</td><td>V/v khen thưởng</td><td>Tài liệu đính kèm</td>").encode()
+
+    with tempfile.TemporaryDirectory() as folder:
+        VANBAN_DIR = Path(folder)
+        VANBAN_LAST_DOCID_FILE = VANBAN_DIR / "last_docid.txt"
+        VANBAN_LAST_DOCID_FILE.write_text("100", encoding="utf-8")
+        moj.http_get, config.FETCH_DELAY_SECONDS, time.monotonic = every_other_fails, 0, lambda: clock[0]
+        try:
+            report = StageReport("thu")
+            discover_from_vanban_chinhphu(report, set(), [])
+            assert report.counts["vanban_dung_vi_qua_gio"] == 1, report.counts
+            assert len(calls) == 9, len(calls)  # lần hỏng thứ năm (5 × 200 giây) là quá 15 phút → dừng ngay
+            assert VANBAN_LAST_DOCID_FILE.read_text(encoding="utf-8") == "108"
+        finally:
+            VANBAN_DIR, VANBAN_LAST_DOCID_FILE, moj.http_get, config.FETCH_DELAY_SECONDS, time.monotonic = saved
 
 
 def main() -> None:
